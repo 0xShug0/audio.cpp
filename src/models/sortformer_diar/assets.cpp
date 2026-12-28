@@ -1,4 +1,5 @@
 #include "engine/models/sortformer_diar/assets.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/models/sortformer_diar/frontend.h"
 
 #include "engine/framework/model_spec/package.h"
@@ -13,133 +14,6 @@
 namespace engine::models::sortformer_diar {
 
 namespace {
-
-modules::LinearWeights load_linear_as_shape(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    const std::vector<int64_t> & source_weight_shape,
-    int64_t out_features,
-    int64_t in_features,
-    bool use_bias = true) {
-    modules::LinearWeights weights;
-    weights.weight = store.load_tensor_as_shape(
-        source,
-        prefix + ".weight",
-        storage_type,
-        source_weight_shape,
-        core::TensorShape::from_dims({out_features, in_features}));
-    if (use_bias) {
-        weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});
-    }
-    return weights;
-}
-
-BatchNorm1dEvalWeights load_fused_batch_norm(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    int64_t channels,
-    assets::TensorStorageType storage_type) {
-    const auto weight = source.require_f32(prefix + ".weight", {channels});
-    const auto bias = source.require_f32(prefix + ".bias", {channels});
-    const auto running_mean = source.require_f32(prefix + ".running_mean", {channels});
-    const auto running_var = source.require_f32(prefix + ".running_var", {channels});
-    std::vector<float> scale(static_cast<size_t>(channels), 0.0f);
-    std::vector<float> fused_bias(static_cast<size_t>(channels), 0.0f);
-    constexpr float eps = 1.0e-5f;
-    for (int64_t i = 0; i < channels; ++i) {
-        const auto index = static_cast<size_t>(i);
-        const float channel_scale = weight[index] / std::sqrt(running_var[index] + eps);
-        scale[index] = channel_scale;
-        fused_bias[index] = bias[index] - running_mean[index] * channel_scale;
-    }
-    return {
-        store.make_from_f32(core::TensorShape::from_dims({channels}), storage_type, std::move(scale)),
-        store.make_from_f32(core::TensorShape::from_dims({channels}), storage_type, std::move(fused_bias)),
-    };
-}
-
-modules::RelativeAttentionWeights load_relative_attention(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & prefix,
-    assets::TensorStorageType storage_type,
-    int64_t hidden,
-    int64_t heads,
-    int64_t head_dim) {
-    modules::RelativeAttentionWeights weights;
-    weights.attention.q_weight = store.load_tensor(source, prefix + ".q_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.q_bias = store.load_f32_tensor(source, prefix + ".q_proj.bias", {hidden});
-    weights.attention.k_weight = store.load_tensor(source, prefix + ".k_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.k_bias = store.load_f32_tensor(source, prefix + ".k_proj.bias", {hidden});
-    weights.attention.v_weight = store.load_tensor(source, prefix + ".v_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.v_bias = store.load_f32_tensor(source, prefix + ".v_proj.bias", {hidden});
-    weights.attention.out_weight = store.load_tensor(source, prefix + ".o_proj.weight", storage_type, {hidden, hidden});
-    weights.attention.out_bias = store.load_f32_tensor(source, prefix + ".o_proj.bias", {hidden});
-    weights.pos_weight = store.load_tensor(source, prefix + ".relative_k_proj.weight", storage_type, {hidden, hidden});
-    weights.pos_bias_u = store.load_f32_tensor(source, prefix + ".bias_u", {heads, head_dim});
-    weights.pos_bias_v = store.load_f32_tensor(source, prefix + ".bias_v", {heads, head_dim});
-    return weights;
-}
-
-SortformerConformerLayerWeights load_conformer_layer(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    int64_t layer_index,
-    const SortformerModelConfig & config,
-    assets::TensorStorageType matmul_storage_type,
-    assets::TensorStorageType conv_storage_type) {
-    SortformerConformerLayerWeights layer;
-    const auto & encoder = config.fc_encoder;
-    const std::string prefix = "fc_encoder.layers." + std::to_string(layer_index);
-    const int64_t hidden = encoder.hidden_size;
-    const int64_t intermediate = encoder.intermediate_size;
-    const int64_t heads = encoder.num_attention_heads;
-    const int64_t head_dim = hidden / heads;
-    const int64_t kernel = encoder.conv_kernel_size;
-
-    layer.norm_feed_forward1 = modules::binding::norm_from_source(store, source, prefix + ".norm_feed_forward1", hidden);
-    layer.norm_self_att = modules::binding::norm_from_source(store, source, prefix + ".norm_self_att", hidden);
-    layer.norm_conv = modules::binding::norm_from_source(store, source, prefix + ".norm_conv", hidden);
-    layer.norm_feed_forward2 = modules::binding::norm_from_source(store, source, prefix + ".norm_feed_forward2", hidden);
-    layer.norm_out = modules::binding::norm_from_source(store, source, prefix + ".norm_out", hidden);
-
-    layer.ff1_linear1 = modules::binding::linear_from_source(store, source, prefix + ".feed_forward1.linear1", matmul_storage_type, intermediate, hidden, true);
-    layer.ff1_linear2 = modules::binding::linear_from_source(store, source, prefix + ".feed_forward1.linear2", matmul_storage_type, hidden, intermediate, true);
-    layer.ff2_linear1 = modules::binding::linear_from_source(store, source, prefix + ".feed_forward2.linear1", matmul_storage_type, intermediate, hidden, true);
-    layer.ff2_linear2 = modules::binding::linear_from_source(store, source, prefix + ".feed_forward2.linear2", matmul_storage_type, hidden, intermediate, true);
-
-    layer.self_attn = load_relative_attention(
-        store,
-        source,
-        prefix + ".self_attn",
-        matmul_storage_type,
-        hidden,
-        heads,
-        head_dim);
-
-    layer.conv_pointwise_conv1 = load_linear_as_shape(
-        store,
-        source,
-        prefix + ".conv.pointwise_conv1",
-        conv_storage_type,
-        {2 * hidden, hidden, 1},
-        2 * hidden,
-        hidden);
-    layer.conv_depthwise_conv = modules::binding::depthwise_conv1d_from_source(store, source, prefix + ".conv.depthwise_conv", conv_storage_type, hidden, kernel, true);
-    layer.conv_norm = load_fused_batch_norm(store, source, prefix + ".conv.norm", hidden, conv_storage_type);
-    layer.conv_pointwise_conv2 = load_linear_as_shape(
-        store,
-        source,
-        prefix + ".conv.pointwise_conv2",
-        conv_storage_type,
-        {hidden, hidden, 1},
-        hidden,
-        hidden);
-    return layer;
-}
 
 SortformerTransformerLayerWeights load_transformer_layer(
     core::BackendWeightStore & store,
@@ -263,54 +137,13 @@ std::shared_ptr<SortformerDiarWeights> load_sortformer_diar_weights(
         weight_context_bytes);
 
     const auto & fc = config.fc_encoder;
-    weights->subsampling.conv0 = modules::binding::conv2d_from_source(
-        *weights->store,
-        tensor_source,
+    modules::binding::depthwise_subsampling_from_source(*weights->store, tensor_source, weights->subsampling,
         "fc_encoder.subsampling.layers.0",
-        conv_storage_type,
-        fc.subsampling_conv_channels,
-        1,
-        fc.subsampling_conv_kernel_size,
-        fc.subsampling_conv_kernel_size,
-        true);
-    weights->subsampling.depthwise1_weight = weights->store->load_tensor(
-        tensor_source,
-        "fc_encoder.subsampling.layers.2.weight",
-        conv_storage_type,
-        {fc.subsampling_conv_channels, 1, fc.subsampling_conv_kernel_size, fc.subsampling_conv_kernel_size});
-    weights->subsampling.depthwise1_bias = weights->store->load_f32_tensor(
-        tensor_source,
-        "fc_encoder.subsampling.layers.2.bias", {fc.subsampling_conv_channels});
-    weights->subsampling.pointwise1 = modules::binding::conv2d_from_source(
-        *weights->store,
-        tensor_source,
-        "fc_encoder.subsampling.layers.3",
-        conv_storage_type,
-        fc.subsampling_conv_channels,
-        fc.subsampling_conv_channels,
-        1,
-        1,
-        true);
-    weights->subsampling.depthwise2_weight = weights->store->load_tensor(
-        tensor_source,
-        "fc_encoder.subsampling.layers.5.weight",
-        conv_storage_type,
-        {fc.subsampling_conv_channels, 1, fc.subsampling_conv_kernel_size, fc.subsampling_conv_kernel_size});
-    weights->subsampling.depthwise2_bias = weights->store->load_f32_tensor(
-        tensor_source,
-        "fc_encoder.subsampling.layers.5.bias", {fc.subsampling_conv_channels});
-    weights->subsampling.pointwise2 = modules::binding::conv2d_from_source(
-        *weights->store,
-        tensor_source,
-        "fc_encoder.subsampling.layers.6",
-        conv_storage_type,
-        fc.subsampling_conv_channels,
-        fc.subsampling_conv_channels,
-        1,
-        1,
-        true);
+        {{"fc_encoder.subsampling.layers.2", "fc_encoder.subsampling.layers.3"},
+         {"fc_encoder.subsampling.layers.5", "fc_encoder.subsampling.layers.6"}},
+        fc.subsampling_conv_channels, fc.subsampling_conv_kernel_size, conv_storage_type);
     const int64_t reduced_mels = fc.num_mel_bins / fc.subsampling_factor;
-    weights->subsampling.linear = modules::binding::linear_from_source(
+    weights->subsampling.projection = modules::binding::linear_from_source(
         *weights->store,
         tensor_source,
         "fc_encoder.subsampling.linear",
@@ -320,9 +153,18 @@ std::shared_ptr<SortformerDiarWeights> load_sortformer_diar_weights(
         true);
 
     weights->conformer_layers.resize(static_cast<size_t>(fc.num_hidden_layers));
+    const modules::binding::RelativeConformerNames names{
+        ".norm_feed_forward1", ".norm_self_att", ".norm_feed_forward2", ".feed_forward1", ".feed_forward2",
+        ".self_attn.q_proj", ".self_attn.k_proj", ".self_attn.v_proj", ".self_attn.o_proj",
+        ".self_attn.relative_k_proj", ".self_attn.bias_u", ".self_attn.bias_v",
+        ".conv.pointwise_conv1", ".conv.depthwise_conv", ".conv.norm", ".conv.pointwise_conv2"};
     for (int64_t i = 0; i < fc.num_hidden_layers; ++i) {
         weights->conformer_layers[static_cast<size_t>(i)] =
-            load_conformer_layer(*weights->store, tensor_source, i, config, matmul_storage_type, conv_storage_type);
+            modules::binding::relative_conformer_from_source(
+            *weights->store, tensor_source, "fc_encoder.layers." + std::to_string(i), names,
+            config.fc_encoder.hidden_size, config.fc_encoder.num_attention_heads,
+            config.fc_encoder.intermediate_size, config.fc_encoder.conv_kernel_size,
+            matmul_storage_type, conv_storage_type);
     }
 
     const auto & tf = config.tf_encoder;

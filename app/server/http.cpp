@@ -264,14 +264,25 @@ struct HttpClientError final : std::runtime_error {
 
 class ChunkedSocketStreambuf final : public std::streambuf {
 public:
-    ChunkedSocketStreambuf(SocketHandle socket, std::string prefetched, LiveIngestLimits limits)
+    ChunkedSocketStreambuf(
+        SocketHandle socket, std::string prefetched, LiveIngestLimits limits, bool expect_continue)
         : socket_(socket),
           pending_(std::move(prefetched)),
           limits_(limits),
           started_(std::chrono::steady_clock::now()),
           // Bytes that arrived alongside the headers still count toward the total,
           // or the cap could be overshot by one receive before it is ever consulted.
-          received_bytes_(pending_.size()) {}
+          received_bytes_(pending_.size()),
+          continue_pending_(expect_continue && pending_.empty()) {}
+
+    void send_continue_if_pending(bool accepted = true) {
+        if (continue_pending_) {
+            continue_pending_ = false;
+            if (accepted) {
+                send_all(socket_, "HTTP/1.1 100 Continue\r\n\r\n");
+            }
+        }
+    }
 
 protected:
     int_type underflow() override {
@@ -354,6 +365,7 @@ private:
     // stalled client surfaces as a stream error rather than a silent truncation
     // that would look like a legitimate end of audio.
     bool receive_more() {
+        send_continue_if_pending();
         require_within_deadline();
         if (!wait_readable()) {
             // The wait is clamped to whatever is left of the total deadline, so it can
@@ -549,6 +561,7 @@ private:
     LiveIngestLimits limits_;
     std::chrono::steady_clock::time_point started_;
     size_t received_bytes_;
+    bool continue_pending_;
     bool finished_ = false;
 };
 
@@ -558,7 +571,8 @@ private:
 HttpRequest read_http_request(
     SocketHandle socket,
     uint64_t max_request_body_bytes,
-    std::string & leftover) {
+    std::string & leftover,
+    bool & expect_continue) {
     std::string data;
     std::array<char, 8192> buffer{};
     size_t header_end = std::string::npos;
@@ -595,7 +609,8 @@ HttpRequest read_http_request(
         line.pop_back();
     }
     std::istringstream request_line(line);
-    request_line >> request.method >> request.path;
+    std::string version;
+    request_line >> request.method >> request.path >> version;
     if (request.method.empty() || request.path.empty()) {
         throw HttpClientError(400, "invalid HTTP request line");
     }
@@ -643,6 +658,9 @@ HttpRequest read_http_request(
         request.headers[name] = value;
     }
 
+    const auto expect = request.headers.find("expect");
+    expect_continue = version == "HTTP/1.1" && expect != request.headers.end() &&
+                      lower_ascii(expect->second) == "100-continue";
     const auto transfer_encoding_it = request.headers.find("transfer-encoding");
     const bool chunked_body =
         transfer_encoding_it != request.headers.end() &&
@@ -678,7 +696,8 @@ HttpRequest read_http_request(
         ChunkedSocketStreambuf body_buffer(
             socket,
             data.substr(header_end + 4),
-            limits);
+            limits,
+            expect_continue);
         std::istream body_stream(&body_buffer);
         body_stream.exceptions(std::ios::badbit);
         std::array<char, 8192> chunk_buffer{};
@@ -715,6 +734,9 @@ HttpRequest read_http_request(
         content_length = static_cast<size_t>(parsed);
     }
     request.body = data.substr(header_end + 4);
+    if (expect_continue && content_length > 0 && request.body.empty()) {
+        send_all(socket, "HTTP/1.1 100 Continue\r\n\r\n");
+    }
     while (request.body.size() < content_length) {
 #ifdef _WIN32
         const int received = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
@@ -786,6 +808,9 @@ public:
         if (data.empty()) {
             return;
         }
+        if (broken_) {
+            throw std::runtime_error("response stream already failed");
+        }
         char header[32];
         const auto [ptr, ec] = std::to_chars(header, header + sizeof(header) - 2, data.size(), 16);
         if (ec != std::errc{}) {
@@ -793,18 +818,52 @@ public:
         }
         ptr[0] = '\r';
         ptr[1] = '\n';
+        broken_ = true;
         send_all(socket_, std::string_view(header, static_cast<size_t>((ptr + 2) - header)));
         send_all(socket_, data);
         send_all(socket_, "\r\n");
+        broken_ = false;
+    }
+
+    // A failed send can leave a partial chunk, so nothing more can be framed.
+    bool broken() const noexcept {
+        return broken_;
     }
 
     void finish() {
-        send_all(socket_, "0\r\n\r\n");
+        if (!broken_) {
+            send_all(socket_, "0\r\n\r\n");
+        }
     }
 
 private:
     SocketHandle socket_;
+    bool broken_ = false;
 };
+
+// Handles its own errors: once the headers are out, an error response would land inside the body.
+void send_stream_response(SocketHandle socket, const HttpResponse & response) {
+    try {
+        send_all(socket, serialize_stream_headers(response));
+        ChunkedHttpStreamWriter writer(socket);
+        try {
+            response.stream_body(writer);
+        } catch (const std::exception & ex) {
+            if (!writer.broken() && response.content_type.rfind("text/event-stream", 0) == 0) {
+                const std::string data =
+                    "data: {\"type\":\"error\",\"error\":{\"message\":" +
+                    json_quote(ex.what()) +
+                    "}}\n\n";
+                writer.write(data);
+            } else {
+                std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
+            }
+        }
+        writer.finish();
+    } catch (const std::exception & ex) {
+        std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
+    }
+}
 
 UniqueSocket bind_listen_socket(const std::string & host, int port) {
     UniqueSocket socket_handle(socket(AF_INET, SOCK_STREAM, 0));
@@ -862,7 +921,8 @@ bool client_closed_connection(SocketHandle socket) {
 void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t max_request_body_bytes) {
     try {
         std::string leftover;
-        auto request = read_http_request(socket.get(), max_request_body_bytes, leftover);
+        bool expect_continue = false;
+        auto request = read_http_request(socket.get(), max_request_body_bytes, leftover, expect_continue);
         const bool incremental_body = wants_incremental_body(request);
         // Asked for once, before the stream exists, because the streambuf takes its
         // bounds at construction. The handler resolves them from server config and
@@ -870,15 +930,16 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
         const LiveIngestLimits limits =
             incremental_body ? handler.live_ingest_limits(request) : LiveIngestLimits{};
         if (incremental_body && limits.send_timeout_ms > 0) {
-            // Scoped to this endpoint: it is the only one whose response is written
-            // while a model lock is held, so it is the only one where a client that
-            // stops reading can pin a model. Applying it server-wide would risk
-            // truncating a large ordinary response to a merely slow client.
+            // Set before the handler runs, because the live routes can write while the
+            // body is still arriving. Other streamed responses get their limit below.
+            // Ordinary responses have none: they are written after the model lock is
+            // released, and it would risk truncating a large one to a merely slow client.
             set_send_timeout(socket.get(), limits.send_timeout_ms);
         }
         // Constructed unconditionally so it outlives the handler call, but only
         // published on `request` when the client actually declared a chunked body.
-        ChunkedSocketStreambuf body_buffer(socket.get(), std::move(leftover), limits);
+        ChunkedSocketStreambuf body_buffer(
+            socket.get(), std::move(leftover), limits, incremental_body && expect_continue);
         std::istream body_stream(&body_buffer);
         // Without this, a throw from underflow() is caught by istream and turned into
         // badbit. A reader that checks gcount() then sees a short read and reports a
@@ -893,23 +954,12 @@ void handle_client(const UniqueSocket & socket, IHttpHandler & handler, uint64_t
             };
         }
         const auto response = handler.handle(request);
+        body_buffer.send_continue_if_pending(response.stream_body && response.status >= 200 && response.status < 300);
         if (response.stream_body) {
-            send_all(socket.get(), serialize_stream_headers(response));
-            ChunkedHttpStreamWriter writer(socket.get());
-            try {
-                response.stream_body(writer);
-            } catch (const std::exception & ex) {
-                if (response.content_type.rfind("text/event-stream", 0) == 0) {
-                    const std::string data =
-                        "data: {\"type\":\"error\",\"error\":{\"message\":" +
-                        json_quote(ex.what()) +
-                        "}}\n\n";
-                    writer.write(data);
-                } else {
-                    std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
-                }
+            if (!incremental_body && handler.stream_send_timeout_ms() > 0) {
+                set_send_timeout(socket.get(), handler.stream_send_timeout_ms());
             }
-            writer.finish();
+            send_stream_response(socket.get(), response);
         } else if (response.status == 499) {
             // The handler gave up because the client left. Only one that half-closed
             // can still read this, so a failed send is expected and not worth logging.

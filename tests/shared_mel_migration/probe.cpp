@@ -1,11 +1,13 @@
 #include "engine/community_models/glm_tts/frontend.h"
 #include "engine/community_models/mira_tts/speaker_encoder.h"
-#include "engine/community_models/kroko_asr/frontend.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
+#include "engine/framework/runtime/session.h"
 #include "components/component_weights.h"
 #include "engine/models/seed_vc/whisper_content.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/audio/waveform_ops.h"
 #include "engine/models/confucius4_tts/audio_features.h"
+#include "engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h"
 #include "engine/models/chatterbox/components.h"
 #include "engine/models/dramabox/audio_vae.h"
 #include "engine/models/dots_tts/audio_features.h"
@@ -147,9 +149,9 @@ int main(int argc, char ** argv) try {
         const auto glm_camp = engine::models::glm_tts::compute_glm_tts_campplus_fbank(audio);
         write(out / ("glm_tts_campplus_" + suffix), glm_camp.values,
               glm_camp.frames, glm_camp.dims);
-        const auto kroko = engine::models::kroko_asr::compute_kroko_fbank(audio);
+        const auto kroko = engine::modules::zipformer_fbank(audio);
         write(out / ("kroko_asr_fbank_" + suffix), kroko.values,
-              kroko.frames, kroko.feature_dim);
+              kroko.frames, kroko.channels);
 
         const auto niagara = niagara_frontend.extract(audio);
         write(out / ("niagara_asr_" + suffix), niagara.values,
@@ -177,9 +179,9 @@ int main(int argc, char ** argv) try {
             engine::audio::copy_or_zero_pad_samples_to_count(input, 480000), 8);
         write(out / ("seed_vc_whisper_" + suffix), whisper, 3000, 80);
 
-        const auto s3_tokenizer = engine::models::chatterbox::components::compute_s3tokenizer_log_mel(audio);
-        write(out / ("chatterbox_tokenizer_" + suffix), s3_tokenizer.log_mel,
-              s3_tokenizer.frames, s3_tokenizer.n_mels);
+        const auto s3_tokenizer = engine::modules::s3_log_mel(audio);
+        write(out / ("chatterbox_tokenizer_" + suffix), s3_tokenizer.values,
+              s3_tokenizer.frames, s3_tokenizer.mel_bins);
         const auto s3_prompt = engine::models::chatterbox::components::compute_s3_prompt_mel(audio);
         write(out / ("chatterbox_prompt_" + suffix), s3_prompt.mel,
               s3_prompt.frames, s3_prompt.n_mels);

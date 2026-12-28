@@ -38,6 +38,15 @@ if (AUDIOCPP_CHOTU_ORT_ROOT)
     endif()
 endif()
 
+if (neutts_mini IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(neutts_mini_voice_test tests/neutts_mini/test_voice.cpp)
+    target_sources(neutts_mini_voice_test PRIVATE
+        src/models/neutts_mini/assets.cpp
+        src/models/neutts_mini/codec.cpp
+        src/models/neutts_mini/frontend.cpp
+        src/models/neutts_mini/generator.cpp)
+endif()
+
 if (voxtream3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(voxtream3_test tests/voxtream3/test_voxtream3.cpp)
     target_include_directories(voxtream3_test PRIVATE external/utf8proc)
@@ -62,7 +71,7 @@ endif()
 add_engine_test_target(framework_encoder_lifecycle_test tests/runtimes/runtime_lifecycle.cpp)
 target_sources(framework_encoder_lifecycle_test PRIVATE app/cli/args.cpp)
 target_include_directories(framework_encoder_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-foreach(adapter IN ITEMS piper_tts inflect_v2 vibevoice neutts irodori_tts pocket_tts_small longcat_audiodit2)
+foreach(adapter IN ITEMS piper_tts inflect_v2 vibevoice neutts irodori_tts pocket_tts_small longcat_audiodit2 voxcpm1 voxcpm2 mira_tts)
     if (adapter IN_LIST AUDIOCPP_LINKED_MODELS)
         string(TOUPPER "${adapter}" adapter_name)
         target_compile_definitions(framework_encoder_lifecycle_test PRIVATE "LIFECYCLE_${adapter_name}")
@@ -175,6 +184,11 @@ endif()
 # beat_this
 if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(beat_this_probe tests/beat_this/probe.cpp)
+endif()
+
+# tinyasr
+if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(tinyasr_probe tests/tinyasr/probe.cpp)
 endif()
 
 # campplus_shared_default_probe
@@ -811,6 +825,14 @@ if ("kitten_tts2" IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(kitten_tts2_session_probe tests/kitten_tts2/session_probe.cpp)
     audiocpp_use_utf8_codepage(kitten_tts2_session_probe)
     target_link_libraries(kitten_tts2_session_probe PRIVATE engine_runtime)
+    if (ENGINE_ENABLE_HIP)
+        set(AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL
+            "${CMAKE_CURRENT_SOURCE_DIR}/models/KittenTTS2-GGUF/kitten-tts2-20261021-q4_0.gguf"
+            CACHE FILEPATH "Local Kitten TTS 2 Q4_0 GGUF for the HIP decode test")
+        add_engine_test(kitten_tts2_hip_q4_test
+            tests/kitten_tts2/hip_q4_test.cpp "${AUDIOCPP_KITTEN_TTS2_Q4_TEST_MODEL}")
+        set_tests_properties(kitten_tts2_hip_q4_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endif()
 endif()
 
 # kale_tts
@@ -1138,6 +1160,11 @@ target_include_directories(mms_text_processor_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests
     ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 add_engine_test(mms_wav2vec2_positional_conv_test tests/unittests/test_mms_wav2vec2_positional_conv.cpp)
+
+# musicgen (greedy parity probe; checkpoint-dependent, run manually with a GGUF)
+if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(musicgen_parity_probe tests/musicgen/parity_probe.cpp)
+endif()
 
 # moonshine_asr
 if (ENGINE_ENABLE_NEON AND moonshine_asr IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -1488,6 +1515,12 @@ endif()
 if (piper_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(piper_tts_codepoint_frontend_probe tests/text/codepoint_frontends.cpp)
     target_compile_definitions(piper_tts_codepoint_frontend_probe PRIVATE TEXT_CODEPOINT_MODEL_PIPER=1)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME piper_tts_conversion_test
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/piper_tts/test_conversion.py")
+        set_tests_properties(piper_tts_conversion_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # pocket_tts
@@ -1585,6 +1618,11 @@ target_compile_definitions(rnnoise_utility_test PRIVATE
 # rosvot
 if (rosvot IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(rosvot_components tests/rosvot/components.cpp)
+endif()
+
+# sam_audio
+if (sam_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(sam_audio_vision_embedding_test tests/sam_audio/test_vision_embedding.cpp)
 endif()
 
 # sanotts

@@ -1243,10 +1243,11 @@ kernel void kernel_unary_impl(
 #undef FC_CNT
 }
 
-// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c], with c = i0 the
-// channel (fast axis). One elementwise pass replacing the mul -> sin -> mul -> div
-// -> add chain; the per-element op sequence matches the chain bit-for-bit (f32 ops,
-// precise sin), so outputs are identical.
+// fused snake activation: y = x + sin(x * alpha[c])^2 / alpha[c]. Alpha broadcasts
+// along either the fast axis (i0) or the channel axis (i1, time-fast codecs). One
+// elementwise pass replaces the mul -> sin -> mul -> div -> add chain; the
+// per-element op sequence matches the chain bit-for-bit under the default fast-math
+// build, so outputs are identical.
 kernel void kernel_snake_1d_f32(
         constant ggml_metal_kargs_snake_1d & args,
         device  const char * src0,
@@ -1255,28 +1256,56 @@ kernel void kernel_snake_1d_f32(
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
         ushort3   ntg[[threads_per_threadgroup]]) {
-    const int n = args.ne00*args.ne01;
+    device const float * a;
+    device const float * x;
+    device       float * y;
 
-    const int ith = tgpig.x*ntg.x + tpitg.x;
+    if (!args.alpha_i1) {
+        if (args.flat_32) {
+            const uint ith = tgpig.x*ntg.x + tpitg.x;
+            if (ith >= args.flat_n) {
+                return;
+            }
+            const int idx = int(ith);
+            const int i0 = idx % args.ne00;
+            a = (device const float *)(src1 + i0*4);
+            x = (device const float *)(src0 + idx*4);
+            y = (device       float *)(dst + idx*4);
+        } else {
+            const int64_t n = int64_t(args.ne00)*args.ne01*args.ne02*args.ne03;
+            const int64_t ith = int64_t(tgpig.x)*ntg.x + tpitg.x;
+            if (ith >= n) {
+                return;
+            }
+            const int i0 = int(ith % args.ne00);
+            a = (device const float *)(src1 + int64_t(i0)*4);
+            x = (device const float *)(src0 + ith*4);
+            y = (device       float *)(dst + ith*4);
+        }
+    } else {
+        const int i0 = int(tgpig.x*ntg.x + tpitg.x);
+        if (i0 >= args.ne00) {
+            return;
+        }
 
-    if (ith >= n) {
-        return;
+        const int i1 = int(tgpig.y);
+        const int i2 = int(tgpig.z % args.ne02);
+        const int i3 = int(tgpig.z / args.ne02);
+        a = (device const float *)(src1 + int64_t(i1)*4);
+        x = (device const float *)(src0 + i3*args.nb03 + i2*args.nb02 + i1*args.nb01 + i0*args.nb00);
+        y = (device       float *)(dst  + i3*args.nb3  + i2*args.nb2  + i1*args.nb1  + i0*args.nb0);
     }
-
-    const int i0 = ith % args.ne00;
-    const int i1 = ith / args.ne00;
-
-    device const float * x = (device const float *)(src0 + i0*args.nb00 + i1*args.nb01);
-    device const float * a = (device const float *)(src1 + i0*4); // alpha [C,1] contiguous f32
-    device       float * y = (device       float *)(dst  + i0*args.nb0  + i1*args.nb1);
 
     const float xv = x[0];
     const float av = a[0];
     const float ax = xv * av;
     const float s  = sin(ax);
     const float s2 = s * s;
+    const float d  = s2 / av;
 
-    y[0] = xv + s2/av;
+    // precise::fma(1, d, xv) rounds d before the add exactly like the separate
+    // div and add kernels; fast-math otherwise contracts the division into the add.
+    y[0] = precise::fma(1.0f, d, xv);
 }
 
 typedef decltype(kernel_unary_impl<float, float, float>) kernel_unary_t;
@@ -4123,6 +4152,83 @@ kernel void kernel_mul_mv_q8_0_f32(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+}
+
+// Opt-in two-row matvec: computes both src1 rows in one pass over src0 rows.
+// Dispatched only when the lowering guard in ggml-metal-ops.cpp and the
+// supports_op check in ggml-metal-device.m accept the op.
+[[host_name("kernel_mul_mv_q8_0_f32_pair")]]
+kernel void kernel_mul_mv_q8_0_f32_pair(
+        constant ggml_metal_kargs_mul_mv & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        threadgroup  char * shmem [[threadgroup(0)]],
+        uint3  tgpig[[threadgroup_position_in_grid]],
+        ushort tiisg[[thread_index_in_simdgroup]],
+        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+    constexpr short NR0 = N_R0_Q8_0;
+    const short NSG = FC_mul_mv_nsg;
+    constexpr short NW  = N_SIMDWIDTH;
+    constexpr short NQ  = 8;
+
+    const int nb = args.ne00/QK8_0;
+    const int r0 = tgpig.x*NR0;
+
+    device const float * y[2];
+    y[0] = (device const float *) (src1);
+    y[1] = (device const float *) (src1 + args.nb11);
+
+    device const block_q8_0 * ax[NR0];
+    FOR_UNROLL (short row = 0; row < NR0; ++row) {
+        const uint64_t offset0 = min(r0 + row, args.ne01 - 1)*args.nb01;
+
+        ax[row] = (device const block_q8_0 *) ((device char *) src0 + offset0);
+    }
+
+    float sumf[2][NR0] = {};
+
+    const short ix = tiisg/(NW/NQ);
+    const short il = tiisg%(NW/NQ);
+    const int ib0 = sgitg*NQ + ix;
+
+    device const float * yb[2];
+    yb[0] = y[0] + ib0*QK8_0 + il*NQ;
+    yb[1] = y[1] + ib0*QK8_0 + il*NQ;
+
+    // each thread in a SIMD group deals with NQ quants at a time
+    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
+        float yl[2][NQ];
+        FOR_UNROLL (short col = 0; col < 2; ++col) {
+            for (short i = 0; i < NQ; ++i) {
+                yl[col][i] = yb[col][i];
+            }
+        }
+
+        FOR_UNROLL (short row = 0; row < NR0; ++row) {
+            device const int8_t * qs = ax[row][ib].qs + il*NQ;
+            const float d = ax[row][ib].d;
+
+            FOR_UNROLL (short col = 0; col < 2; ++col) {
+                float sumq = 0.f;
+                FOR_UNROLL (short i = 0; i < NQ; ++i) {
+                    sumq += qs[i] * yl[col][i];
+                }
+
+                sumf[col][row] += sumq*d;
+            }
+        }
+
+        yb[0] += NSG*NQ*QK8_0;
+        yb[1] += NSG*NQ*QK8_0;
+    }
+
+    // pair lowering requires ne12 == ne13 == 1, so the result holds exactly two
+    // contiguous [ne0] rows: one per src1 row.
+    device float * dst_f32 = (device float *) dst;
+
+    helper_mv_reduce_and_write<NR0>(dst_f32,            sumf[0], r0, args.ne01, tiisg, sgitg, shmem);
+    helper_mv_reduce_and_write<NR0>(dst_f32 + args.ne0, sumf[1], r0, args.ne01, tiisg, sgitg, shmem + NW*NR0*sizeof(float));
 }
 
 template<short NR0, typename args_t>

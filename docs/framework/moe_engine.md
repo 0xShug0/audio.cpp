@@ -44,6 +44,7 @@ Routing IDs are I32 [selected,tokens] logical experts; weights have the same ass
 | `cpu_layers` | Registered layer ordinals assigned to CPU; map model indices explicitly |
 | `pin_host_weights` | Host-weight pinning choice |
 | `read_threads` | Expert storage read parallelism |
+| `pread_experts` | Opt in to [positional reads on Apple platforms](../usage.md#shared-moe-session-controls) with unpinned staged storage and no host cache |
 | `policies.placement`, `policies.eviction` | Independent `PolicySelection{name, parameters}` |
 
 `register_layer(LayerBindings, LayerMath)` returns an engine-owned `LayerId`. Bindings specify each projection's tensor name, disk name, shape and role; mathematics supplies router/expert behavior. Call `finalize_weights()` after registration. `route()` allows model-local composition around routed experts; `build()` provides integrated expert graph construction. The phased alternative uses `add_call(layer,shape,workspace)` and a graph sequence containing ordinary graph and expert call steps.

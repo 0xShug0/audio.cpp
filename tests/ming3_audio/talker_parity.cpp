@@ -7,7 +7,7 @@
 #include "engine/framework/audio/reference_audio_frontend.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/sampling/torch_random.h"
 
 #include <algorithm>
@@ -65,10 +65,9 @@ int main(int argc, char ** argv) {
         if (!voice_ref.empty()) {
             const auto wav = engine::audio::read_wav_f32(voice_ref);
             engine::modules::CampplusEncoderConfig config;
-            config.weight_layout = engine::modules::CampplusEncoderWeightLayout::Fused;
-            config.normalize_partial_segment_by_full_length = true;
-            auto speaker_encoder = engine::modules::CampplusEncoderComponent::load_from_tensor_source(
-                assets->speaker_weights, {engine::core::BackendType::Cuda, 0, 8}, config);
+            config.segment_mean = engine::modules::CampplusSegmentMean::IncludePadding;
+            engine::modules::CampplusEncoderRuntime speaker_encoder(*assets->speaker_weights, execution, config,
+                {engine::assets::TensorStorageType::Native, "speaker_encoder", engine::modules::CampplusEncoderWeightLayout::Fused});
             const auto features = engine::audio::ReferenceAudioFrontend::campplus_fbank_16k(
                 engine::audio::convert_interleaved_audio_to_mono_torchaudio_sinc_hann_resampled(
                     wav.samples, wav.sample_rate, wav.channels, 16000));

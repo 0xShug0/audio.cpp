@@ -22,7 +22,15 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_zonos3_small_loader() {
                                std::shared_ptr<const small::Assets> assets,
                                std::shared_ptr<const engine::model_spec::ModelContract> contract)
         -> std::unique_ptr<runtime::IVoiceTaskSession> {
-        runtime::validate_spec_backed_session_options(options, *contract, "zonos3_small", "ZONOS3-Small");
+        // Published GGUFs embed a contract that predates this option. Session validates its value.
+        if (options.options.count("zonos3_small.reuse_prefill") &&
+            !contract->session_option_keys.count("zonos3_small.reuse_prefill")) {
+            auto validation = options;
+            validation.options.erase("zonos3_small.reuse_prefill");
+            runtime::validate_spec_backed_session_options(validation, *contract, "zonos3_small", "ZONOS3-Small");
+        } else {
+            runtime::validate_spec_backed_session_options(options, *contract, "zonos3_small", "ZONOS3-Small");
+        }
         return std::make_unique<small::Session>(task, options, std::move(assets), std::move(contract));
     };
     // The package directory holds several GGUFs, so the model path names the backbone; its companions resolve next

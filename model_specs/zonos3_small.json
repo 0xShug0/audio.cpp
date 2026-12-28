@@ -60,6 +60,7 @@
     "session": [
       {"name": "exec_plan", "type": "string", "description": "Component execution plan JSON. wave_encoder and refcomp (the reference compressor) accept impl=ggml; their backend defaults to cpu and may be the session backend.", "required": false, "default": "{}"},
       {"name": "voice_cache_slots", "type": "int", "description": "LRU slots for wave-encoder latents per audio clip; 0 disables caching.", "required": false, "min": 0, "default": 4},
+      {"name": "reuse_prefill", "type": "bool", "description": "Reuse one exact voice-cloning prompt in memory across requests in a CPU session.", "required": false, "default": false},
       {"name": "stream_chunk_frames", "type": "int", "description": "Maximum 15 Hz frames per streamed decoder chunk.", "required": false, "min": 1, "max": 64, "default": 16}
     ],
     "load": []

@@ -112,8 +112,8 @@ and flow stages have to reserve enough room for longer generated sequences.
 | `minimax_music3.graph_arena_mb` | `int` | `32` | Host graph-metadata arena size in MiB, not device workspace; legacy graph_context_mb remains accepted. Declared range: minimum 1. |
 | `minimax_music3.weight_context_mb` | `int` | `32` | Weight context size in MiB. Declared range: minimum 1. |
 | `minimax_music3.mem_saver` | `bool` | `true` | Load large generation stages only while they are needed to reduce peak VRAM. |
-| `minimax_music3.perf_mode` | `off`, `cuda_perf` | `off` | Performance preset. cuda_perf selects attention-prefix buckets of 256 rows. Explicit controls override preset values. |
-| `minimax_music3.kv_cache_alignment` | `int` | `1`; `256` with `cuda_perf` | Attention-prefix bucket size. 1 preserves full-capacity attention; cuda_perf selects 256. Retains all valid history, but graph shapes may change sampled output. Explicit values override the preset. Declared range: minimum 1. |
+| `minimax_music3.perf_mode` | `off`, `cuda_perf` | `off` | The optional `cuda_perf` preset works across backends. It requests backend-specific KV alignment, implicit GEMM and F16 temporal DAC filters with native storage. |
+| `minimax_music3.kv_cache_alignment` | `int` | `1` | Aligns AR KV capacity and attention prefix length in tokens. Set `1` to disable both. |
 | `minimax_music3.pipeline_overlap` | `bool` | `false` | Overlap AR decoding with condition/flow/vocoder work on a second backend stream. Requires mem_saver=false; mem_saver=true is an error. Long requests and nondefault chunk hops use sequential execution. |
 
 ## Component Selection
@@ -147,23 +147,36 @@ this does not select a faster conditional-only path. Zero is rejected.
 
 ## Performance options
 
-Attention buckets retain all valid history, but numerical differences can change
-sampled songs. The preset does not change weight precision, flow steps,
-`mem_saver`, pipeline overlap, CFG reuse or chunk hops.
+CUDA, Vulkan and Metal reuse batched AR decode scratch buffers and use Flash
+Attention in the flow transformer by default. CUDA and Vulkan also run pointwise
+DAC convolutions as linear projections.
+
+Despite its name, you can try `cuda_perf` on any backend.
 
 ```bash
 --session-option minimax_music3.perf_mode=cuda_perf
 ```
 
+The preset requests implicit GEMM for eligible DAC convolutions. With
+`minimax_music3.weight_type=native`, it also loads temporal DAC filters as F16,
+even when the backend uses standard convolution. Other weight types take
+precedence. This can change waveform rounding. The GGUF remains unchanged.
+
+KV alignment is off by default. With `cuda_perf`, CUDA, MUSA, HIP and Vulkan use
+256 tokens, Metal uses 64, and other backends keep 1. An explicit
+`minimax_music3.kv_cache_alignment` overrides either preset on any backend.
+The decoder rounds cache capacity
+up to a whole bucket and attends to the smallest bucket covering the valid
+history. Padding stays masked and does not extend generation. Alignment can
+increase memory use and change sampled tokens through floating-point rounding.
+Set `minimax_music3.kv_cache_alignment=1` to use the exact requested capacity
+and full-capacity attention with either preset.
+
 The loader always prepares only the 16,384 semantic-token head rows plus EOS,
 preserving the selected weight dtype. Already-compact GGUFs are unchanged;
 no checkpoint conversion is required.
 
-Explicit `minimax_music3.kv_cache_alignment=1` restores normal attention even
-when the preset is selected.
-
-Everything below is opt-in; the defaults reproduce the reference trajectory
-exactly. The two cheapest wins that need no extra GGUFs are
+The following controls are opt-in. The two cheapest wins that need no extra GGUFs are
 `flow_uncond_interval=3` and `flow_chunk_hop_frames=150`.
 
 Request options:

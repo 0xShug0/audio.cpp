@@ -258,10 +258,12 @@ private:
         if (!speaker_) {
             auto source = assets_->resources.open_tensor_source("s3gen");
             auto speaker = std::make_unique<SpeakerEncoder>(*assets_->resources.open_tensor_source("speaker"), *assets_->lm, execution_context());
-            auto tokenizer = std::make_unique<models::chatterbox::S3TokenizerComponent>(
-                models::chatterbox::S3TokenizerComponent::load_from_source(*source, execution_context(), assets::TensorStorageType::F32));
-            auto camp = std::make_unique<models::chatterbox::CAMPPlusEncoderComponent>(
-                models::chatterbox::CAMPPlusEncoderComponent::load_from_source(source, execution_context(), assets::TensorStorageType::F32));
+            modules::S3TokenizerConfig tokenizer_config;
+            tokenizer_config.weight_storage_type = assets::TensorStorageType::F32;
+            auto tokenizer = std::make_unique<modules::S3TokenizerRuntime>(execution_context(), *source, tokenizer_config);
+            auto camp = std::make_unique<modules::CampplusEncoderRuntime>(
+                *source, execution_context(), modules::CampplusEncoderConfig{},
+                modules::CampplusEncoderOptions{assets::TensorStorageType::F32});
             speaker_ = std::move(speaker);
             tokenizer_ = std::move(tokenizer);
             camp_ = std::move(camp);
@@ -277,7 +279,7 @@ private:
         voice->transcript = transcript;
         const auto identity = speaker_->embed(wav16.samples);
         voice->speaker = speaker_->project(identity);
-        voice->reference_codes = tokenizer_->tokenize(wav16, std::nullopt).tokens;
+        voice->reference_codes = tokenizer_->tokenize(wav16).tokens;
         runtime::AudioBuffer wav24{24000,1,resample(24000)};
         auto conditioning = prepare_decoder_reference(std::move(wav24), *tokenizer_, *camp_);
         voice->prompt_tokens.assign(conditioning.prompt_tokens.begin(), conditioning.prompt_tokens.end());
@@ -345,13 +347,11 @@ private:
             layer.mlp.gate_proj = {load_projection(*store_,source,p+".mlp.gate_proj.weight",type,intermediate,hidden),std::nullopt};
             layer.mlp.up_proj = {load_projection(*store_,source,p+".mlp.up_proj.weight",type,intermediate,hidden),std::nullopt};
             const auto down_name = p + ".mlp.down_proj.weight";
-            // The folded model's large SwiGLU activations can overflow CUDA's
-            // Q4 activation-sum intermediates. Keep only these down projections
-            // in BF16 on CUDA; their ternary values remain exact. CPU retains Q4.
-            const bool q4_down = type == assets::TensorStorageType::Q4_0 ||
-                (type == assets::TensorStorageType::Native &&
-                 assets::tensor_storage_type_for_dtype(source.require_metadata(down_name).dtype) == assets::TensorStorageType::Q4_0);
-            const auto down_type = q4_down && execution_context().backend_type() == core::BackendType::Cuda
+            // CUDA and HIP share a Q4_0 kernel whose FP16 block sums can overflow
+            // on Kitten's large SwiGLU activations. BF16 preserves the ternary weights exactly.
+            const bool q4_down = assets::resolve_tensor_storage_type(source, down_name, type)
+                == assets::TensorStorageType::Q4_0;
+            const auto down_type = q4_down && core::uses_ggml_cuda_or_hip_backend(execution_context().backend_type())
                 ? assets::TensorStorageType::BF16 : type;
             layer.mlp.down_proj = {load_projection(*store_,source,down_name,down_type,hidden,intermediate),std::nullopt};
             weights.stack.layers.push_back(std::move(layer));
@@ -511,8 +511,8 @@ private:
     std::unordered_map<std::string,Voice> voices_;
     std::unique_ptr<WaveformDecoder> waveform_;
     std::unique_ptr<SpeakerEncoder> speaker_;
-    std::unique_ptr<models::chatterbox::S3TokenizerComponent> tokenizer_;
-    std::unique_ptr<models::chatterbox::CAMPPlusEncoderComponent> camp_;
+    std::unique_ptr<modules::S3TokenizerRuntime> tokenizer_;
+    std::unique_ptr<modules::CampplusEncoderRuntime> camp_;
     std::unique_ptr<Voice> clone_;
     runtime::AudioBuffer reference_cache_;
     std::unique_ptr<core::BackendWeightStore> store_;

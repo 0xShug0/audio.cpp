@@ -28,7 +28,7 @@ inside the entry. Use C to trigger a real shape change if the runtime pads audio
 
 Pass a release callback for retained graphs or `nullptr` when there is no
 applicable release operation. MusicGen style releases its graphs during inference. Output comparisons check
-recovery, but cannot prove graph or plan reuse. VITS, Vocos, VibeVoice and Qwen3 also check cache size after inference and each release.
+recovery, but cannot prove graph or plan reuse. ECAPA, VITS, Vocos, VibeVoice, S3 and Qwen3 also check cache size after inference and each release.
 
 Every registration supplies the exact CPU abort error. An optional second error
 covers an earlier stage. If the runtime owns a different execution context,
@@ -54,16 +54,20 @@ Run `framework_encoder_lifecycle_test` with `--model`, `--component`, the inputs
 
 | Component | Compatible checkpoint | Prefix | Additional arguments |
 |---|---|---|---|
+| `campplus` | IndexTTS2 or CosyVoice3 GGUF | `campplus` | 16 kHz mono WAV, add `--fused --include-padding` for CosyVoice3 |
+| `ecapa` | Qwen3-TTS Base GGUF | `model_weights` | Checks fixed-size embeddings across reference length changes |
 | `qwen3` | M5-TTS GGUF | `codec` | `--attention eager` or `--attention flash` |
-| `s3` | Chatterbox GGUF | `s3gen` | `--construction factory` or `--construction weights` |
+| `s3` | Chatterbox GGUF or KittenTTS2 GGUF (add `--f32` for KittenTTS2) | `s3gen` | Mono speech |
+| `s3` | CosyVoice3 GGUF | `speech_tokenizer` | Mono speech |
 | `wav2vec2` | ControlFoley GGUF | `mert` | Uses the published MERT configuration with graph retention enabled |
 | `musicgen_style` | ControlFoley GGUF | `mert` | `--aux-prefix musicgen_style` |
 | `vocos` | VoxMel-TTS, ZipVoice or SoulX-Singer GGUF | `vocos` | Use `--checkpoint` for the ZipVoice path constructor or `--soulx` for 128-bin mel and untrimmed output |
 | `clap` | ControlFoley GGUF | `clap` | Uses batches two and three for C and D because waveform length is padded to a fixed graph size |
+| `zipformer_asr` | Kroko Community or XL Offline GGUF | — | `--audio` with multiple chunks for streaming or varying frame counts for offline |
+| `zipformer_kws` | Sherpa KWS Zipformer GGUF | — | `--audio resources/wakeword/sherpa/en_0.wav` exercises cross-chunk history |
 
 Use `--prefix` where listed. For audio inputs, pass `--audio` with a mono speech recording such as `assets/resources/b.wav`. MERT expects
-24 kHz audio; the tests use up to four seconds for A and six seconds for D. The `weights` S3 construction path exercises its public constructor
-with valid weights loaded through the factory.
+24 kHz audio; the tests use up to four seconds for A and six seconds for D.
 
 Run each registration on CPU and each target GPU, sequentially. Every run
 executes the common sequence and automatically adds the backend-specific checks.
@@ -94,6 +98,7 @@ framework runtime directly. No prefix is needed.
 | `fsq` | `neutts` | Generated valid codes, raw decoder head |
 | `modernbert` | `irodori_tts` | ModernBERT checkpoint, generated tokens, mask refill, invalid inputs and weight ownership |
 | `semantic_dac_vae` | `irodori_tts` | At least four seconds of mono audio at the codec rate, chunk transitions, callbacks and separate graph and weight release |
+| `dac_voxcpm1`, `dac_voxcpm2`, `dac_mira_tts` | `voxcpm1`, `voxcpm2`, `mira_tts` respectively | Model package, generated latents, tiled vs full waveform, causal stream reset and reprepare |
 | `wav_vae` | `longcat_audiodit2` | Mono audio at the checkpoint rate, retained and inactive-buffer policies, decoder-first execution |
 | `mimi` | `pocket_tts_small` | Prompt encoding, generated latents, streaming reset, history saturation, interleaved offline decode and tail partitions |
 

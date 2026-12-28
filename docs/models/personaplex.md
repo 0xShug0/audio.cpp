@@ -57,8 +57,13 @@ audiocpp_cli --task s2s --mode streaming --family personaplex \
   --audio user.wav \
   --request-option voice_id=NATM1 \
   --text "You are a helpful assistant. Answer the user directly." \
-  --out reply_stream.wav
+  --out reply_stream.wav --text-out reply.txt
 ```
+
+PersonaPlex listens and speaks on the same audio clock. For recorded input,
+include silence after the question to leave time for the answer. In a live
+session, keep sending microphone frames while the assistant speaks.
+`--text-out` saves the assistant's generated text alongside the audio.
 
 ## Model
 

@@ -1,6 +1,7 @@
 #include "engine/models/sortformer_diar/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/asr_helpers.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -306,25 +307,21 @@ runtime::TaskResult SortformerDiarSession::run_offline_diarization(
         core::write_tensor_f32(graph.input, padded_input);
 
         std::vector<int32_t> keep_mask;
-        fill_sortformer_keep_mask(keep_mask, graph.mask1.shape.dims[1], std::min<int64_t>(graph.mask1.shape.dims[1], valid1));
+        modules::fill_asr_keep_mask(keep_mask, graph.mask1.shape.dims[1], std::min<int64_t>(graph.mask1.shape.dims[1], valid1));
         core::write_tensor_i32(graph.mask1, keep_mask);
-        fill_sortformer_keep_mask(keep_mask, graph.mask2.shape.dims[1], std::min<int64_t>(graph.mask2.shape.dims[1], valid2));
+        modules::fill_asr_keep_mask(keep_mask, graph.mask2.shape.dims[1], std::min<int64_t>(graph.mask2.shape.dims[1], valid2));
         core::write_tensor_i32(graph.mask2, keep_mask);
-        fill_sortformer_keep_mask(keep_mask, graph.encoder_keep_mask.shape.dims[1], valid3);
+        modules::fill_asr_keep_mask(keep_mask, graph.encoder_keep_mask.shape.dims[1], valid3);
         core::write_tensor_i32(graph.encoder_keep_mask, keep_mask);
         std::vector<float> tf_mask;
-        fill_sortformer_transformer_attention_mask(tf_mask, graph.encoder_frames, valid3);
+        modules::fill_asr_key_padding_bias(tf_mask, graph.encoder_frames, valid3, -10000.0f);
         core::write_tensor_f32(graph.transformer_mask, tf_mask);
     });
 
     timings.encoder_ms = measure_ms([&]() {
         timings.encoder_compute_ms = measure_ms([&]() {
             core::set_backend_threads(execution_context().backend(), graph.compute_threads);
-            const ggml_status status =
-                core::compute_backend_graph(execution_context().backend(), graph.graph, graph.plan);
-            if (status != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("Sortformer diar graph compute failed");
-            }
+            graph.encoder->compute();
         });
         timings.encoder_readback_ms = measure_ms([&]() {
             core::read_tensor_f32_into(graph.output_probabilities.tensor, probabilities_);

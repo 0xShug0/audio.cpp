@@ -109,8 +109,13 @@ VoxCPM1DiTConfig parse_dit_config(const json::Value & value) {
     return config;
 }
 
-VoxCPM1AudioVAEConfig parse_audio_vae_config(const json::Value & value) {
-    VoxCPM1AudioVAEConfig config;
+codecs::DacAutoencoderConfig parse_audio_vae_config(const json::Value & value) {
+    codecs::DacAutoencoderConfig config;
+    config.padding = codecs::DacPadding::Causal;
+    config.depthwise = true;
+    config.encoder_prefix = "audio_vae.encoder";
+    config.decoder_prefix = "audio_vae.decoder.model";
+    config.round_encoder_padding_up = true;
     config.encoder_dim = json::require_i64(value, "encoder_dim");
     config.encoder_rates = json::require_i64_array(value, "encoder_rates");
     config.latent_dim = json::require_i64(value, "latent_dim");

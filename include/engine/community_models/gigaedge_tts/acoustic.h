@@ -2,7 +2,7 @@
 
 #include "engine/community_models/gigaedge_tts/assets.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv1d_direct.h"
 
 #include <cstdint>
 #include <memory>

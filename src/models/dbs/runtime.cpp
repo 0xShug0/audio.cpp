@@ -1,6 +1,6 @@
 #include "engine/models/dbs/runtime.h"
 #include "engine/models/dbs/graph.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/debug/profiler.h"
 #include <algorithm>
@@ -36,6 +36,7 @@ struct Runtime::Impl {
     bool cudnn_lstm;
     core::BackendWeightStore store;
     std::unordered_map<std::string, TensorValue> weights;
+    GraphBuilder::PointwiseWeights direct_weights;
     std::unique_ptr<RoutingGraph> routing;
     std::unique_ptr<SeparationGraph> separation;
     int64_t frames = 0;
@@ -52,11 +53,11 @@ struct Runtime::Impl {
                 if (t.shape.size() < 2 || t.name.size() < 7 || t.name.compare(t.name.size() - 7, 7, ".weight") != 0) continue;
                 if (!std::all_of(t.shape.begin() + 2, t.shape.end(), [](int64_t n) { return n == 1; })) continue;
                 auto source = assets->tensors->require_f32(t.name, t.shape);
-                auto packed = modules::conv1d_direct::pack_weight(source.data(), t.shape[0], t.shape[1], 1);
-                const auto key = t.name.substr(0, t.name.size() - 7) + ".direct_weight";
-                const auto count = static_cast<int64_t>(packed.size());
-                weights.emplace(key, store.make_from_f32(TensorShape::from_dims({count}),
-                    assets::TensorStorageType::F32, std::move(packed)));
+                auto & layer = direct_weights[t.name.substr(0, t.name.size() - 7)];
+                layer.config = {t.shape[1], t.shape[0], 1};
+                layer.config.impl = modules::Conv1dImpl::Direct;
+                layer.config.direct_config.isa = direct_isa;
+                layer.weights = modules::binding::conv1d_from_f32(store, source, layer.config);
             }
         }
         store.upload();
@@ -75,8 +76,8 @@ struct Runtime::Impl {
         separation = std::make_unique<SeparationGraph>(execution);
         const auto & c = assets->config;
         const bool tiger = c.backbone == Backbone::Tiger;
-        GraphBuilder route(routing->owner, weights, *assets, cudnn_lstm);
-        GraphBuilder separate(separation->owner, weights, *assets, cudnn_lstm, &separation->constants);
+        GraphBuilder route(routing->owner, weights, direct_weights, *assets, cudnn_lstm);
+        GraphBuilder separate(separation->owner, weights, direct_weights, *assets, cudnn_lstm, &separation->constants);
         auto * g = route.g;
         std::vector<ggml_tensor *> tokens;
         int64_t slots = 0;

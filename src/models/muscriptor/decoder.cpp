@@ -464,10 +464,11 @@ public:
         : execution_(execution),
           cache_steps_(cache_steps),
           batch_(batch),
+          step_elems_(config.num_heads * head_dim(config)),
           reorder_scratch_enabled_(enable_reorder_scratch),
           storage_type_(storage_type) {
         const int64_t dim = head_dim(config);
-        ggml_init_params state_params{reorder_scratch_enabled_ ? 64ull * 1024ull * 1024ull : 4ull * 1024ull * 1024ull, nullptr, true};
+        ggml_init_params state_params{4ull * 1024ull * 1024ull, nullptr, true};
         state_ctx_.reset(ggml_init(state_params));
         if (state_ctx_ == nullptr) {
             throw std::runtime_error("failed to initialize MuScriptor decode state context");
@@ -496,6 +497,12 @@ public:
                 state_ctx,
                 storage_type_,
                 core::TensorShape::from_dims({batch_, cache_steps_, config.num_heads, dim}));
+            const size_t view_budget = static_cast<size_t>(batch_) * 8 * ggml_tensor_overhead();
+            ggml_init_params view_params{view_budget, nullptr, true};
+            reorder_view_ctx_.reset(ggml_init(view_params));
+            if (reorder_view_ctx_ == nullptr) {
+                throw std::runtime_error("failed to initialize MuScriptor decode reorder view context");
+            }
         }
         const auto state_alloc_start = Clock::now();
         state_buffer_ = ggml_backend_alloc_ctx_tensors(state_ctx_.get(), execution_.backend());
@@ -509,9 +516,6 @@ public:
             std::move(keys),
             std::move(values),
             storage_type_);
-        if (reorder_scratch_enabled_) {
-            build_reorder_prefix_views(config);
-        }
     }
 
     ~MuScriptorDecodeCacheStorage() {
@@ -595,28 +599,41 @@ public:
         if (!reorder_scratch_enabled_) {
             throw std::runtime_error("MuScriptor decode beam reorder scratch is not enabled");
         }
+        if (valid_steps > cache_steps_) {
+            throw std::runtime_error("MuScriptor decode beam prefix copy steps exceed cache capacity");
+        }
         ++profile_reorder_changed_calls_;
         profile_reorder_changed_rows_ += changed_prefix_copies_.size();
+        const int64_t elems = valid_steps * step_elems_;
+        const size_t row_bytes = static_cast<size_t>(cache_steps_ * step_elems_) * ggml_type_size(storage_type_);
+        auto make_prefix_view = [&](ggml_tensor * base, size_t row) {
+            ggml_tensor * view = ggml_view_1d(reorder_view_ctx_.get(), base, elems, row * row_bytes);
+            if (ggml_backend_view_init(view) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("failed to initialize MuScriptor beam cache view");
+            }
+            return view;
+        };
         for (size_t layer = 0; layer < cache_.layer_count(); ++layer) {
+            ggml_reset(reorder_view_ctx_.get());
             for (size_t index = 0; index < changed_prefix_copies_.size(); ++index) {
                 const auto [parent, child] = changed_prefix_copies_[index];
                 (void)child;
                 ggml_backend_tensor_copy(
-                    key_prefix_views_[parent][static_cast<size_t>(valid_steps)][layer],
-                    scratch_key_prefix_views_[index][static_cast<size_t>(valid_steps)]);
+                    make_prefix_view(cache_.key_tensor(layer).tensor, parent),
+                    make_prefix_view(reorder_key_scratch_.tensor, index));
                 ggml_backend_tensor_copy(
-                    value_prefix_views_[parent][static_cast<size_t>(valid_steps)][layer],
-                    scratch_value_prefix_views_[index][static_cast<size_t>(valid_steps)]);
+                    make_prefix_view(cache_.value_tensor(layer).tensor, parent),
+                    make_prefix_view(reorder_value_scratch_.tensor, index));
             }
             for (size_t index = 0; index < changed_prefix_copies_.size(); ++index) {
                 const auto [parent, child] = changed_prefix_copies_[index];
                 (void)parent;
                 ggml_backend_tensor_copy(
-                    scratch_key_prefix_views_[index][static_cast<size_t>(valid_steps)],
-                    key_prefix_views_[child][static_cast<size_t>(valid_steps)][layer]);
+                    make_prefix_view(reorder_key_scratch_.tensor, index),
+                    make_prefix_view(cache_.key_tensor(layer).tensor, child));
                 ggml_backend_tensor_copy(
-                    scratch_value_prefix_views_[index][static_cast<size_t>(valid_steps)],
-                    value_prefix_views_[child][static_cast<size_t>(valid_steps)][layer]);
+                    make_prefix_view(reorder_value_scratch_.tensor, index),
+                    make_prefix_view(cache_.value_tensor(layer).tensor, child));
             }
         }
         profile_reorder_ms_ += engine::debug::elapsed_ms(reorder_start, Clock::now());
@@ -646,68 +663,22 @@ public:
     }
 
 private:
-    void build_reorder_prefix_views(const MuScriptorConfig & config) {
-        const int64_t dim = head_dim(config);
-        const int64_t step_elems = config.num_heads * dim;
-        key_prefix_views_.assign(static_cast<size_t>(batch_), {});
-        value_prefix_views_.assign(static_cast<size_t>(batch_), {});
-        scratch_key_prefix_views_.assign(static_cast<size_t>(batch_), {});
-        scratch_value_prefix_views_.assign(static_cast<size_t>(batch_), {});
-        const size_t element_size = ggml_type_size(storage_type_);
-        for (int64_t row = 0; row < batch_; ++row) {
-            auto & key_steps = key_prefix_views_[static_cast<size_t>(row)];
-            auto & value_steps = value_prefix_views_[static_cast<size_t>(row)];
-            key_steps.assign(static_cast<size_t>(cache_steps_ + 1), {});
-            value_steps.assign(static_cast<size_t>(cache_steps_ + 1), {});
-            auto & scratch_key_steps = scratch_key_prefix_views_[static_cast<size_t>(row)];
-            auto & scratch_value_steps = scratch_value_prefix_views_[static_cast<size_t>(row)];
-            scratch_key_steps.assign(static_cast<size_t>(cache_steps_ + 1), nullptr);
-            scratch_value_steps.assign(static_cast<size_t>(cache_steps_ + 1), nullptr);
-            const size_t byte_offset = static_cast<size_t>(row * cache_steps_ * step_elems) * element_size;
-            for (int64_t steps = 1; steps <= cache_steps_; ++steps) {
-                auto & key_layers = key_steps[static_cast<size_t>(steps)];
-                auto & value_layers = value_steps[static_cast<size_t>(steps)];
-                key_layers.reserve(cache_.layer_count());
-                value_layers.reserve(cache_.layer_count());
-                const int64_t elems = steps * step_elems;
-                for (size_t layer = 0; layer < cache_.layer_count(); ++layer) {
-                    key_layers.push_back(ggml_view_1d(
-                        state_ctx_.get(),
-                        cache_.key_tensor(layer).tensor,
-                        elems,
-                        byte_offset));
-                    value_layers.push_back(ggml_view_1d(
-                        state_ctx_.get(),
-                        cache_.value_tensor(layer).tensor,
-                        elems,
-                        byte_offset));
-                }
-                scratch_key_steps[static_cast<size_t>(steps)] =
-                    ggml_view_1d(state_ctx_.get(), reorder_key_scratch_.tensor, elems, byte_offset);
-                scratch_value_steps[static_cast<size_t>(steps)] =
-                    ggml_view_1d(state_ctx_.get(), reorder_value_scratch_.tensor, elems, byte_offset);
-            }
-        }
-    }
-
     core::ExecutionContext & execution_;
     int64_t cache_steps_ = 0;
     int64_t batch_ = 1;
+    int64_t step_elems_ = 0;
     bool reorder_scratch_enabled_ = false;
     ggml_type storage_type_ = GGML_TYPE_F32;
     DecodeKVCache cache_;
     core::TensorValue reorder_key_scratch_;
     core::TensorValue reorder_value_scratch_;
     std::vector<std::pair<size_t, size_t>> changed_prefix_copies_;
-    std::vector<std::vector<std::vector<ggml_tensor *>>> key_prefix_views_;
-    std::vector<std::vector<std::vector<ggml_tensor *>>> value_prefix_views_;
-    std::vector<std::vector<ggml_tensor *>> scratch_key_prefix_views_;
-    std::vector<std::vector<ggml_tensor *>> scratch_value_prefix_views_;
     double profile_reorder_ms_ = 0.0;
     int64_t profile_reorder_calls_ = 0;
     int64_t profile_reorder_changed_calls_ = 0;
     int64_t profile_reorder_changed_rows_ = 0;
     std::unique_ptr<ggml_context, GgmlContextDeleter> state_ctx_;
+    std::unique_ptr<ggml_context, GgmlContextDeleter> reorder_view_ctx_;
     ggml_backend_buffer_t state_buffer_ = nullptr;
 };
 
@@ -1524,23 +1495,18 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             bool ended = false;
             int64_t row = 0;
         };
+        auto normalized_score = [](const Beam & beam) {
+            const size_t length = std::max<size_t>(1, beam.tokens.size() + beam.ended);
+            return beam.score / std::pow(static_cast<float>(length), 0.75F);
+        };
         std::vector<Beam> beams;
         beams.reserve(static_cast<size_t>(options.num_beams));
         std::vector<float> beam_scores_scratch;
         beam_scores_scratch.reserve(static_cast<size_t>(kReservedVocabStart));
-        for (int64_t row = 0; row < options.num_beams; ++row) {
-            std::vector<float> row_logits(logits.begin() + static_cast<ptrdiff_t>(row * assets_->config.card),
-                                          logits.begin() + static_cast<ptrdiff_t>((row + 1) * assets_->config.card));
-            beams.push_back({prompts.front(), std::move(row_logits), 0.0F, false, row});
-        }
+        std::vector<float> first_logits(
+            logits.begin(), logits.begin() + static_cast<ptrdiff_t>(assets_->config.card));
+        beams.push_back({prompts.front(), std::move(first_logits), 0.0F, false, 0});
         for (int64_t offset = prompt_steps; offset < max_tokens; ++offset) {
-            bool all_done = true;
-            for (const auto & beam : beams) {
-                all_done = all_done && beam.ended;
-            }
-            if (all_done) {
-                break;
-            }
             struct Candidate {
                 Beam beam;
                 float normalized = -std::numeric_limits<float>::infinity();
@@ -1549,7 +1515,7 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             std::vector<Candidate> candidates;
             for (const auto & beam : beams) {
                 if (beam.ended) {
-                    candidates.push_back({beam, beam.score});
+                    candidates.push_back({beam, normalized_score(beam)});
                     continue;
                 }
                 fill_masked_logits(
@@ -1565,13 +1531,10 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
                     candidate.ended = next.token == eos_id;
                     if (!candidate.ended) {
                         candidate.tokens.push_back(next.token);
-                    } else {
-                        candidate.logits = beam.logits;
                     }
                     candidate.row = beam.row;
-                    const int64_t length = std::max<int64_t>(1, offset + 1);
-                    const float length_penalty = 1.0F / std::pow(static_cast<float>(length), 0.75F);
-                    candidates.push_back({std::move(candidate), candidate.score * length_penalty});
+                    const float norm = normalized_score(candidate);
+                    candidates.push_back({std::move(candidate), norm});
                 }
             }
             const auto keep = static_cast<size_t>(std::min<int64_t>(options.num_beams, static_cast<int64_t>(candidates.size())));
@@ -1590,6 +1553,7 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
             std::vector<int64_t> copy_child_rows;
             copy_parent_rows.reserve(keep);
             copy_child_rows.reserve(keep);
+            bool next_all_done = true;
             for (size_t i = 0; i < keep; ++i) {
                 auto beam = std::move(candidates[i].beam);
                 const int64_t parent_row = beam.row;
@@ -1608,24 +1572,28 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
                     throw std::runtime_error("MuScriptor beam search could not assign a cache row");
                 }
                 row_taken[static_cast<size_t>(assigned_row)] = 1;
-                if (assigned_row != parent_row) {
+                if (assigned_row != parent_row && !beam.ended) {
                     copy_parent_rows.push_back(parent_row);
                     copy_child_rows.push_back(assigned_row);
                 }
                 beam.row = assigned_row;
                 if (!beam.ended) {
                     next_tokens[static_cast<size_t>(assigned_row)] = beam.tokens.back();
+                    next_all_done = false;
                 }
                 next_beams.push_back(std::move(beam));
             }
             beam_select_ms += engine::debug::elapsed_ms(select_start, Clock::now());
-            decode_cache_->copy_batch_prefixes(copy_parent_rows, copy_child_rows, decode_cache_->valid_steps());
             beams = std::move(next_beams);
-            if (offset + 1 >= max_tokens) {
+            if (next_all_done || offset + 1 >= max_tokens) {
                 break;
             }
+            decode_cache_->copy_batch_prefixes(copy_parent_rows, copy_child_rows, decode_cache_->valid_steps());
             const auto next_logits = run_decode(next_tokens);
             for (size_t i = 0; i < beams.size(); ++i) {
+                if (beams[i].ended) {
+                    continue;
+                }
                 const int64_t row = beams[i].row;
                 beams[i].logits.assign(
                     next_logits.begin() + static_cast<ptrdiff_t>(row * assets_->config.card),
@@ -1638,8 +1606,8 @@ std::vector<MuScriptorGeneratedChunk> MuScriptorDecoderRuntime::generate_batch(
         const auto best = std::max_element(
             beams.begin(),
             beams.end(),
-            [](const Beam & lhs, const Beam & rhs) {
-                return lhs.score < rhs.score;
+            [&](const Beam & lhs, const Beam & rhs) {
+                return normalized_score(lhs) < normalized_score(rhs);
             });
         out.front().tokens = best->tokens;
         out.front().emitted_eos = best->ended;

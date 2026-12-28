@@ -180,6 +180,7 @@ Status labels:
 | `stable_audio` | Done | Pass | --- | Pass (drift) | Pass (drift) |
 | `supertonic` | Done | Pass | Pass | Pass | Pass (pointwise Q8_0; CPU, CUDA, Metal; ASR match, drift) |
 | `tf_gridnet` | Done | --- | Pass (F32) | --- | --- |
+| `tinyasr` | Done | --- | Pass (F32) | Pass (F16) | Pass (drift; from its own converter, which also writes Q4_0: Pass, drift) |
 | `tone_color_vc` | Done | --- | Pass (F32) | Pass (F16, drift) | No (drift) |
 | `universr` | Done | --- | Pass | --- | --- |
 | `vevo2` | Done | Pass | Pass | Pass (drift) | No (mixed route drift; speech ASR match) |

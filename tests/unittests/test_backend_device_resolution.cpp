@@ -402,6 +402,18 @@ void test_backend_impls() {
     }
 }
 
+void test_embedding_support() {
+    using engine::core::EmbeddingUsage;
+    using engine::core::supports_embedding;
+    BackendHandle cpu(engine::core::init_backend({BackendType::Cpu, 0, 1}));
+    require(supports_embedding(cpu.handle, GGML_TYPE_F32), "CPU embedding lookup");
+    require(supports_embedding(cpu.handle, GGML_TYPE_Q8_0), "default quantized lookup uses one block");
+    require(supports_embedding(cpu.handle, GGML_TYPE_Q8_0, {128, 512, 4, EmbeddingUsage::TiedOutput}),
+            "aligned quantized tied embedding");
+    require(!supports_embedding(cpu.handle, GGML_TYPE_Q8_0, {129, 512}),
+            "unaligned quantized embedding");
+}
+
 void test_host_and_best_backends_still_resolve() {
     BackendConfig cpu;
     cpu.type = BackendType::Cpu;
@@ -790,6 +802,7 @@ int main() {
         test_every_enumerated_device_resolves();
         test_unregistered_backends_are_rejected();
         test_host_and_best_backends_still_resolve();
+        test_embedding_support();
         test_device_name_resolution_synthetic_cases();
         test_best_and_effective_backend_resolution_synthetic_cases();
         test_device_name_resolution_live_round_trip();

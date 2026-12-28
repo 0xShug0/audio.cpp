@@ -354,6 +354,55 @@ void test_direct_import() {
     std::cout << "direct import done\n";
 }
 
+void test_batched_truncate() {
+    constexpr int64_t steps = 8, elems = 4;
+    auto tensors = make_tensors(2 * steps, elems);
+    runtime::TransformerBatchedKVCache cache(steps, 2, elems, {tensors.keys}, {tensors.values});
+    cache.clear_on_backend();
+    std::vector<float> original(2 * steps * elems);
+    for (size_t i = 0; i < original.size(); ++i) original[i] = static_cast<float>(i + 1);
+    ggml_backend_tensor_set(tensors.keys.tensor, original.data(), 0, original.size() * sizeof(float));
+    ggml_backend_tensor_set(tensors.values.tensor, original.data(), 0, original.size() * sizeof(float));
+    cache.advance_after_direct_append({5, 6});
+    cache.truncate(3);
+    check(cache.current_end_by_batch() == std::vector<int64_t>({3, 3}), "truncate resets every lane cursor");
+    check(cache.valid_steps_by_batch() == std::vector<int64_t>({3, 3}), "truncate retains only the prefix");
+    const auto prefix = cache.export_state();
+    for (int batch = 0; batch < 2; ++batch)
+        for (int row = 0; row < 3 * elems; ++row)
+            check(prefix.layers[0].key[batch * 3 * elems + row] == original[batch * steps * elems + row],
+                "truncate exports retained rows from each physical lane");
+    std::vector<float> after(original.size());
+    ggml_backend_tensor_get(tensors.keys.tensor, after.data(), 0, after.size() * sizeof(float));
+    check(after == original, "truncate does not clear or rewrite device storage");
+    cache.advance_after_direct_append({2, 1});
+    check(cache.current_end_by_batch() == std::vector<int64_t>({5, 4}), "append resumes at truncated cursors");
+    for (int64_t invalid : {-1, 5}) {
+        bool rejected = false;
+        try { cache.truncate(invalid); } catch (const std::runtime_error &) { rejected = true; }
+        check(rejected, "truncate rejects negative or unavailable prefixes");
+        check(cache.current_end_by_batch() == std::vector<int64_t>({5, 4}), "invalid truncate leaves cursors intact");
+    }
+    cache.truncate(0);
+    cache.truncate(0);
+    check(cache.valid_steps() == 0 && cache.current_end() == 0, "repeated zero truncation invalidates all rows");
+    cache.advance_after_direct_append(2);
+    auto shifted = cache.export_state();
+    auto incomplete = shifted;
+    incomplete.current_end_by_batch.clear();
+    cache.import_state(incomplete);
+    bool missing_cursors = false;
+    try { cache.truncate(1); } catch (const std::runtime_error &) { missing_cursors = true; }
+    check(missing_cursors, "truncate requires a cursor for every lane");
+    check(cache.valid_steps_by_batch() == incomplete.valid_steps_by_batch, "rejected truncate preserves lengths");
+    shifted.current_end = 10;
+    shifted.current_end_by_batch = {10, 10};
+    cache.import_state(shifted);
+    bool rejected = false;
+    try { cache.truncate(1); } catch (const std::runtime_error &) { rejected = true; }
+    check(rejected, "truncate rejects a cache whose retained rows are not a zero-based prefix");
+}
+
 }  // namespace
 
 int main() {
@@ -365,6 +414,7 @@ int main() {
         test_non_ring_regression();
         test_bucketed_cache_steps();
         test_direct_import();
+        test_batched_truncate();
     } catch (const std::exception & e) {
         std::cerr << "ERROR: " << e.what() << "\n";
         return 1;

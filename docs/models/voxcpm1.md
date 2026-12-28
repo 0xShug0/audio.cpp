@@ -143,6 +143,10 @@ checkpoint or session setting, or leaves the optional value unset as described.
 |---|---|---|---|
 | `voxcpm1.lora` | `path` | not set | Native LoRA directory or checkpoint file with adjacent lora_config.json; merged into generator weights at session creation. |
 | `voxcpm1.lora_scale` | `float` | `1.0` | Multiplier for the adapter's configured alpha/r scaling; default 1. |
+| `voxcpm1.vae_tile_frames` | integer >= 0 | `0` | Offline decoder tile size in latent frames. Try `128` for long inputs. Smaller tiles reduce decoder workspace and repeat more context. Zero disables tiling. Stateful streaming already decodes one patch at a time. |
+| `voxcpm1.vae_tile_overlap_frames` | integer >= 0 | `automatic` | Left context for causal decoding. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
+| `voxcpm1.vae_encode_tile_frames` | integer >= 0 | `0` | Retained latent frames per reference or prompt encoder tile. **Keep `0` to reproduce untiled results.** Smaller tiles can reduce encoder memory but repeat more computation. Rounding differences in the encoded voice can change the generated speech and its duration even with the same seed. |
+| `voxcpm1.vae_encode_tile_overlap_frames` | integer >= 0 | `automatic` | Left context for each encoder tile. In latent frames. Requires the corresponding tile size. Omit to use the minimum safe context. |
 | `voxcpm1.mem_saver` | `bool` | `false` | Use tighter graph workspaces and release request runtime graphs; default false. |
 | `voxcpm1.prompt_cache_slots` | `int` | `1` | Prompt and prompt-audio embedding cache slots; default 1. |
 | `voxcpm1.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Model weight storage type. |

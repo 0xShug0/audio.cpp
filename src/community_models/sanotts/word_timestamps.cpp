@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/framework/text/codepoints.h"
 #include "word_timestamps.h"
 
@@ -11,12 +12,12 @@ namespace {
 
 // Marks that end a spoken word. Apostrophes and hyphens are not in this list:
 // they stay inside a word ("don't", "well-known").
-const std::string kWordEndMarks[] = {
-    "!", "\"", "(", ")", ",", ".", ":", ";", "?", "—", "“", "”"};
+constexpr std::u32string_view kWordEndMarks = U"!\"(),.:;?—“”";
 
 bool is_word_end_mark(const std::string & symbol) {
-    return std::find(std::begin(kWordEndMarks), std::end(kWordEndMarks), symbol) !=
-        std::end(kWordEndMarks);
+    char32_t cp;
+    return !symbol.empty() && text::try_decode_first(symbol, cp) == symbol.size() &&
+           kWordEndMarks.find(cp) != kWordEndMarks.npos;
 }
 
 struct WordChar {
@@ -118,38 +119,7 @@ bool is_phoneme_symbol(const std::string & symbol) {
 }
 
 std::vector<std::string> text_words(const std::string & text) {
-    std::vector<std::string> words;
-    std::string current;
-    const auto flush = [&] {
-        if (!current.empty()) {
-            words.push_back(current);
-            current.clear();
-        }
-    };
-    size_t i = 0;
-    while (i < text.size()) {
-        if (std::isspace(static_cast<unsigned char>(text[i])) != 0) {
-            flush();
-            ++i;
-            continue;
-        }
-        const std::string * mark = nullptr;
-        for (const auto & candidate : kWordEndMarks) {
-            if (text.compare(i, candidate.size(), candidate) == 0) {
-                mark = &candidate;
-                break;
-            }
-        }
-        if (mark != nullptr) {
-            flush();
-            i += mark->size();
-            continue;
-        }
-        current += text[i];
-        ++i;
-    }
-    flush();
-    return words;
+    return text::split_words(text, text::WordSplit::AsciiWhitespace, kWordEndMarks);
 }
 
 std::vector<PhonemeGroup> phoneme_word_ranges(

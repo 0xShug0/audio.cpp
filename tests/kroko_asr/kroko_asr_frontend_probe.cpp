@@ -1,4 +1,5 @@
-#include "engine/community_models/kroko_asr/frontend.h"
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
+#include "engine/framework/runtime/session.h"
 #include "engine/framework/audio/wav_reader.h"
 
 #include <algorithm>
@@ -18,12 +19,12 @@ int main(int argc, char ** argv) try {
     const engine::runtime::AudioBuffer audio{
         wav.sample_rate, wav.channels, wav.samples};
     const auto features =
-        engine::models::kroko_asr::compute_kroko_fbank(audio);
+        engine::modules::zipformer_fbank(audio);
 
     const size_t count = std::min<size_t>(features.values.size(), 32);
     std::cout << std::setprecision(9)
               << "{\"frames\":" << features.frames
-              << ",\"dims\":" << features.feature_dim
+              << ",\"dims\":" << features.channels
               << ",\"sum\":"
               << std::accumulate(
                      features.values.begin(),

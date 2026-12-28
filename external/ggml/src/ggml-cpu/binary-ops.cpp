@@ -124,6 +124,15 @@ static void apply_binary_op(const ggml_compute_params * params, ggml_tensor * ds
             // src1 is broadcastable across src0 and dst in i1, i2, i3
             const int64_t nr0 = ne00 / ne10;
 
+#ifdef GGML_USE_ACCELERATE
+            if constexpr (std::is_same_v<src0_t, float> && std::is_same_v<src1_t, float> && std::is_same_v<dst_t, float>) {
+                // Add a broadcast scalar once per row instead of calling vDSP_vadd per element.
+                if (op == op_add && ne10 == 1) {
+                    vDSP_vsadd(src0_ptr, 1, src1_ptr, dst_ptr, 1, ne0);
+                    continue;
+                }
+            }
+#endif
             for (int64_t r = 0; r < nr0; ++r) {
 #ifdef GGML_USE_ACCELERATE
                 if constexpr (std::is_same_v<src0_t, float> && std::is_same_v<src1_t, float> && std::is_same_v<dst_t, float>) {

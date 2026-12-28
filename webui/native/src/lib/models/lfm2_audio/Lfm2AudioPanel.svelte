@@ -11,6 +11,8 @@
 
   export let modelId = '';
   export let busy = false;
+  export let exporting = false;
+  export let saveReplyMp3: ((url: string, name: string) => Promise<void>) | undefined = undefined;
   export let server: ServerHealth | null = null;
   export let loadedModels: LoadedModel[] = [];
   export let catalogEntries: CatalogEntry[] = [];
@@ -349,7 +351,12 @@
               {#if turn.replyUrl}
                 <div class="reply-audio">
                   <audio controls src={turn.replyUrl} aria-label={`Turn ${index + 1} reply`}></audio>
-                  <a href={turn.replyUrl} download={`${conversationModelId}-turn-${index + 1}-reply.wav`}>Save WAV</a>
+                  {#if saveReplyMp3}
+                    <button type="button" disabled={exporting}
+                      on:click={() => saveReplyMp3?.(turn.replyUrl, `${conversationModelId}-turn-${index + 1}-reply`)}>Save MP3</button>
+                  {:else}
+                    <a href={turn.replyUrl} download={`${conversationModelId}-turn-${index + 1}-reply.wav`}>Save WAV</a>
+                  {/if}
                 </div>
               {/if}
             </div>

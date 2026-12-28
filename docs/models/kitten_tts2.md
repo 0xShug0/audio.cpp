@@ -364,7 +364,7 @@ Hybrid Q4 remains experimental: local ASR checks found missing words in longer
 CPU samples. See the [validation record](../../tests/kitten_tts2/validation.md)
 for speech-quality checks and limitations.
 
-On CUDA, Q4 feed-forward down projections are loaded as BF16 to avoid
+On CUDA and HIP, Q4_0 feed-forward down projections are loaded as BF16 to avoid
 non-finite results with this model's large activations. Their values stay exact;
 this adds about 483 MiB of resident weights compared with retaining those
 projections as Q4. CPU keeps the Q4 body. File size is not a RAM/VRAM estimate.

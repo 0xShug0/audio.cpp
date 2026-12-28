@@ -15,7 +15,6 @@
 
 #include "../../framework/modules/attention/attention_internal.h"
 
-#include "ggml-alloc.h"
 #include "ggml-backend.h"
 
 #include <algorithm>
@@ -30,8 +29,6 @@ namespace engine::models::nemotron_asr {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-constexpr size_t kEncoderGraphNodes = 2097152;
 
 int64_t causal_conv_output_dim(int64_t input, int64_t kernel, int64_t stride, bool streaming) {
     const int64_t left = streaming ? kernel - stride : kernel - 1;
@@ -251,12 +248,9 @@ engine::core::TensorValue build_nemotron_conv_module(
     const NemotronFastConformerEncoderLayerWeights & weights,
     const NemotronFastConformerEncoderConfig & config,
     const engine::core::TensorValue & keep_mask) {
-    auto x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, input_btc);
-    x = engine::modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false}).build(
-        ctx,
-        engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x),
-        weights.conv_pointwise1);
-    x = engine::modules::GLUModule().build(ctx, x);
+    auto x = modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false})
+        .build(ctx, input_btc, weights.conv_pointwise1);
+    x = modules::GLUModule({core::uses_ggml_cuda_or_hip_backend(ctx.backend_type)}).build(ctx, x);
     x = engine::modules::MaskingModule().build(ctx, x, keep_mask);
     x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = pad_causal_1d(ctx, x, config.conv_kernel - 1);
@@ -283,12 +277,9 @@ StreamingConvModuleOutputs build_nemotron_streaming_conv_module(
     const NemotronFastConformerEncoderLayerWeights & weights,
     const NemotronFastConformerEncoderConfig & config,
     const engine::core::TensorValue & keep_mask) {
-    auto x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, input_btc);
-    x = engine::modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false}).build(
-        ctx,
-        engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x),
-        weights.conv_pointwise1);
-    x = engine::modules::GLUModule().build(ctx, x);
+    auto x = modules::LinearModule({config.hidden_size, 2 * config.hidden_size, false})
+        .build(ctx, input_btc, weights.conv_pointwise1);
+    x = modules::GLUModule({core::uses_ggml_cuda_or_hip_backend(ctx.backend_type)}).build(ctx, x);
     x = engine::modules::MaskingModule().build(ctx, x, keep_mask);
     x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
     x = engine::core::ensure_backend_addressable_layout(ctx, x);
@@ -318,12 +309,13 @@ engine::core::TensorValue build_encoder_layer(
     const engine::core::TensorValue & projected_pos_emb,
     const NemotronFastConformerEncoderLayerWeights & weights,
     const NemotronFastConformerEncoderConfig & config) {
-    auto x_norm = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, input, weights.norm_feed_forward1);
-    auto ff1 = engine::modules::LinearModule({config.hidden_size, config.intermediate_size, false}).build(ctx, x_norm, weights.ff1_linear1);
-    ff1 = engine::modules::SiluModule().build(ctx, ff1);
-    ff1 = engine::modules::LinearModule({config.intermediate_size, config.hidden_size, false}).build(ctx, ff1, weights.ff1_linear2);
-    ff1 = engine::core::wrap_tensor(ggml_scale(ctx.ggml, ff1.tensor, 0.5f), ff1.shape, GGML_TYPE_F32);
-    auto x = engine::core::wrap_tensor(ggml_add(ctx.ggml, input.tensor, ff1.tensor), input.shape, GGML_TYPE_F32);
+    modules::FeedForwardConfig ffn_config{config.hidden_size, config.intermediate_size, false};
+    ffn_config.activation = modules::FeedForwardActivation::Silu;
+    const modules::FeedForwardModule ffn(ffn_config);
+    const auto norm1 = modules::LayerNormModule({config.hidden_size, 1e-5f, true, true}).build(ctx, input, weights.norm_feed_forward1);
+    auto ff1 = ffn.build(ctx, norm1, {weights.ff1_linear1.weight, std::nullopt, weights.ff1_linear2.weight, std::nullopt});
+    ff1 = core::wrap_tensor(ggml_scale(ctx.ggml, ff1.tensor, 0.5f), ff1.shape, GGML_TYPE_F32);
+    auto x = modules::AddModule().build(ctx, input, ff1);
 
     auto attn_input = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_self_att);
     auto attn = engine::modules::RelativeSelfAttentionModule({
@@ -341,12 +333,10 @@ engine::core::TensorValue build_encoder_layer(
     auto conv = build_nemotron_conv_module(ctx, conv_input, weights, config, keep_mask);
     x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, conv.tensor), x.shape, GGML_TYPE_F32);
 
-    auto ff2_input = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_feed_forward2);
-    auto ff2 = engine::modules::LinearModule({config.hidden_size, config.intermediate_size, false}).build(ctx, ff2_input, weights.ff2_linear1);
-    ff2 = engine::modules::SiluModule().build(ctx, ff2);
-    ff2 = engine::modules::LinearModule({config.intermediate_size, config.hidden_size, false}).build(ctx, ff2, weights.ff2_linear2);
-    ff2 = engine::core::wrap_tensor(ggml_scale(ctx.ggml, ff2.tensor, 0.5f), ff2.shape, GGML_TYPE_F32);
-    x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, ff2.tensor), x.shape, GGML_TYPE_F32);
+    const auto norm2 = modules::LayerNormModule({config.hidden_size, 1e-5f, true, true}).build(ctx, x, weights.norm_feed_forward2);
+    auto ff2 = ffn.build(ctx, norm2, {weights.ff2_linear1.weight, std::nullopt, weights.ff2_linear2.weight, std::nullopt});
+    ff2 = core::wrap_tensor(ggml_scale(ctx.ggml, ff2.tensor, 0.5f), ff2.shape, GGML_TYPE_F32);
+    x = modules::AddModule().build(ctx, x, ff2);
     return engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_out);
 }
 
@@ -370,12 +360,13 @@ StreamingLayerOutputs build_projected_cache_streaming_encoder_layer(
     const NemotronFastConformerEncoderConfig & config) {
     namespace ai = engine::modules::attention::internal;
 
-    auto x_norm = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, input, weights.norm_feed_forward1);
-    auto ff1 = engine::modules::LinearModule({config.hidden_size, config.intermediate_size, false}).build(ctx, x_norm, weights.ff1_linear1);
-    ff1 = engine::modules::SiluModule().build(ctx, ff1);
-    ff1 = engine::modules::LinearModule({config.intermediate_size, config.hidden_size, false}).build(ctx, ff1, weights.ff1_linear2);
-    ff1 = engine::core::wrap_tensor(ggml_scale(ctx.ggml, ff1.tensor, 0.5f), ff1.shape, GGML_TYPE_F32);
-    auto x = engine::core::wrap_tensor(ggml_add(ctx.ggml, input.tensor, ff1.tensor), input.shape, GGML_TYPE_F32);
+    modules::FeedForwardConfig ffn_config{config.hidden_size, config.intermediate_size, false};
+    ffn_config.activation = modules::FeedForwardActivation::Silu;
+    const modules::FeedForwardModule ffn(ffn_config);
+    const auto norm1 = modules::LayerNormModule({config.hidden_size, 1e-5f, true, true}).build(ctx, input, weights.norm_feed_forward1);
+    auto ff1 = ffn.build(ctx, norm1, {weights.ff1_linear1.weight, std::nullopt, weights.ff1_linear2.weight, std::nullopt});
+    ff1 = core::wrap_tensor(ggml_scale(ctx.ggml, ff1.tensor, 0.5f), ff1.shape, GGML_TYPE_F32);
+    auto x = modules::AddModule().build(ctx, input, ff1);
 
     auto attn_input = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_self_att);
     const int64_t head_dim = config.hidden_size / config.heads;
@@ -424,12 +415,10 @@ StreamingLayerOutputs build_projected_cache_streaming_encoder_layer(
     auto conv_outputs = build_nemotron_streaming_conv_module(ctx, conv_input, conv_cache, weights, config, keep_mask);
     x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, conv_outputs.output.tensor), x.shape, GGML_TYPE_F32);
 
-    auto ff2_input = engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_feed_forward2);
-    auto ff2 = engine::modules::LinearModule({config.hidden_size, config.intermediate_size, false}).build(ctx, ff2_input, weights.ff2_linear1);
-    ff2 = engine::modules::SiluModule().build(ctx, ff2);
-    ff2 = engine::modules::LinearModule({config.intermediate_size, config.hidden_size, false}).build(ctx, ff2, weights.ff2_linear2);
-    ff2 = engine::core::wrap_tensor(ggml_scale(ctx.ggml, ff2.tensor, 0.5f), ff2.shape, GGML_TYPE_F32);
-    x = engine::core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, ff2.tensor), x.shape, GGML_TYPE_F32);
+    const auto norm2 = modules::LayerNormModule({config.hidden_size, 1e-5f, true, true}).build(ctx, x, weights.norm_feed_forward2);
+    auto ff2 = ffn.build(ctx, norm2, {weights.ff2_linear1.weight, std::nullopt, weights.ff2_linear2.weight, std::nullopt});
+    ff2 = core::wrap_tensor(ggml_scale(ctx.ggml, ff2.tensor, 0.5f), ff2.shape, GGML_TYPE_F32);
+    x = modules::AddModule().build(ctx, x, ff2);
     return {
         engine::modules::LayerNormModule({config.hidden_size, 1.0e-5f, true, true}).build(ctx, x, weights.norm_out),
         engine::core::wrap_tensor(
@@ -443,46 +432,6 @@ StreamingLayerOutputs build_projected_cache_streaming_encoder_layer(
     };
 }
 
-std::vector<float> make_relative_positional_encoding(int64_t batch, int64_t hidden, int64_t frames, int64_t max_frames) {
-    if (frames > max_frames) {
-        throw std::runtime_error("Nemotron ASR encoder relative position frames exceed maximum");
-    }
-    const int64_t pos_frames = 2 * frames - 1;
-    std::vector<float> values(static_cast<size_t>(batch * pos_frames * hidden), 0.0f);
-    constexpr long double kBase = 10000.0L;
-    const int64_t half_hidden = hidden / 2;
-    std::vector<long double> inv_freq(static_cast<size_t>(half_hidden), 0.0L);
-    std::vector<long double> step_sin(static_cast<size_t>(half_hidden), 0.0L);
-    std::vector<long double> step_cos(static_cast<size_t>(half_hidden), 0.0L);
-    for (int64_t i = 0; i < half_hidden; ++i) {
-        const long double exponent = static_cast<long double>(2 * i) / static_cast<long double>(hidden);
-        inv_freq[static_cast<size_t>(i)] = 1.0L / std::pow(kBase, exponent);
-        step_sin[static_cast<size_t>(i)] = std::sin(inv_freq[static_cast<size_t>(i)]);
-        step_cos[static_cast<size_t>(i)] = std::cos(inv_freq[static_cast<size_t>(i)]);
-    }
-    for (int64_t b = 0; b < batch; ++b) {
-        std::vector<long double> sin_phase(static_cast<size_t>(half_hidden), 0.0L);
-        std::vector<long double> cos_phase(static_cast<size_t>(half_hidden), 0.0L);
-        for (int64_t i = 0; i < half_hidden; ++i) {
-            const long double phase = static_cast<long double>(frames - 1) * inv_freq[static_cast<size_t>(i)];
-            sin_phase[static_cast<size_t>(i)] = std::sin(phase);
-            cos_phase[static_cast<size_t>(i)] = std::cos(phase);
-        }
-        for (int64_t p = 0; p < pos_frames; ++p) {
-            for (int64_t i = 0; i < half_hidden; ++i) {
-                const size_t dst = static_cast<size_t>((b * pos_frames + p) * hidden + 2 * i);
-                const size_t freq = static_cast<size_t>(i);
-                values[dst] = static_cast<float>(sin_phase[freq]);
-                values[dst + 1] = static_cast<float>(cos_phase[freq]);
-                const long double next_sin = sin_phase[freq] * step_cos[freq] - cos_phase[freq] * step_sin[freq];
-                const long double next_cos = cos_phase[freq] * step_cos[freq] + sin_phase[freq] * step_sin[freq];
-                sin_phase[freq] = next_sin;
-                cos_phase[freq] = next_cos;
-            }
-        }
-    }
-    return values;
-}
 
 // NeMo causal ConvSubsampling streaming cache: subsampling_factor + 1 raw frames,
 // and ConformerEncoder.setup_streaming_params drops 1 + (cache - 1) / factor
@@ -538,11 +487,7 @@ struct NemotronFastConformerEncoderRuntime::Graph {
     bool stream_static_inputs_valid = false;
     int64_t stream_static_prompt_id = -1;
     ggml_backend_t backend = nullptr;
-    ggml_context * ggml = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
-    ggml_gallocr_t pos_gallocr = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_cgraph * pos_graph = nullptr;
+    std::unique_ptr<engine::modules::ConformerEncoderRuntime> encoder;
     engine::core::TensorValue input;
     engine::core::TensorValue subsampling_cache0;
     engine::core::TensorValue subsampling_cache1;
@@ -556,9 +501,6 @@ struct NemotronFastConformerEncoderRuntime::Graph {
     engine::core::TensorValue keep_mask;
     engine::core::TensorValue attention_mask;
     engine::core::TensorValue prompt;
-    engine::core::TensorValue pos_emb;
-    std::vector<engine::core::TensorValue> projected_pos_emb;
-    std::vector<engine::core::TensorValue> projected_pos_emb_computed;
     std::vector<engine::core::TensorValue> attention_key_cache;
     std::vector<engine::core::TensorValue> attention_value_cache;
     std::vector<engine::core::TensorValue> conv_cache;
@@ -568,13 +510,7 @@ struct NemotronFastConformerEncoderRuntime::Graph {
     engine::core::TensorValue output;
 
     ~Graph() {
-        if (backend != nullptr) {
-            engine::core::release_backend_graph_resources(backend, graph);
-            engine::core::release_backend_graph_resources(backend, pos_graph);
-        }
-        if (pos_gallocr != nullptr) {
-            ggml_gallocr_free(pos_gallocr);
-        }
+        encoder.reset();
         for (auto * caches : resident) {
             if (caches != nullptr) {
                 caches->slot = nullptr;
@@ -583,12 +519,6 @@ struct NemotronFastConformerEncoderRuntime::Graph {
         }
         if (views != nullptr) {
             ggml_free(views);
-        }
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-        }
-        if (ggml != nullptr) {
-            ggml_free(ggml);
         }
     }
 };
@@ -608,31 +538,6 @@ NemotronFastConformerEncoderRuntime::NemotronFastConformerEncoderRuntime(
 }
 
 NemotronFastConformerEncoderRuntime::~NemotronFastConformerEncoderRuntime() = default;
-
-const std::vector<float> & NemotronFastConformerEncoderRuntime::relative_positional_encoding(int64_t frames) {
-    auto cached = relative_positional_encoding_cache_.find(frames);
-    if (cached != relative_positional_encoding_cache_.end()) {
-        return cached->second;
-    }
-    // Bounded: each entry is (2 * frames - 1) * hidden floats -- tens of MB at
-    // conversational lengths -- and the offline path now rebuilds its graph
-    // whenever the request size moves, so keeping every size it has ever seen
-    // would grow without bound.
-    //
-    // Eviction is a coarse clear rather than an LRU, which can drop the entry
-    // the streaming path reuses on every chunk. That is acceptable because a
-    // streaming session asks for one stable key_frames, so on its own it never
-    // reaches the bound; only interleaved offline work at four different sizes
-    // can evict it, and the cost is one regeneration of a chunk-sized encoding.
-    constexpr size_t kMaxCachedPositionalEncodings = 4;
-    if (relative_positional_encoding_cache_.size() >= kMaxCachedPositionalEncodings) {
-        relative_positional_encoding_cache_.clear();
-    }
-    auto inserted = relative_positional_encoding_cache_.emplace(
-        frames,
-        make_relative_positional_encoding(1, assets_->config.encoder.hidden_size, frames, assets_->config.encoder.max_position_embeddings));
-    return inserted.first->second;
-}
 
 void NemotronFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int64_t feature_dim, int64_t lookahead_tokens) {
     if (input_frames <= 0 || feature_dim <= 0) {
@@ -673,13 +578,10 @@ void NemotronFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     graph->decoder_hidden = config.decoder_hidden_size;
     graph->lookahead_tokens = lookahead_tokens;
     graph->backend = execution_context_->backend();
-    ggml_init_params params{graph_arena_bytes_, nullptr, true};
-    graph->ggml = ggml_init(params);
-    if (graph->ggml == nullptr) {
-        throw std::runtime_error("Failed to initialize Nemotron ASR encoder graph context");
-    }
-
-    engine::core::ModuleBuildContext ctx{graph->ggml, "nemotron_asr.encoder", execution_context_->backend_type()};
+    graph->encoder = std::make_unique<engine::modules::ConformerEncoderRuntime>(
+        *execution_context_, engine::core::PreparedGraphConfig{"nemotron_asr.encoder", graph_arena_bytes_, 1024 + 256 * weights.layers.size()});
+    auto & encoder = *graph->encoder;
+    auto & ctx = encoder.context();
     graph->input = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, input_frames, feature_dim}));
     ggml_set_input(graph->input.tensor);
     graph->mask1 = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({1, stage1_frames}));
@@ -688,8 +590,7 @@ void NemotronFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     graph->keep_mask = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({1, stage3_frames}));
     graph->attention_mask = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({stage3_frames, stage3_frames}));
     graph->prompt = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, stage3_frames, config.num_prompts}));
-    graph->pos_emb = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, enc.hidden_size}));
-    for (auto * tensor : {graph->mask1.tensor, graph->mask2.tensor, graph->mask3.tensor, graph->keep_mask.tensor, graph->attention_mask.tensor, graph->prompt.tensor, graph->pos_emb.tensor}) {
+    for (auto * tensor : {graph->mask1.tensor, graph->mask2.tensor, graph->mask3.tensor, graph->keep_mask.tensor, graph->attention_mask.tensor, graph->prompt.tensor}) {
         ggml_set_input(tensor);
     }
 
@@ -701,30 +602,13 @@ void NemotronFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     x = engine::core::reshape_tensor(ctx, x, engine::core::TensorShape::from_dims({1, stage3_frames, enc.subsampling_channels * stage3_features}));
     x = engine::modules::LinearModule({enc.subsampling_channels * stage3_features, enc.hidden_size, true}).build(ctx, x, weights.subsampling.linear);
 
-    graph->projected_pos_emb.reserve(static_cast<size_t>(enc.layers));
-    graph->projected_pos_emb_computed.reserve(static_cast<size_t>(enc.layers));
-    for (int64_t layer = 0; layer < enc.layers; ++layer) {
-        graph->projected_pos_emb.push_back(engine::core::make_tensor(
-            ctx,
-            GGML_TYPE_F32,
-            engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, enc.hidden_size})));
-        ggml_set_input(graph->projected_pos_emb.back().tensor);
-        ggml_set_output(graph->projected_pos_emb.back().tensor);
-        graph->projected_pos_emb_computed.push_back(
-            engine::modules::LinearModule({enc.hidden_size, enc.hidden_size, false}).build(
-                ctx,
-                graph->pos_emb,
-                {weights.layers[static_cast<size_t>(layer)].self_attn.pos_weight, std::nullopt}));
-        ggml_set_output(graph->projected_pos_emb_computed.back().tensor);
-    }
-
     for (int64_t layer = 0; layer < enc.layers; ++layer) {
         x = build_encoder_layer(
             ctx,
             x,
             graph->attention_mask,
             graph->keep_mask,
-            graph->projected_pos_emb[static_cast<size_t>(layer)],
+            encoder.project_positions(weights.layers[static_cast<size_t>(layer)].self_attn.pos_weight, stage3_frames),
             weights.layers[static_cast<size_t>(layer)],
             enc);
     }
@@ -737,45 +621,11 @@ void NemotronFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
             .build(ctx, x, weights.prompt_linear2);
     graph->output = engine::modules::LinearModule({enc.hidden_size, config.decoder_hidden_size, true})
                         .build(ctx, x, weights.encoder_projector);
-    ggml_set_output(graph->output.tensor);
-
-    graph->pos_graph = ggml_new_graph_custom(graph->ggml, 4096, false);
-    for (const auto & projected : graph->projected_pos_emb_computed) {
-        ggml_build_forward_expand(graph->pos_graph, projected.tensor);
-    }
-    graph->graph = ggml_new_graph_custom(graph->ggml, kEncoderGraphNodes, false);
-    ggml_build_forward_expand(graph->graph, graph->output.tensor);
     const auto alloc_start = Clock::now();
-    engine::debug::timing_log_context_reservation("nemotron_asr.encoder.graph", graph->ggml);
-    graph->gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->gallocr, graph->graph) ||
-        !ggml_gallocr_alloc_graph(graph->gallocr, graph->graph)) {
-        throw std::runtime_error("Failed to allocate Nemotron ASR encoder graph tensors");
-    }
-    graph->pos_gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->pos_gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->pos_gallocr, graph->pos_graph) ||
-        !ggml_gallocr_alloc_graph(graph->pos_gallocr, graph->pos_graph)) {
-        throw std::runtime_error("Failed to allocate Nemotron ASR encoder position graph tensors");
-    }
+    encoder.prepare(graph->output);
     debug::timing_log_scalar("nemotron_asr.encoder.graph_alloc_ms", engine::debug::elapsed_ms(alloc_start, Clock::now()));
-    const auto pos_upload_start = Clock::now();
-    engine::core::write_tensor_f32(
-        graph->pos_emb,
-        relative_positional_encoding(stage3_frames));
-    debug::timing_log_scalar("nemotron_asr.encoder.pos_upload_ms", engine::debug::elapsed_ms(pos_upload_start, Clock::now()));
-    const auto pos_compute_start = Clock::now();
-    const auto pos_status = engine::core::compute_backend_graph(execution_context_->backend(), graph->pos_graph, nullptr, "Nemotron ASR encoder pos");
-    if (pos_status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Nemotron ASR encoder position graph compute failed");
-    }
-    debug::timing_log_scalar("nemotron_asr.encoder.pos_compute_ms", engine::debug::elapsed_ms(pos_compute_start, Clock::now()));
-    const auto pos_copy_start = Clock::now();
-    for (size_t i = 0; i < graph->projected_pos_emb.size(); ++i) {
-        ggml_backend_tensor_copy(graph->projected_pos_emb_computed[i].tensor, graph->projected_pos_emb[i].tensor);
-    }
-    debug::timing_log_scalar("nemotron_asr.encoder.pos_copy_ms", engine::debug::elapsed_ms(pos_copy_start, Clock::now()));
+    debug::trace_log_scalar("nemotron_asr.encoder.graph_buffer_bytes", static_cast<int64_t>(encoder.workspace_bytes()));
+    encoder.initialize_positions(positions_.get(enc.hidden_size, stage3_frames, enc.max_position_embeddings));
     graph_ = std::move(graph);
     const double build_ms = engine::debug::elapsed_ms(build_start, Clock::now());
     debug::timing_log_scalar("nemotron_asr.encoder.graph_build_ms", build_ms);
@@ -835,12 +685,11 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
     const auto build_start = Clock::now();
     const auto & config = assets_->config;
     const auto & weights = weights_->encoder;
-    const bool streaming_graph = true;
     const int64_t k = enc.subsampling_kernel;
     const int64_t s = enc.subsampling_stride;
     // raw_cache: NeMo pad_and_drop_preencoded runs the causal subsampling
     // statelessly over [cache | new] frames, exactly like the offline graph.
-    const bool stream_subsampling = streaming_graph && !raw_cache;
+    const bool stream_subsampling = !raw_cache;
     const bool first_stream_chunk = first_chunk && !raw_cache;
     auto stage_frames = [&](int64_t frames) {
         return first_stream_chunk ? (frames + 2 - k) / s + 1 : causal_conv_output_dim(frames, k, s, stream_subsampling);
@@ -874,13 +723,10 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
     graph->raw_cache = raw_cache;
     graph->rows = rows;
     graph->backend = execution_context_->backend();
-    ggml_init_params params{graph_arena_bytes_, nullptr, true};
-    graph->ggml = ggml_init(params);
-    if (graph->ggml == nullptr) {
-        throw std::runtime_error("Failed to initialize Nemotron ASR streaming encoder graph context");
-    }
-
-    engine::core::ModuleBuildContext ctx{graph->ggml, "nemotron_asr.encoder_stream", execution_context_->backend_type()};
+    graph->encoder = std::make_unique<engine::modules::ConformerEncoderRuntime>(
+        *execution_context_, engine::core::PreparedGraphConfig{"nemotron_asr.encoder_stream", graph_arena_bytes_, 1024 + 256 * weights.layers.size()});
+    auto & encoder = *graph->encoder;
+    auto & ctx = encoder.context();
     graph->input = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({rows, input_frames, feature_dim}));
     ggml_set_input(graph->input.tensor);
     const int64_t freq0 = feature_dim + k - 1 + s - 1;
@@ -902,8 +748,7 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
         rows == 1 ? engine::core::TensorShape::from_dims({encoded_frames, key_frames})
                   : engine::core::TensorShape::from_dims({rows, 1, encoded_frames, key_frames}));
     graph->prompt = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({rows, encoded_frames, config.num_prompts}));
-    graph->pos_emb = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({1, 2 * key_frames - 1, enc.hidden_size}));
-    for (auto * tensor : {graph->mask1.tensor, graph->mask2.tensor, graph->mask3.tensor, graph->keep_mask.tensor, graph->attention_mask.tensor, graph->prompt.tensor, graph->pos_emb.tensor}) {
+    for (auto * tensor : {graph->mask1.tensor, graph->mask2.tensor, graph->mask3.tensor, graph->keep_mask.tensor, graph->attention_mask.tensor, graph->prompt.tensor}) {
         ggml_set_input(tensor);
         ggml_set_output(tensor);
     }
@@ -992,25 +837,8 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
         ggml_set_output(graph->conv_cache.back().tensor);
     }
 
-    graph->projected_pos_emb.reserve(static_cast<size_t>(enc.layers));
-    graph->projected_pos_emb_computed.reserve(static_cast<size_t>(enc.layers));
     for (int64_t layer = 0; layer < enc.layers; ++layer) {
-        graph->projected_pos_emb.push_back(engine::core::make_tensor(
-            ctx,
-            GGML_TYPE_F32,
-            engine::core::TensorShape::from_dims({1, 2 * key_frames - 1, enc.hidden_size})));
-        ggml_set_input(graph->projected_pos_emb.back().tensor);
-        ggml_set_output(graph->projected_pos_emb.back().tensor);
-        graph->projected_pos_emb_computed.push_back(
-            engine::modules::LinearModule({enc.hidden_size, enc.hidden_size, false}).build(
-                ctx,
-                graph->pos_emb,
-                {weights.layers[static_cast<size_t>(layer)].self_attn.pos_weight, std::nullopt}));
-        ggml_set_output(graph->projected_pos_emb_computed.back().tensor);
-    }
-
-    for (int64_t layer = 0; layer < enc.layers; ++layer) {
-        auto pos = graph->projected_pos_emb[static_cast<size_t>(layer)];
+        auto pos = encoder.project_positions(weights.layers[static_cast<size_t>(layer)].self_attn.pos_weight, key_frames);
         if (rows > 1) {
             pos = engine::modules::RepeatModule({engine::core::TensorShape::from_dims({rows, 2 * key_frames - 1, enc.hidden_size})})
                       .build(ctx, pos);
@@ -1029,7 +857,7 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
         x = layer_out.output;
         graph->next_attention_key_cache.push_back(layer_out.next_key_cache);
         graph->next_attention_value_cache.push_back(layer_out.next_value_cache);
-        graph->next_conv_cache.push_back(owned_copy(layer_out.next_conv_cache));
+        graph->next_conv_cache.push_back(layer_out.next_conv_cache);
         ggml_set_output(graph->next_attention_key_cache.back().tensor);
         ggml_set_output(graph->next_attention_value_cache.back().tensor);
         ggml_set_output(graph->next_conv_cache.back().tensor);
@@ -1044,52 +872,28 @@ NemotronFastConformerEncoderRuntime::Graph & NemotronFastConformerEncoderRuntime
     graph->output = engine::modules::LinearModule({enc.hidden_size, config.decoder_hidden_size, true})
                         .build(ctx, x, weights.encoder_projector);
 
-    graph->graph = ggml_new_graph_custom(graph->ggml, kEncoderGraphNodes, false);
-    ggml_build_forward_expand(graph->graph, graph->output.tensor);
+    ggml_set_output(graph->output.tensor);
+    ggml_build_forward_expand(encoder.graph(), graph->output.tensor);
     if (raw_cache) {
         // Last nodes: write the next caches over the cache inputs.
         for (int64_t layer = 0; layer < enc.layers; ++layer) {
             const auto l = static_cast<size_t>(layer);
-            ggml_build_forward_expand(graph->graph, ggml_cpy(ctx.ggml, graph->next_attention_key_cache[l].tensor, graph->attention_key_cache[l].tensor));
-            ggml_build_forward_expand(graph->graph, ggml_cpy(ctx.ggml, graph->next_attention_value_cache[l].tensor, graph->attention_value_cache[l].tensor));
-            ggml_build_forward_expand(graph->graph, ggml_cpy(ctx.ggml, graph->next_conv_cache[l].tensor, graph->conv_cache[l].tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, graph->next_attention_key_cache[l].tensor, graph->attention_key_cache[l].tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, graph->next_attention_value_cache[l].tensor, graph->attention_value_cache[l].tensor));
+            ggml_build_forward_expand(encoder.graph(), ggml_cpy(ctx.ggml, graph->next_conv_cache[l].tensor, graph->conv_cache[l].tensor));
         }
     } else {
-        ggml_build_forward_expand(graph->graph, graph->next_subsampling_cache0.tensor);
-        ggml_build_forward_expand(graph->graph, graph->next_subsampling_cache1.tensor);
-        ggml_build_forward_expand(graph->graph, graph->next_subsampling_cache2.tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_subsampling_cache0.tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_subsampling_cache1.tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_subsampling_cache2.tensor);
     }
     for (int64_t layer = 0; layer < enc.layers; ++layer) {
-        ggml_build_forward_expand(graph->graph, graph->next_attention_key_cache[static_cast<size_t>(layer)].tensor);
-        ggml_build_forward_expand(graph->graph, graph->next_attention_value_cache[static_cast<size_t>(layer)].tensor);
-        ggml_build_forward_expand(graph->graph, graph->next_conv_cache[static_cast<size_t>(layer)].tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_attention_key_cache[static_cast<size_t>(layer)].tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_attention_value_cache[static_cast<size_t>(layer)].tensor);
+        ggml_build_forward_expand(encoder.graph(), graph->next_conv_cache[static_cast<size_t>(layer)].tensor);
     }
-    graph->pos_graph = ggml_new_graph_custom(graph->ggml, 4096, false);
-    for (const auto & projected : graph->projected_pos_emb_computed) {
-        ggml_build_forward_expand(graph->pos_graph, projected.tensor);
-    }
-    graph->gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->gallocr, graph->graph) ||
-        !ggml_gallocr_alloc_graph(graph->gallocr, graph->graph)) {
-        throw std::runtime_error("Failed to allocate Nemotron ASR streaming encoder graph tensors");
-    }
-    graph->pos_gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->pos_gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->pos_gallocr, graph->pos_graph) ||
-        !ggml_gallocr_alloc_graph(graph->pos_gallocr, graph->pos_graph)) {
-        throw std::runtime_error("Failed to allocate Nemotron ASR streaming encoder position graph tensors");
-    }
-    engine::core::write_tensor_f32(
-        graph->pos_emb,
-        relative_positional_encoding(key_frames));
-    const auto pos_status = engine::core::compute_backend_graph(execution_context_->backend(), graph->pos_graph, nullptr, "Nemotron ASR streaming encoder pos");
-    if (pos_status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Nemotron ASR streaming encoder position graph compute failed");
-    }
-    for (size_t i = 0; i < graph->projected_pos_emb.size(); ++i) {
-        ggml_backend_tensor_copy(graph->projected_pos_emb_computed[i].tensor, graph->projected_pos_emb[i].tensor);
-    }
+    encoder.prepare();
+    encoder.initialize_positions(positions_.get(enc.hidden_size, key_frames, enc.max_position_embeddings));
     auto write_full_mask = [&](const engine::core::TensorValue & mask, int64_t frames) {
         engine::modules::fill_asr_keep_mask(mask_scratch_, frames, frames);
         engine::core::write_tensor_i32(mask, tile_rows(mask_scratch_, rows));
@@ -1219,12 +1023,9 @@ NemotronEncodedAudio NemotronFastConformerEncoderRuntime::encode(
 
     engine::core::set_backend_threads(execution_context_->backend(), execution_context_->config().threads);
     const auto compute_start = Clock::now();
-    const auto status = engine::core::compute_backend_graph(execution_context_->backend(), graph.graph, nullptr, "Nemotron ASR encoder");
+    graph.encoder->compute();
     ggml_backend_synchronize(execution_context_->backend());
     debug::timing_log_scalar("nemotron_asr.encoder.graph.compute_ms", engine::debug::elapsed_ms(compute_start, Clock::now()));
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Nemotron ASR encoder graph compute failed");
-    }
     engine::core::read_tensor_f32_into(graph.output.tensor, output_scratch_);
     if (valid3 < graph.encoded_frames) {
         for (int64_t row = valid3; row < graph.encoded_frames; ++row) {
@@ -1375,12 +1176,9 @@ NemotronEncodedAudio NemotronFastConformerEncoderRuntime::encode_stream_chunk(
 
     engine::core::set_backend_threads(execution_context_->backend(), execution_context_->config().threads);
     const auto compute_start = Clock::now();
-    const auto status = engine::core::compute_backend_graph(execution_context_->backend(), graph.graph, nullptr, "Nemotron ASR streaming encoder");
+    graph.encoder->compute();
     ggml_backend_synchronize(execution_context_->backend());
     debug::timing_log_scalar("nemotron_asr.encoder.stream.graph.compute_ms", engine::debug::elapsed_ms(compute_start, Clock::now()));
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Nemotron ASR streaming encoder graph compute failed");
-    }
 
     engine::core::read_tensor_f32_into(graph.output.tensor, output_scratch_);
     state.attention_seen_frames += graph.encoded_frames;
@@ -1533,11 +1331,8 @@ std::vector<NemotronEncodedAudio> NemotronFastConformerEncoderRuntime::encode_pa
     }
 
     engine::core::set_backend_threads(backend, execution_context_->config().threads);
-    const auto status = engine::core::compute_backend_graph(backend, graph.graph, nullptr, "Nemotron ASR pad_and_drop encoder");
+    graph.encoder->compute();
     ggml_backend_synchronize(backend);
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Nemotron ASR pad_and_drop encoder graph compute failed");
-    }
     engine::core::read_tensor_f32_into(graph.output.tensor, output_scratch_);
 
     std::vector<NemotronEncodedAudio> out(static_cast<size_t>(rows));

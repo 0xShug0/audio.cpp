@@ -2,9 +2,7 @@
 
 #include "engine/community_models/kroko_asr/assets.h"
 #include "engine/community_models/kroko_asr/decoder.h"
-#include "engine/community_models/kroko_asr/encoder.h"
 #include "engine/community_models/kroko_asr/tokenizer.h"
-#include "engine/community_models/kroko_asr/zipformer.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/streaming_asr_session.h"
@@ -72,9 +70,7 @@ private:
     std::shared_ptr<const engine::model_spec::ModelContract> contract_;
     KrokoTokenizer tokenizer_;
     KrokoTransducerDecoder decoder_;
-    KrokoEncoderRuntime subsampling_;
-    KrokoZipformerRuntime zipformer_;
-    std::vector<float> chunk_scratch_;
+    modules::ZipformerEncoderRuntime encoder_;
     KrokoDecodedTokens completed_decoded_;
     std::vector<runtime::SpeechSegment> endpoint_segments_;
     runtime::AudioBuffer streaming_audio_;

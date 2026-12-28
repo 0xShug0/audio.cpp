@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/framework/core/execution_context.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv1d_direct.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/models/cosyvoice3/assets.h"
 

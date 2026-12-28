@@ -37,11 +37,8 @@ that hold some sound (backchannel, breathing) it cuts finer than Silero, so shor
 interjections such as `Mm-hmm.` can appear; and on English it splits sentences into
 smaller segments, which can change how numbers are written (`22,500` became
 `Twenty-two thousand five hundred` on `sample_16k.wav`). With other families the
-chunks follow that family's VAD chunker and its `audio_chunk_duration_sec`. For
-`parakeet_tdt` that limit defaults to its 2 s long-form center window, which cuts
-every utterance into pieces of at most 2 s and costs words with any VAD (WER 26 to
-28 % on FLEURS ru and on LibriSpeech, against 6.3 % and 2.2 % without a VAD); set
-`audio_chunk_duration_sec=30` with a VAD there. Results with other families are
+chunks follow that family's VAD chunker and its `audio_chunk_duration_sec` (30 s
+by default for `parakeet_tdt`). Results with other families are
 [below](#other-asr-families).
 
 ## Download or convert
@@ -105,12 +102,9 @@ padding settings, for example Parakeet:
 audiocpp_cli --task asr --family parakeet_tdt \
   --model models/Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf \
   --backend cpu --threads 8 --audio talk.wav --text-out talk.txt \
-  --request-option audio_chunk_mode=vad --request-option audio_chunk_duration_sec=30 \
+  --request-option audio_chunk_mode=vad \
   --session-option parakeet_tdt.vad_model_path=models/GigaAM-VAD-GGUF/gigaam-vad-f32.gguf
 ```
-
-Without `audio_chunk_duration_sec`, `parakeet_tdt` caps VAD chunks at 2 s (see
-above).
 
 ## Request Options (use with `--request-option`)
 

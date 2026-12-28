@@ -1048,14 +1048,14 @@ void ConfuciusS2ARuntime::release_cfm_graph() {
 ConfuciusS2AMel ConfuciusS2ARuntime::infer_mel(
     const ConfuciusT2SSemanticGeneration & generation,
     const ConfuciusMelOutput & reference_mel,
-    const ConfuciusStyleEmbedding & style,
+    const engine::modules::CampplusEncoderOutputs & style,
     int64_t target_frames,
     int64_t num_inference_steps,
     float guidance_scale,
     uint32_t seed,
     uint64_t & rng_offset_blocks) {
     if (generation.semantic_codes.empty() || generation.latent.empty() ||
-        reference_mel.values.empty() || style.values.empty()) {
+        reference_mel.values.empty() || style.embedding.empty()) {
         throw std::runtime_error("Confucius S2Mel CFM requires non-empty condition, reference mel, and style");
     }
     prepare_condition(static_cast<int64_t>(generation.semantic_codes.size()), target_frames);
@@ -1068,7 +1068,7 @@ ConfuciusS2AMel ConfuciusS2ARuntime::infer_mel(
     if (num_inference_steps <= 0) {
         throw std::runtime_error("Confucius S2Mel CFM num_inference_steps must be positive");
     }
-    if (static_cast<int64_t>(style.values.size()) != kStyleDim) {
+    if (static_cast<int64_t>(style.embedding.size()) != kStyleDim) {
         throw std::runtime_error("Confucius S2Mel CFM style shape mismatch");
     }
     const bool use_cfg = guidance_scale > 0.0F;
@@ -1112,7 +1112,7 @@ ConfuciusS2AMel ConfuciusS2ARuntime::infer_mel(
         mu.data() + static_cast<std::ptrdiff_t>(reference_frames * kHidden));
     const auto prompt_batched = repeat_or_zero_rows(prompt_x, kMelChannels * total_frames, use_cfg, true);
     const auto cond_batched = repeat_or_zero_rows(mu, total_frames * kHidden, use_cfg, true);
-    const auto style_batched = repeat_or_zero_rows(style.values, kStyleDim, use_cfg, true);
+    const auto style_batched = repeat_or_zero_rows(style.embedding, kStyleDim, use_cfg, true);
     debug::timing_log_scalar("confucius4_tts.s2a.cfm.host_static_inputs_ms", engine::debug::elapsed_ms(timing_start));
     debug::timing_log_scalar(
         "confucius4_tts.s2a.cfm.static_input_upload_ms",

@@ -751,7 +751,7 @@ On Linux, use the input arguments `-f alsa -i default` instead of
 the microphone input arguments with `-i /path/to/input.wav` and keep the PCM
 output options and curl pipe unchanged.
 
-`-T -` is what makes this live, and it is not interchangeable with `--data-binary @-`: the latter drains stdin to completion before opening the connection, which turns a live capture back into a file upload and defeats the endpoint. `-H 'Expect:'` suppresses curl's `Expect: 100-continue`, which the server does not answer — without it curl waits out its one-second continue timeout before sending any audio. (`-T .` reads stdin non-blocking; measured against this endpoint it behaves the same, so either works.)
+`-T -` is what makes this live, and it is not interchangeable with `--data-binary @-`: the latter drains stdin to completion before opening the connection, which turns a live capture back into a file upload and defeats the endpoint. `-H 'Expect:'` skips the optional `100-continue` handshake so curl can send audio immediately. With `Expect: 100-continue` on HTTP/1.1, the server sends an interim response before waiting for audio. A handler can reject the request from its headers alone. (`-T .` reads stdin non-blocking; measured against this endpoint it behaves the same, so either works.)
 
 A headerless stream carries no format, so the parameters above are a contract the server cannot verify — sending 48 kHz audio while declaring 16 kHz produces a confident, wrong transcript rather than an error.
 
@@ -1118,9 +1118,9 @@ An SSE client that disconnects stops the run within the next event or two. A JSO
 client does so only with `cancel_on_disconnect` on in the server config; it is off unless
 the UI was asked for. An SSE client that stops
 reading keeps the model busy until it reads or disconnects, as on streamed `/v1/audio/speech` and
-`/v1/audio/transcriptions`; `live_ingest.send_timeout_ms` applies only to the
-live routes. The SSE response carries `X-Accel-Buffering: no`; a proxy in front
-of the server must not buffer it.
+`/v1/audio/transcriptions`, unless
+[`stream_send_timeout_ms`](README.md#stalled-streaming-clients) is set. The SSE response
+carries `X-Accel-Buffering: no`; a proxy in front of the server must not buffer it.
 
 ### Request: `application/json`
 

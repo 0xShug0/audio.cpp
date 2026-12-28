@@ -1,14 +1,17 @@
 #include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/hybrid_stack.h"
 
+#include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/lookup_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 
@@ -20,6 +23,23 @@ using core::TensorValue;
 struct Inputs {
     TensorValue tokens, positions, indices, mask, logits;
 };
+
+// embed_tokens is both the lookup table and the tied output head, so probe
+// get_rows and mul_mat at the real shape: a backend can reject the native
+// tensor on size alone (e.g. Vulkan's maxStorageBufferRange on integrated
+// GPUs) even though it supports both ops for smaller tensors. Probe both
+// the single-token step shape and a multi-token prefill shape, as the
+// graph uses both.
+bool backend_runs_embedding(ggml_backend_t backend, assets::TensorStorageType storage_type,
+                            int64_t width, int64_t vocab_size) {
+    const auto type = assets::ggml_type_for_tensor_storage(storage_type);
+    for (const int64_t steps : {int64_t{1}, int64_t{32}}) {
+        if (!core::supports_embedding(backend, type,
+                {width, vocab_size, steps, core::EmbeddingUsage::TiedOutput}))
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 class LanguageModel::Impl {
@@ -44,8 +64,44 @@ public:
           store(e.backend(), e.backend_type(), "ace_music.lm.embedding.weights", 2 * 1024 * 1024, nullptr,
                 staged ? core::BackendWeightStore::UploadRetention::Retain : core::BackendWeightStore::UploadRetention::Discard) {
         const auto width = assets->language_model.hidden_size;
-        embedding = store.load_tensor(*assets->lm, "model.language_model.embed_tokens.weight", storage,
-                                      {assets->language_model.vocab_size, width});
+        const auto vocab_size = assets->language_model.vocab_size;
+        constexpr std::string_view embedding_name = "model.language_model.embed_tokens.weight";
+        auto embedding_storage = storage;
+        // Vulkan's supports_op rejects tensors larger than the device's
+        // maxStorageBufferRange before checking the op, which the native
+        // F16 embedding exceeds on integrated GPUs without 64-bit indexing.
+        // Scope the storage fallback to Vulkan, where that rejection is
+        // size-driven; other backends keep their previous behavior.
+        if (storage == assets::TensorStorageType::Native &&
+            e.backend_type() == core::BackendType::Vulkan) {
+            const auto native_storage =
+                store.backend_safe_loaded_storage_type(*assets->lm, embedding_name, storage);
+            if (!backend_runs_embedding(e.backend(), native_storage, width, vocab_size)) {
+                bool found = false;
+                for (const auto candidate :
+                     {assets::TensorStorageType::Q8_0, assets::TensorStorageType::Q4_0}) {
+                    if (backend_runs_embedding(e.backend(), candidate, width, vocab_size)) {
+                        embedding_storage = candidate;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    throw std::runtime_error(
+                        "ACE Music LM embedding '" + std::string(embedding_name) + "' (" +
+                        std::to_string(vocab_size) + "x" + std::to_string(width) + ", " +
+                        ggml_type_name(assets::ggml_type_for_tensor_storage(native_storage)) +
+                        ") is not supported by backend '" + ggml_backend_name(e.backend()) +
+                        "' as native, Q8_0 or Q4_0 storage; set ace_music.llm_weight_type explicitly");
+                }
+            }
+        }
+        debug::trace_log_scalar(
+            "ace_music.lm.embedding.storage",
+            std::string_view(ggml_type_name(assets::ggml_type_for_tensor_storage(
+                store.backend_safe_loaded_storage_type(*assets->lm, embedding_name, embedding_storage)))));
+        embedding = store.load_tensor(*assets->lm, embedding_name, embedding_storage,
+                                      {vocab_size, width});
         projection = modules::binding::linear_from_source(store, *assets->loop, "projection",
             assets::TensorStorageType::Native, width, width, false);
         scale = store.load_f32_tensor(*assets->loop, "scale", {width});

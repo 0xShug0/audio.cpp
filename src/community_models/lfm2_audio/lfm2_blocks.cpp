@@ -5,8 +5,6 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 
-#include <memory>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -14,17 +12,6 @@ namespace engine::community_models::lfm2_audio::lfm2_blocks {
 
 using core::TensorShape;
 using core::TensorValue;
-
-bool backend_gathers(ggml_backend_t backend, ggml_type type) {
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
-    if (ctx == nullptr) {
-        throw std::runtime_error("failed to initialize the LFM2-Audio op probe context");
-    }
-
-    auto * table = ggml_new_tensor_2d(ctx.get(), type, ggml_blck_size(type), 1);
-    auto * ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, 1);
-    return ggml_backend_supports_op(backend, ggml_get_rows(ctx.get(), table, ids));
-}
 
 std::vector<LayerWeights> load_layers(WeightStores & stores, const assets::TensorSource & source, const Lfm2BackboneConfig & config) {
     auto & store = stores.plain();

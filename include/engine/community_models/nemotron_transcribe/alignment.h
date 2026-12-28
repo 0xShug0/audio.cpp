@@ -26,10 +26,6 @@ namespace engine::models::nemotron_transcribe::timestamps {
 
 // ---- transcript ----
 
-// Python str.split(): runs of Unicode whitespace separate words; invalid UTF-8 bytes are word
-// bytes.
-std::vector<std::string> split_whitespace(const std::string& text);
-
 // What a timestamped word is: a whitespace word, one character of a Chinese or Japanese
 // transcript, or one character of a Thai transcript with its combining marks.
 enum class UnitKind : uint8_t { word, character, cluster };

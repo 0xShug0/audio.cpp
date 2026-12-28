@@ -67,9 +67,10 @@
       {
         "name": "audio_chunk_duration_sec",
         "type": "float",
-        "description": "VAD maximum chunk duration; omitted inherits the session duration. Fixed/long_form windows use the session setting, not this request override.",
+        "description": "VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override.",
         "required": false,
-        "min": 0.001
+        "min": 0.001,
+        "default": 30
       }
     ],
     "session": [

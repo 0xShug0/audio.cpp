@@ -4,6 +4,8 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/io/text.h"
 
+#include <ggml-cpp.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -724,6 +726,24 @@ bool buffer_type_supports_matmul_weight(
     ggml_backend_buffer_free(weight->buffer);
     weight->buffer = nullptr;
     return supported;
+}
+
+bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config) {
+    const auto block = ggml_blck_size(type);
+    const auto width = config.width == 0 ? block : config.width;
+    if (!backend || width <= 0 || config.vocab_size <= 0 || config.tokens <= 0 || width % block != 0) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({5 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the embedding probe context");
+
+    auto * table = ggml_new_tensor_2d(ctx.get(), type, width, config.vocab_size);
+    if (config.usage == EmbeddingUsage::TiedOutput) {
+        auto * input = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, width, config.tokens);
+        if (!ggml_backend_supports_op(backend, ggml_mul_mat(ctx.get(), table, input))) return false;
+    }
+    auto * ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, config.tokens);
+    return ggml_backend_supports_op(backend, ggml_get_rows(ctx.get(), table, ids));
 }
 
 bool is_hip_buffer(ggml_backend_buffer_t buffer) {

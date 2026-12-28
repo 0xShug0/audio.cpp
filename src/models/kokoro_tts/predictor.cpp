@@ -276,9 +276,7 @@ private:
 
             try {
 
-                core::ModuleBuildContext build_ctx = {};
-                build_ctx.ggml = ctx;
-                build_ctx.module_instance_name = "kokoro_predictor_pretail";
+                core::ModuleBuildContext build_ctx{ctx, "kokoro_predictor_pretail", core::backend_type(backend)};
 
                 plbert_hidden_tc = core::make_tensor(
                     build_ctx,
@@ -443,9 +441,7 @@ private:
 
             try {
 
-                core::ModuleBuildContext build_ctx = {};
-                build_ctx.ggml = ctx;
-                build_ctx.module_instance_name = "kokoro_predictor_text";
+                core::ModuleBuildContext build_ctx{ctx, "kokoro_predictor_text", core::backend_type(backend)};
 
                 input_ids = core::make_tensor(
                     build_ctx,
@@ -689,8 +685,7 @@ private:
                 throw std::runtime_error("failed to initialize Kokoro tail shared LSTM block context");
             }
             try {
-                core::ModuleBuildContext build_ctx = {};
-                build_ctx.ggml = ctx;
+                core::ModuleBuildContext build_ctx{ctx, nullptr, core::backend_type(backend)};
                 input = core::make_tensor(
                     build_ctx,
                     GGML_TYPE_F32,
@@ -954,8 +949,7 @@ private:
                     ggml_set_input(asr_in);
                     ggml_set_input(style_predictor_in);
                     ggml_set_input(style_decoder_in);
-                    core::ModuleBuildContext build_ctx = {};
-                    build_ctx.ggml = ctx;
+                    core::ModuleBuildContext build_ctx{ctx, nullptr, core::backend_type(backend)};
                     const auto style_predictor = core::wrap_tensor(
                         style_predictor_in,
                         core::TensorShape::from_dims({1, weights->style_dim}),

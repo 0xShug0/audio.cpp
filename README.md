@@ -237,6 +237,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **smart_turn** | Turn | auto | [Smart Turn v3.2](docs/models/smart_turn.md) | GGUF F32 |
 | **sortformer_diar** | Diar | en | [Sortformer-4spk-v1](docs/speech_analysis.md#sortformer-diarization) | - |
 | **sortformer_diar_v2** (C)<br>[@LysanderdeJong](https://github.com/LysanderdeJong) | Diar | multilingual | [Sortformer v2.1](docs/models/sortformer_diar_v2.md) (local conversion) | GGUF F32/mixed F16, Stream |
+| **tinyasr** (C)<br>[@Ruslan](https://github.com/Ruslan) | ASR | 23 languages | [TinyASR](docs/models/tinyasr.md) (GPL weights, distributed separately) | GGUF Q4/Q8/F16/F32 |
 | **underdog_bark3** (C)<br>Mirek [@mirek190](https://github.com/mirek190) | ASR | en | [Underdog Bark 3 Standard/Plus/Pro](docs/models/underdog_bark3.md) | GGUF F32/16/BF16/Q8, Stream |
 | **vibeasr** (C)<br>[@XsquirrelC](https://github.com/XsquirrelC) / VibeASR | ASR | en | [VibeASR](docs/models/vibeasr.md) (CPU only) | GGUF I8_S + I2_S |
 | **vibevoice_asr** | ASR | auto | [VibeVoice ASR](docs/models/vibevoice_asr.md) | GGUF 16/Q8 |
@@ -298,6 +299,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **minimax_music3** (C)<br>[@0xShug0](https://github.com/0xShug0)<br>[@JoeMattie](https://github.com/JoeMattie) | Music | auto | [MiniMax Music 3](docs/models/minimax_music3.md) | GGUF BF16/Q4/Q8 |
 | **moss_soundeffect** | SFX | en, zh | [MOSS-SoundEffect v2](docs/models/moss_soundeffect.md) | GGUF BF16/Q8 |
 | **mulacover** | Music | multilingual | [MuLaCover](docs/models/mulacover.md) | GGUF 16/Q8 |
+| **musicgen** (C) | Music | en | [MusicGen Small](docs/models/musicgen.md) | GGUF F16/Q8_0/Q4_K |
 | **soulx_flashhead** | Audio-to-video | lang agnostic | [SoulX-FlashHead Lite](docs/models/soulx_flashhead.md) | GGUF Q8/BF16, Stream |
 | **soulx_singer** | Singing synthesis / voice conversion | zh, en, yue; SVC lang agnostic | [SoulX-Singer SVS/SVC](docs/models/soulx_singer.md) | GGUF F16/Q8 |
 | **stable_audio** | Music, SFX, Edit | en | [Stable Audio 3 Small Music](docs/models/stable_audio.md)<br>Stable Audio 3 Small SFX<br>Stable Audio 3 Medium | GGUF 16/Q8 |
@@ -1091,7 +1093,9 @@ Have a project using audio.cpp? Submit a PR or let me know, and I’ll be happy 
 - [LocalText2Voice](https://github.com/estebanstifli/LocalText2Voice) is a free, open-source desktop app for long-form audiobooks, podcasts and narrated videos. Features include multi-voice scripts, voice cloning and design, emotion controls, segment editing and regeneration, optional Whisper verification, M4B/MP3 export, subtitles, music mixing, a Video Storyboard beta and MCP automation.
 - [Woogles-TV](https://github.com/jgbrwn/woogles-tv) is an open-source (AGPL) crossword board game for the living room: the board shows on a TV (Android TV, Chromecast or any browser) while each player's tiles stay private on their phone. It runs audio.cpp's server with Pocket TTS in Docker as an optional announcer voice, streaming moves, scores and word definitions to the TV with a choice of 15 voices.
 - [TTS Audio Suite](https://github.com/diodiogod/TTS-Audio-Suite) brings audio.cpp models to ComfyUI for text-to-speech, SRT-to-speech, transcription, and voice conversion.
+- [explorOS](https://exploros.techpique.com) is a free puzzle game about a command-line operating system that never existed: every machine is generated from a seed, with its own invented language to work out, solo or in a crew. Each machine speaks in its own cloned voice with Pocket TTS on audio.cpp, in the browser through audio.cpp's Emscripten build in a web worker (WebGPU, or a WASM SIMD CPU build), and in the desktop terminal app (Linux, macOS, Windows) through audio.cpp's CLI, cross-compiled for six targets.
 - [Knovum](https://github.com/madebyzan/knovum) is a local-first desktop knowledge base for macOS and Windows (MIT) that links audio.cpp through a vendored C ABI for Qwen3-ASR transcription, forced alignment, voice cloning and stem separation, so a cited answer can jump back to the exact second of a recording.
+- [Pandrator](https://github.com/lukaszliniewicz/Pandrator) is a free, open-source (MIT) app for Windows and Linux for making audiobooks from books and documents, and for subtitling, translating and dubbing videos. It installs audio.cpp and uses it for speech and voice cloning, Qwen3 transcription and alignment, vocal separation, sound effects and music. AI assistants can run it through MCP.
 
 For supported precisions, memory-saving options and performance presets, see each model’s usage guide and the [GGUF guide](docs/gguf.md).
 

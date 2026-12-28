@@ -50,6 +50,7 @@ public:
     // the handler, and rejecting here would turn a client's mistake into a dropped
     // connection instead of the 400 handle_transcription_live already produces.
     LiveIngestLimits live_ingest_limits(const HttpRequest & request) const override;
+    int stream_send_timeout_ms() const override { return config_.stream_send_timeout_ms; }
 
 private:
     friend struct RequestDispatcher;

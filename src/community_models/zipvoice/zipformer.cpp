@@ -22,6 +22,7 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/zipformer_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
@@ -111,37 +112,12 @@ ggml_tensor * t_linear(GraphBuilder & ctx, ggml_tensor * x, ggml_tensor * w, ggm
     if (b) weights.bias = core::wrap_tensor(b, core::TensorShape::from_dims({b->ne[0]}), b->type);
     return modules::LinearModule({w->ne[0], w->ne[1], b != nullptr}).build(ctx, value(x), weights).tensor;
 }
-ggml_tensor * swoosh_l(GraphBuilder & ctx, ggml_tensor * x) {
-    return modules::SwooshLModule().build(ctx, value(x)).tensor;
-}
 ggml_tensor * swoosh_r(GraphBuilder & ctx, ggml_tensor * x) {
     return modules::SwooshRModule().build(ctx, value(x)).tensor;
 }
 ggml_tensor * bias_norm(GraphBuilder & ctx, ggml_tensor * x, ggml_tensor * bias, float log_scale) {
     return modules::BiasNormModule({x->ne[0]}).build(ctx, value(x), {
         core::wrap_tensor(bias, core::TensorShape::from_dims({bias->ne[0]})), log_scale}).tensor;
-}
-
-std::vector<float> compact_relative_position(int64_t seq, int64_t pos_dim) {
-    constexpr float pi = 3.14159265358979323846F;
-    const int64_t length = 2 * seq - 1;
-    std::vector<float> table(static_cast<size_t>(length * pos_dim), 0.0F);
-    const float compression = std::sqrt(static_cast<float>(pos_dim));
-    const float length_scale = static_cast<float>(pos_dim) / (2.0F * pi);
-    for (int64_t row = 0; row < length; ++row) {
-        const float x = static_cast<float>(row - (seq - 1));
-        const float sign = x < 0.0F ? -1.0F : (x > 0.0F ? 1.0F : 0.0F);
-        const float compressed = compression * sign *
-            (std::log(std::fabs(x) + compression) - std::log(compression));
-        const float angle = std::atan(compressed / length_scale);
-        for (int64_t dim = 0; dim < pos_dim / 2; ++dim) {
-            const float frequency = static_cast<float>(dim + 1);
-            table[static_cast<size_t>(row * pos_dim + 2 * dim)] = std::cos(angle * frequency);
-            table[static_cast<size_t>(row * pos_dim + 2 * dim + 1)] = std::sin(angle * frequency);
-        }
-        table[static_cast<size_t>(row * pos_dim + pos_dim - 1)] = 1.0F;
-    }
-    return table;
 }
 
 // Host constant factory. On CPU (inline ggml ctx) values are written
@@ -246,7 +222,7 @@ ggml_tensor * attention_weights(
 
     // relative position scores: R[m, t] = p_t . w_m as [M, T, H, B]
     // (mul_mat broadcasts the degenerate batch dims of the pos operand)
-    auto * pos_emb = consts.f32(compact_relative_position(T, pos_dim), {pos_dim, M});
+    auto * pos_emb = consts.f32(modules::zipformer_relative_positions(T, 0, pos_dim), {pos_dim, M});
     auto * pos_proj = t_matmul(ctx, w.linear_pos_w.tensor, pos_emb);  // [H*ph, M]
     auto * pos_4d = t_reshape_4d(ctx, pos_proj, ph, H, M, 1);
     auto * pos_tb = t_cont(ctx, t_permute(ctx, pos_4d, 0, 2, 1, 3));  // [ph, M, H, 1]
@@ -403,30 +379,6 @@ ggml_tensor * conv_module(
     return t_reshape_4d(ctx, out, out->ne[0], T, B, 1);
 }
 
-// FeedforwardModule: linear -> SwooshL -> linear.
-ggml_tensor * feedforward(
-    GraphBuilder & ctx,
-    const ZipLayerWeights & w,
-    int which,
-    ggml_tensor * x,
-    int64_t T,
-    int64_t B,
-    ggml_tensor ** inproj_out = nullptr,
-    ggml_tensor ** activated_out = nullptr) {
-    const auto & in_w = which == 1 ? w.ff1_in_w : which == 2 ? w.ff2_in_w : w.ff3_in_w;
-    const auto & in_b = which == 1 ? w.ff1_in_b : which == 2 ? w.ff2_in_b : w.ff3_in_b;
-    const auto & out_w = which == 1 ? w.ff1_out_w : which == 2 ? w.ff2_out_w : w.ff3_out_w;
-    const auto & out_b = which == 1 ? w.ff1_out_b : which == 2 ? w.ff2_out_b : w.ff3_out_b;
-    auto * h = t_linear(ctx, x, in_w.tensor, in_b.tensor);
-    if (inproj_out != nullptr) *inproj_out = h;
-    auto * activated = swoosh_l(ctx, h);
-    if (activated_out != nullptr) *activated_out = activated;
-    auto * out = t_linear(ctx, activated, out_w.tensor, out_b.tensor);
-    return t_reshape_4d(ctx, out, out->ne[0], T, B, 1);
-}
-
-// Per-submodule parity taps (first text-encoder layer only). ggml tensors
-// mirror torch module outputs; transpose on readback.
 struct LayerTaps {
     ggml_tensor * layer_in = nullptr;
     ggml_tensor * attn_inproj = nullptr;   // attention in_proj output
@@ -510,11 +462,14 @@ ggml_tensor * encoder_layer(
     if (time_row != nullptr) {
         x = t_add(ctx, x, time_row);
     }
-    ggml_tensor * ff1_inproj = nullptr;
-    ggml_tensor * ff1_act = nullptr;
-    auto * ff1_out = feedforward(ctx, w, 1, x, T, B, &ff1_inproj, &ff1_act);
-    if (taps != nullptr) { taps->ff1_inproj = ff1_inproj; taps->ff1_act = ff1_act; taps->ff1 = ff1_out; }
-    x = t_add(ctx, x, ff1_out);
+    const modules::ZipformerFeedForwardModule ff;
+    const auto first = ff.build(ctx, value(x), {{w.ff1_in_w, w.ff1_in_b}, {w.ff1_out_w, w.ff1_out_b}});
+    if (taps) {
+        taps->ff1_inproj = first.projected.tensor;
+        taps->ff1_act = first.activated.tensor;
+        taps->ff1 = first.output.tensor;
+    }
+    x = t_add(ctx, x, first.output.tensor);
 
     // nonlin attention uses only head 0
     ggml_tensor * na_gated = nullptr;
@@ -550,7 +505,7 @@ ggml_tensor * encoder_layer(
     auto * cm1_out = conv_module(ctx, w, 1, x, conv_gate, C, T, B);
     if (taps != nullptr) taps->conv1 = cm1_out;
     x = t_add(ctx, x, cm1_out);
-    auto * ff2_out = feedforward(ctx, w, 2, x, T, B);
+    auto * ff2_out = ff.build(ctx, value(x), {{w.ff2_in_w, w.ff2_in_b}, {w.ff2_out_w, w.ff2_out_b}}).output.tensor;
     if (taps != nullptr) taps->ff2 = ff2_out;
     x = t_add(ctx, x, ff2_out);
 
@@ -567,7 +522,7 @@ ggml_tensor * encoder_layer(
     auto * conv2_out = conv_module(ctx, w, 2, x, conv_gate, C, T, B);
     if (taps != nullptr) taps->conv2 = conv2_out;
     x = t_add(ctx, x, conv2_out);
-    auto * ff3_out = feedforward(ctx, w, 3, x, T, B);
+    auto * ff3_out = ff.build(ctx, value(x), {{w.ff3_in_w, w.ff3_in_b}, {w.ff3_out_w, w.ff3_out_b}}).output.tensor;
     if (taps != nullptr) taps->ff3 = ff3_out;
     x = t_add(ctx, x, ff3_out);
 

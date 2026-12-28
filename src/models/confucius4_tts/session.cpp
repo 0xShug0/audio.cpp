@@ -182,10 +182,10 @@ ConfuciusSession::ConfuciusSession(
         weight_context_bytes_,
         matmul_weight_storage_type_,
         conv_weight_storage_type_);
-    style_encoder_ = std::make_unique<ConfuciusCampplusStyleEncoder>(
-        assets_,
-        options.backend,
-        conv_weight_storage_type_);
+    style_encoder_ = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+        *assets_->style_encoder_weights, execution_context(),
+        engine::modules::CampplusEncoderConfig{assets_->config.style_encoder.feat_dim, assets_->config.style_encoder.embedding_size},
+        engine::modules::CampplusEncoderOptions{conv_weight_storage_type_});
     t2s_ = std::make_unique<ConfuciusT2SRuntime>(
         assets_,
         execution_context(),
@@ -261,7 +261,7 @@ ConfuciusPreparedVoice ConfuciusSession::prepare_voice(const ConfuciusRequest & 
     voice.semantic = semantic_encoder_->encode(voice.audio.semantic_features);
     debug::timing_log_scalar("confucius4_tts.reference.semantic_encode_ms", engine::debug::elapsed_ms(stage_start));
     stage_start = Clock::now();
-    voice.style = style_encoder_->embed_fbank(
+    voice.style = style_encoder_->embed_from_features(
         voice.audio.campplus_fbank.values,
         voice.audio.campplus_fbank.frames,
         voice.audio.campplus_fbank.dims);
@@ -269,7 +269,7 @@ ConfuciusPreparedVoice ConfuciusSession::prepare_voice(const ConfuciusRequest & 
     if (mem_saver_) {
         stage_start = Clock::now();
         semantic_encoder_->release_graph();
-        style_encoder_->release_runtime_graph();
+        style_encoder_->release_runtime_graphs();
         debug::timing_log_scalar("confucius4_tts.reference.release_graph_ms", engine::debug::elapsed_ms(stage_start));
     }
     debug::timing_log_scalar("confucius4_tts.reference_state_ms", engine::debug::elapsed_ms(start));

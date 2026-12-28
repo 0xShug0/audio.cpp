@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/core/module.h"
+#include "engine/framework/modules/conv1d_direct.h"
 
 #include <cstdint>
 #include <optional>
@@ -8,6 +9,14 @@
 namespace engine::modules {
 
 enum class Conv1dLayout { ChannelsFirst, ChannelsLast };
+enum class Conv1dImpl { Default, PerTap, Direct };
+
+struct Conv1dDirectConfig {
+    conv1d_direct::Isa isa = conv1d_direct::Isa::Off;
+    // Extra zero frames gathered in addition to symmetric padding.
+    int64_t pad_left = 0;
+    int64_t pad_right = 0;
+};
 
 struct Conv1dConfig {
     int64_t in_channels = 0;
@@ -19,8 +28,8 @@ struct Conv1dConfig {
     bool use_bias = true;
     // Preserve BF16 convolution and bias rounding, with F32 graph outputs.
     bool bf16_compute = false;
-    // Stride-one, pre-padded convolution without an im2col matrix.
-    bool per_tap = false;
+    Conv1dImpl impl = Conv1dImpl::Default;
+    Conv1dDirectConfig direct_config{};
 };
 
 struct Conv1dWeights {
@@ -47,6 +56,9 @@ public:
     static const core::ModuleSchema & static_schema() noexcept;
 
 private:
+    core::TensorValue build_direct(core::ModuleBuildContext & ctx, ggml_tensor * x,
+        const Conv1dWeights & weights) const;
+
     Conv1dConfig config_;
 };
 

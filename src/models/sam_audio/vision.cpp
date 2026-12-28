@@ -25,9 +25,12 @@ PECoreVisionEncoderModule::PECoreVisionEncoderModule(const assets::TensorSource 
     : store_(execution.backend(), execution.backend_type(), "sam_audio.vision.weights", 4 * 1024 * 1024) {
     const std::string prefix = "vision_encoder.model.visual.";
     for (const auto & tensor : source.tensors()) {
-        if (tensor.name.rfind(prefix, 0) == 0)
-            weights_.emplace(tensor.name.substr(prefix.size()), store_.load_tensor(
-                source, tensor.name, assets::TensorStorageType::Native, tensor.shape));
+        if (tensor.name.rfind(prefix, 0) != 0) continue;
+        const auto name = tensor.name.substr(prefix.size());
+        // Both embeddings join the F32 activations through concat and add, which need F32 operands.
+        const bool embedding = name == "class_embedding" || name == "positional_embedding";
+        weights_.emplace(name, store_.load_tensor(source, tensor.name,
+            embedding ? assets::TensorStorageType::F32 : assets::TensorStorageType::Native, tensor.shape));
     }
     std::vector<int32_t> x(577, 0), y(577, 0);
     for (int32_t i = 0; i < 576; ++i) {

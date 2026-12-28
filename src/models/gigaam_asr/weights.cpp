@@ -128,7 +128,7 @@ std::unique_ptr<GigaAMWeights> load_gigaam_weights(
         "encoder.pre_encode.conv.2", type, hidden, hidden, config.subsampling_kernel, true);
     for (int64_t i = 0; i < assets.layers; ++i) {
         const auto p = "encoder.layers." + std::to_string(i);
-        ConformerLayerWeights w;
+        modules::RotaryConformerLayerWeights w;
         w.ffn1_norm = norm(p + ".norm_feed_forward1");
         w.attention_norm = norm(p + ".norm_self_att");
         w.conv_norm = norm(p + ".norm_conv");

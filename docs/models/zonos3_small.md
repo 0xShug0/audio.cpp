@@ -194,11 +194,30 @@ up to 600 s in one prompt. Transcripts are decoded greedily unless `temperature`
 |---|---|---|---|
 | `zonos3_small.exec_plan` | JSON | `{}` | Placement of the wave encoder (`wave_encoder`) and reference compressor (`refcomp`): `impl` is `ggml`, and `backend` is `cpu` (the default) or the session backend. On a GPU, `{"wave_encoder":{"backend":"cuda"},"refcomp":{"backend":"cuda"}}` encodes a 300 s window in 0.5 s instead of about 14 s, for about 1 GiB more memory. |
 | `zonos3_small.voice_cache_slots` | `int` | `4` | Clips whose latents a session keeps; 0 disables the cache. |
+| `zonos3_small.reuse_prefill` | `bool` | `false` | Keep one exact cloning prefill in CPU memory for repeated requests in the same session. |
 | `zonos3_small.stream_chunk_frames` | `int` 1..64 | `16` | Maximum frames per streamed decoder chunk. |
 
 The [shared MoE session controls](../usage.md#shared-moe-session-controls) (`moe_disk_experts`,
 `moe_cpu_expert_layers`, ...) apply to the 47 MoE layers. The staged expert cache needs at least 16 slots (twice
 top-8).
+
+### Repeated cloning prompts
+
+To try different seeds for one line, run [a request sequence](../usage.md#batch-inputs) with
+`--task clon --backend cpu --session-option zonos3_small.reuse_prefill=true`. Each request still compresses
+its reference, samples fresh codes and decodes the audio. If the token rows, override mask and compressed
+reference match the saved prompt byte for byte, the backbone restores its state and first audio logits.
+With `--log`, `zonos3_small.prefill_reused` is 1 on a hit and 0 on a miss. The staged expert cache resets at
+the start of every generation, including on a hit.
+
+The snapshot stays in the session's RAM until replaced, until the backbone grows its state allocation, or
+until the session closes. Its payload is limited to 160 MiB per session, independently of the voice latent
+cache. Even if `voice_cache_slots` is zero, an enabled snapshot retains prompt tokens and the
+compressed voice in memory. Leave reuse off for sessions shared across callers.
+
+Reuse requires 2–256 prompt rows and an allocated capacity of at most 1024 rows. Capacity includes
+the generation budget, rounds up in blocks of 256 and never shrinks within a session. Larger prompts,
+larger allocations and non-CPU backends use the ordinary prefill path.
 
 ## Performance
 
@@ -267,6 +286,20 @@ AttnRes query off by one; the wave encoder's on no lookahead or NEOX rotary pair
 `zonos3_small_prompt_test` (no checkpoint) checks prompt rows, programs, text masks, tag respelling, pause and quote
 handling and the sampler against cases written by `tests/zonos3_small/make_prompt_cases.py` from the runtime's
 Python; `zonos3_small_chat_test` repeats the tokenizer-dependent cases with the GGUF's tokenizer.
+
+### CPU prefill reuse
+
+The following smoke test uses the step-307900 GGUFs above, Python 3.9+ (standard library), a 1–20 s PCM
+speech WAV and an empty output directory. It compares two sessions, one with the defaults and one with
+reuse enabled. It checks for one hit when only the seed changes, misses for changes to the text, instruction
+and reference audio, and byte-identical WAV files across the two runs. Each output is limited to 12 frames.
+Experts are staged by default. Add `--resident` to check resident weights. You may pass
+`--session-option` repeatedly to apply the same additional settings to both runs.
+
+```bash
+python3 tests/zonos3_small/reuse_prefill.py --cli build/zonos3/bin/audiocpp_cli \
+  --model "$M" --voice voice.wav --out-dir build/zonos3/reuse-prefill
+```
 
 ### Output quality
 

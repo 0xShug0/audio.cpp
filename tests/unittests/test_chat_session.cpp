@@ -382,10 +382,14 @@ void test_task_adapter_preserves_native_history() {
     request.audio_input = runtime::AudioBuffer{8, 1, {1, 2}};
     auto & native = dynamic_cast<chat::IConversationSession &>(task).conversation();
     const auto first = native.run(request);
+    auto callbacks = std::make_shared<int>(0);
+    task.set_stream_event_sink([callbacks](const auto &) { ++*callbacks; });
+    require(callbacks.unique(), "pull-based chat must not retain the stream sink");
     task.start_stream(request);
     task.process_audio_chunk({8, 1, 0, {1, 2}});
     while (task.next_stream_event()) {}
     const auto legacy = task.finish_stream();
+    require_eq(*callbacks, 0, "pull-based chat never duplicates events through the sink");
     require(legacy.audio_output->samples == first.audio_output->samples, "legacy adapter uses the same pipeline");
     require_eq(native.history().size(), size_t{1}, "legacy streaming does not clear or append native history");
     task.reset();
@@ -537,6 +541,107 @@ void test_duplex_clock_and_bounded_reuse() {
     require_eq(suspended_tail_failures, size_t{0}, "suspended final padding must not trim the played prefix");
 
 }
+void test_duplex_opening() {
+    class Task final : public chat::TaskSession {
+    public:
+        Task() {
+            bind_chat("Frame", [](const auto &, chat::HistoryMode) {
+                chat::UserTurn turn;
+                turn.output_sample_rate = 8;
+                turn.duplex = [] {
+                    chat::DuplexPcmSource source;
+                    source.input_rate = 8;
+                    source.frame_samples = 2;
+                    source.start = [] {
+                        runtime::StreamEvent event;
+                        event.audio_output = runtime::AudioBuffer{8, 1, {0, 0}};
+                        return event;
+                    };
+                    source.advance = [](std::vector<float> frame) {
+                        runtime::StreamEvent event;
+                        event.is_final = frame.front() == 3;
+                        event.audio_output = runtime::AudioBuffer{8, 1, std::move(frame)};
+                        return event;
+                    };
+                    return std::make_unique<chat::Duplex>(std::move(source));
+                };
+                return turn;
+            }, {runtime::StreamingInputKind::AudioChunks, runtime::StreamingOutputKind::FinalResult, 2, 0.25});
+        }
+        std::string family() const override { return "frame"; }
+        runtime::VoiceTaskKind task_kind() const override { return runtime::VoiceTaskKind::SpeechToSpeech; }
+        runtime::RunMode run_mode() const override { return runtime::RunMode::Streaming; }
+        void prepare(const runtime::SessionPreparationRequest &) override {}
+    } task;
+    runtime::TaskRequest request;
+    request.audio_input = runtime::AudioBuffer{8, 1, {1, 2, 3, 4}};
+    const std::vector<float> aligned{0, 0, 1, 2};
+    const std::vector<float> rounded{0, 0, 1, 2, 3, 4};
+    require(task.run(request).audio_output->samples == aligned, "opening occupies first offline hop");
+    request.audio_input->samples.push_back(5);
+    require(task.run(request).audio_output->samples == rounded, "partial last hop rounds up");
+    task.start_stream({});
+    require(task.process_audio_chunk({8, 1, 0, {1, 2, 3}}).audio_output->samples == aligned,
+            "unpolled opening precedes first response");
+    auto last = task.process_audio_chunk({8, 1, 3, {4, 5, 6}});
+    require(last.is_final && last.audio_output->samples == std::vector<float>({3, 4}), "stop within a chunk");
+    require(!task.process_audio_chunk({8, 1, 6, {7, 8}}).audio_output, "no frames after termination");
+    require(task.finish_stream().audio_output->samples == rounded, "opening counted once");
+    task.start_stream({});
+    require(task.next_stream_event()->audio_output.has_value() && !task.next_stream_event(), "poll opening once");
+    task.reset();
+    int calls = 0;
+    task.set_stream_event_sink([&](const auto &) { ++calls; });
+    task.start_stream({});
+    require(calls == 1 && !task.next_stream_event(), "publish before any microphone samples");
+    require(task.finish_stream().audio_output->samples.size() == 2 && calls == 1, "close after opening");
+}
+
+void test_pcm_duplex() {
+    chat::Session session("PCM", [](const auto &, chat::HistoryMode) {
+        chat::UserTurn turn;
+        turn.output_sample_rate = 24000;
+        turn.duplex = [] {
+            chat::DuplexPcmSource source;
+            source.input_rate = 16000;
+            source.advance = [](const auto & pcm) {
+                runtime::StreamEvent event;
+                if (!pcm.empty()) event.partial_text = runtime::Transcript{"A", ""};
+                return event;
+            };
+            source.drain = [i = 0]() mutable -> std::optional<runtime::StreamEvent> {
+                if (++i == 4) return std::nullopt;
+                runtime::StreamEvent event;
+                if (i == 1) return event;
+                event.partial_text = runtime::Transcript{"B", ""};
+                event.audio_output = runtime::AudioBuffer{24000, 1, std::vector<float>(16, float(i))};
+                return event;
+            };
+            return std::make_unique<chat::Duplex>(std::move(source));
+        };
+        return turn;
+    });
+    const runtime::AudioChunk chunk{16000, 1, 0, {1, 2, 3}};
+    session.begin({});
+    session.push_audio(chunk);
+    require(session.poll()->partial_text->text == "A", "text-only update");
+    session.push_audio(chunk);
+    session.interrupt_output(0);
+    session.push_audio(chunk);
+    require(!session.poll(), "queued and muted output discarded");
+    session.resume_output();
+    session.end_input();
+    session.end_input();
+    require(session.poll()->audio_output->samples.front() == 2, "silent drain step continues");
+    require(session.poll()->audio_output->samples.front() == 3 && !session.poll(), "tail published once");
+    const auto result = session.finalize();
+    require(result.text_output->text == "ABB" && result.audio_output->samples.size() == 32,
+            "retain published text and full reply beyond microphone duration");
+    session.begin({});
+    session.push_audio(chunk);
+    session.interrupt();
+    require(session.history().back().assistant.text_output->text.empty(), "unpublished text excluded from history");
+}
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -552,6 +657,8 @@ int main(int argc, char ** argv) {
         test_text_stage_is_shared_and_released_before_speech();
         test_task_adapter_preserves_native_history();
         test_duplex_clock_and_bounded_reuse();
+        test_pcm_duplex();
+        test_duplex_opening();
         std::cout << "chat_session_test: ok\n";
         return 0;
     } catch (const std::exception & error) {

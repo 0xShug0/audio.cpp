@@ -92,6 +92,34 @@ public:
         const ZipformerNonlinearAttentionWeights & weights) const;
 };
 
+std::vector<float> zipformer_relative_positions(int64_t frames, int64_t left_context, int64_t position_dim);
+
+struct ZipformerProjectionPair {
+    ZipformerLinearWeights in_proj;
+    ZipformerLinearWeights out_proj;
+};
+
+struct ZipformerFeedForwardOutputs {
+    core::TensorValue output;
+    core::TensorValue projected;
+    core::TensorValue activated;
+};
+
+class ZipformerFeedForwardModule {
+public:
+    ZipformerFeedForwardOutputs build(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+                                    const ZipformerProjectionPair & weights) const;
+};
+
+// Values are [time, batch, heads * value_dim]. Streaming appends the current
+// projection to the left context before mixing with the shared attention map.
+class ZipformerSelfAttentionModule {
+public:
+    ZipformerStatefulOutputs build(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+        const ZipformerRelativeAttentionOutputs & attention, const core::TensorValue & cached_value,
+        const ZipformerProjectionPair & weights, int64_t heads, int64_t value_dim) const;
+};
+
 struct ZipformerConvolutionConfig {
     int64_t kernel_size = 0;
 };

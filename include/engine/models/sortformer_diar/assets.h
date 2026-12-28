@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/modules/conformer_modules.h"
+
 #include "engine/framework/audio/nemo_mel_frontend.h"
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
@@ -26,42 +28,6 @@ struct SortformerFeatureExtractorConfig {
     int64_t num_mel_bins = 0;
     float preemphasis = 0.0f;
     bool return_attention_mask = true;
-};
-
-struct BatchNorm1dEvalWeights {
-    core::TensorValue scale;
-    core::TensorValue bias;
-};
-
-struct SortformerSubsamplingWeights {
-    modules::Conv2dWeights conv0;
-    core::TensorValue depthwise1_weight;
-    core::TensorValue depthwise1_bias;
-    modules::Conv2dWeights pointwise1;
-    core::TensorValue depthwise2_weight;
-    core::TensorValue depthwise2_bias;
-    modules::Conv2dWeights pointwise2;
-    modules::LinearWeights linear;
-};
-
-struct SortformerConformerLayerWeights {
-    modules::NormWeights norm_feed_forward1;
-    modules::NormWeights norm_self_att;
-    modules::NormWeights norm_conv;
-    modules::NormWeights norm_feed_forward2;
-    modules::NormWeights norm_out;
-
-    modules::LinearWeights ff1_linear1;
-    modules::LinearWeights ff1_linear2;
-    modules::LinearWeights ff2_linear1;
-    modules::LinearWeights ff2_linear2;
-
-    modules::RelativeAttentionWeights self_attn;
-
-    modules::LinearWeights conv_pointwise_conv1;
-    modules::DepthwiseConv1dWeights conv_depthwise_conv;
-    BatchNorm1dEvalWeights conv_norm;
-    modules::LinearWeights conv_pointwise_conv2;
 };
 
 struct SortformerTransformerLayerWeights {
@@ -130,8 +96,8 @@ struct SortformerModelConfig {
 
 struct SortformerDiarWeights {
     std::shared_ptr<core::BackendWeightStore> store;
-    SortformerSubsamplingWeights subsampling;
-    std::vector<SortformerConformerLayerWeights> conformer_layers;
+    modules::DepthwiseConvSubsamplingWeights subsampling;
+    std::vector<modules::RelativeConformerBlockWeights> conformer_layers;
     std::vector<SortformerTransformerLayerWeights> transformer_layers;
     SortformerHeadWeights head;
 };

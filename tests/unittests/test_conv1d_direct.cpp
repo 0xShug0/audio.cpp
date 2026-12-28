@@ -4,7 +4,7 @@
 #include "test_assert.h"
 
 #include "engine/framework/core/module.h"
-#include "engine/framework/modules/optimizations/conv1d_direct.h"
+#include "engine/framework/modules/conv1d_direct.h"
 
 #include "ggml.h"
 #include "ggml-cpu.h"

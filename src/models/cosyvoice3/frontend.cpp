@@ -5,8 +5,8 @@
 #include "engine/framework/audio/kaldi_fbank.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
-#include "engine/framework/modules/speech_encoders/s3_tokenizer.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
+#include "engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/cache_slots.h"
 
@@ -188,21 +188,12 @@ public:
         }
         engine::modules::S3TokenizerConfig speech_tokenizer_config;
         speech_tokenizer_config.weight_storage_type = storage_type;
-        speech_tokenizer_ = std::make_unique<engine::modules::S3TokenizerComponent>(
-            engine::modules::S3TokenizerComponent::load_from_source(
-                assets_->speech_tokenizer_weights,
-                execution,
-                speech_tokenizer_config));
-        engine::modules::CampplusEncoderConfig campplus_config;
-        campplus_config.feat_dim = 80;
-        campplus_config.embedding_size = assets_->config.speaker_dim;
-        campplus_config.weight_storage_type = storage_type;
-        campplus_config.weight_layout = engine::modules::CampplusEncoderWeightLayout::Fused;
-        campplus_config.normalize_partial_segment_by_full_length = true;
-        campplus_ = engine::modules::CampplusEncoderComponent::load_from_tensor_source(
-            assets_->campplus_weights,
-            execution.config(),
-            campplus_config);
+        speech_tokenizer_ = std::make_unique<engine::modules::S3TokenizerRuntime>(
+            execution, *assets_->speech_tokenizer_weights, speech_tokenizer_config);
+        campplus_ = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+            *assets_->campplus_weights, execution,
+            engine::modules::CampplusEncoderConfig{80, assets_->config.speaker_dim, engine::modules::CampplusSegmentMean::IncludePadding},
+            engine::modules::CampplusEncoderOptions{storage_type, "speaker_encoder", engine::modules::CampplusEncoderWeightLayout::Fused});
     }
 
     const CosyVoice3ReferenceFeatures & prepare_reference(const engine::runtime::AudioBuffer & audio) {
@@ -215,13 +206,13 @@ public:
         const auto started = std::chrono::steady_clock::now();
         CosyVoice3ReferenceFeatures features;
         auto audio16 = mono_buffer(audio, 16000);
-        auto token_output = speech_tokenizer_->tokenize(audio16, std::nullopt);
+        auto token_output = speech_tokenizer_->tokenize(audio16);
         features.speech_tokens = std::move(token_output.tokens);
         features.speech_token_count = token_output.token_count;
         compute_prompt_mel(audio, features.prompt_mel, features.prompt_mel_frames);
         int64_t fbank_frames = 0;
         auto fbank = compute_campplus_fbank(audio, fbank_frames);
-        auto speaker = campplus_.embed_from_features(fbank, fbank_frames, 80);
+        auto speaker = campplus_->embed_from_features(fbank, fbank_frames, 80);
         features.speaker_embedding = std::move(speaker.embedding);
         if (static_cast<int64_t>(features.speaker_embedding.size()) != assets_->config.speaker_dim) {
             throw std::runtime_error("CosyVoice3 CAMPPlus speaker embedding size mismatch");
@@ -247,22 +238,22 @@ public:
         if (audio16.samples.size() > 30 * 16000) {
             throw engine::runtime::InvalidRequestError("CosyVoice3 voice conversion supports source audio up to 30 seconds");
         }
-        auto output = speech_tokenizer_->tokenize(audio16, std::nullopt);
+        auto output = speech_tokenizer_->tokenize(audio16);
         engine::debug::timing_log_scalar("cosyvoice3.frontend.source_ms", engine::debug::elapsed_ms(started));
         return std::move(output.tokens);
     }
 
     void release_graphs() {
         if (speech_tokenizer_ != nullptr) {
-            speech_tokenizer_->release_runtime_cache();
+            speech_tokenizer_->release_graphs();
         }
-        campplus_.release_runtime_graph();
+        campplus_->release_runtime_graphs();
     }
 
 private:
     std::shared_ptr<const CosyVoice3Assets> assets_;
-    std::unique_ptr<engine::modules::S3TokenizerComponent> speech_tokenizer_;
-    engine::modules::CampplusEncoderComponent campplus_;
+    std::unique_ptr<engine::modules::S3TokenizerRuntime> speech_tokenizer_;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> campplus_;
     engine::runtime::CacheSlots<uint64_t, CosyVoice3ReferenceFeatures> reference_cache_;
     CosyVoice3ReferenceFeatures uncached_;
 };

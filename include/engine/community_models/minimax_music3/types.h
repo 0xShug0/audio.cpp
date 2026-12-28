@@ -10,6 +10,7 @@ namespace engine::models::minimax_music3 {
 
 struct MiniMaxMusic3PerfOptions {
     int64_t kv_cache_alignment = 1;
+    bool implicit_gemm = false;
 };
 
 struct MiniMaxMusic3QwenConfig {

@@ -1,4 +1,4 @@
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 
 #include <cmath>
 #include <exception>
@@ -24,11 +24,8 @@ int main(int argc, char ** argv) try {
             0.5F;
     }
 
-    const auto encoder =
-        engine::modules::CampplusEncoderComponent::
-            load_from_safetensors(
-                argv[1],
-                {engine::core::BackendType::Cpu, 0, 8});
+    engine::core::ExecutionContext execution({engine::core::BackendType::Cpu, 0, 8});
+    engine::modules::CampplusEncoderRuntime encoder(*engine::assets::open_tensor_source(argv[1]), execution);
     const auto output =
         encoder.embed_from_features(features, kFrames, kDims);
 

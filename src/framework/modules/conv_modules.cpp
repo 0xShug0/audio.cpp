@@ -7,6 +7,7 @@
 #include "engine/framework/modules/structural_modules.h"
 
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 
@@ -320,6 +321,12 @@ core::TensorValue add_bias_if_needed(
     core::validate_shape(*bias, core::TensorShape::from_dims({out_channels}), "bias");
     const auto output_contiguous = tensor_layout::ensure_contiguous_layout_if_needed(ctx, output);
     const auto bias_view = core::reshape_tensor(ctx, *bias, core::TensorShape::from_dims({1, out_channels, 1}));
+    // On CPU add an F32 bias by broadcasting: ggml_repeat would first materialize the whole [T, C] bias, which is a
+    // large share of the time of convolution-heavy decoders. Same additions, so the result is bit-exact.
+    if (ctx.backend_type == core::BackendType::Cpu && bias_view.tensor->type == GGML_TYPE_F32 &&
+        ggml_can_repeat(bias_view.tensor, output_contiguous.tensor)) {
+        return core::wrap_tensor(ggml_add(ctx.ggml, output_contiguous.tensor, bias_view.tensor), output.shape, GGML_TYPE_F32);
+    }
     const auto bias_expanded = core::wrap_tensor(ggml_repeat(ctx.ggml, bias_view.tensor, output_contiguous.tensor), output.shape, GGML_TYPE_F32);
     return core::wrap_tensor(ggml_add(ctx.ggml, output_contiguous.tensor, bias_expanded.tensor), output.shape, GGML_TYPE_F32);
 }
@@ -465,7 +472,7 @@ bool is_conv_transpose1d_col2im_fast_path_eligible(
 }
 
 Conv1dModule::Conv1dModule(Conv1dConfig config) : config_(config) {
-    if (config_.per_tap && (config_.stride != 1 || config_.padding != 0 || config_.bf16_compute)) {
+    if (config_.impl == Conv1dImpl::PerTap && (config_.stride != 1 || config_.padding != 0 || config_.bf16_compute)) {
         throw std::runtime_error("Conv1d per-tap lowering requires stride one, pre-padding and F32 compute");
     }
     if (config_.in_channels <= 0 || config_.out_channels <= 0 || config_.kernel_size <= 0) {
@@ -484,6 +491,38 @@ const core::ModuleSchema & Conv1dModule::schema() const noexcept {
     return static_schema();
 }
 
+// The CPU custom op reads its parameters during execution. Allocate them in the graph arena.
+core::TensorValue Conv1dModule::build_direct(core::ModuleBuildContext & ctx, ggml_tensor * x,
+    const Conv1dWeights & weights) const {
+    auto * bias = config_.use_bias ? weights.bias.value().tensor : nullptr;
+    if (ctx.backend_type != core::BackendType::Cpu || config_.stride != 1 || config_.bf16_compute)
+        throw std::invalid_argument("Direct Conv1d requires CPU, stride one and F32 compute");
+    auto * params = new (ggml_new_buffer(ctx.ggml, sizeof(conv1d_direct::Params))) conv1d_direct::Params{};
+    params->in_channels = config_.in_channels;
+    params->out_channels = config_.out_channels;
+    params->kernel = config_.kernel_size;
+    params->dilation = config_.dilation;
+    params->pad_left = config_.padding + config_.direct_config.pad_left;
+    params->pad_right = config_.padding + config_.direct_config.pad_right;
+    params->isa = config_.direct_config.isa;
+    // Only pointwise projections can concatenate sequences without crossing a boundary.
+    const auto batches = x->ne[2];
+    const auto frames = x->ne[0];
+    const bool pointwise = params->kernel == 1 && !params->pad_left && !params->pad_right;
+    if (pointwise && batches > 1) {
+        auto * g = ctx.ggml;
+        x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
+        x = ggml_reshape_2d(g, x, frames * batches, params->in_channels);
+    }
+    auto * y = conv1d_direct::conv(ctx.ggml, x, nullptr, weights.weight.tensor, bias, nullptr, params);
+    if (ctx.module_instance_name) ggml_set_name(y, ctx.module_instance_name);
+    if (batches > 1) {
+        y = ggml_reshape_3d(ctx.ggml, y, frames, batches, params->out_channels);
+        y = ggml_cont(ctx.ggml, ggml_permute(ctx.ggml, y, 0, 2, 1, 3));
+    }
+    return core::wrap_tensor(y, core::TensorShape::from_dims({batches, params->out_channels, y->ne[0]}));
+}
+
 core::TensorValue Conv1dModule::build(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -496,6 +535,9 @@ core::TensorValue Conv1dModule::build(
         input,
         core::TensorShape::from_dims({input.shape.dims[0], config_.in_channels, input.shape.dims[2]}),
         "input");
+    if (config_.impl == Conv1dImpl::Direct) {
+        return build_direct(ctx, input.tensor, weights);
+    }
     core::validate_shape(
         weights.weight,
         core::TensorShape::from_dims({config_.out_channels, config_.in_channels, config_.kernel_size}),
@@ -544,7 +586,7 @@ core::TensorValue Conv1dModule::build(
     }
     const auto weight_contiguous = regular_conv_weight(ctx, weights.weight, "Conv1dModule");
     core::TensorValue output;
-    if (config_.per_tap) {
+    if (config_.impl == Conv1dImpl::PerTap) {
         const auto weight_f32 = ensure_f32(ctx, weight_contiguous);
         const auto batch_shape = core::TensorShape::from_dims({1, config_.out_channels, output_shape.dims[2]});
         for (int64_t batch = 0; batch < input.shape.dims[0]; ++batch) {
@@ -601,8 +643,13 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
     if (!ctx.ggml) throw std::runtime_error("ModuleBuildContext.ggml is null");
     core::validate_rank_between(input, 3, 3, "input");
     core::validate_last_dim(input, config_.in_channels, "input");
-    if (!config_.per_tap) {
-        return swap_conv1d_axes(ctx, build(ctx, swap_conv1d_axes(ctx, input), weights));
+    if (config_.impl != Conv1dImpl::PerTap) {
+        auto x = swap_conv1d_axes(ctx, input);
+        // CPU im2col requires a unit frame stride even when GGML treats a singleton axis as contiguous.
+        if (ctx.backend_type == core::BackendType::Cpu && x.tensor->nb[0] != ggml_type_size(x.type)) {
+            x = core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, x.type);
+        }
+        return swap_conv1d_axes(ctx, build(ctx, x, weights));
     }
     core::validate_shape(weights.weight, core::TensorShape::from_dims(
         {config_.out_channels, config_.in_channels, config_.kernel_size}), "weight");

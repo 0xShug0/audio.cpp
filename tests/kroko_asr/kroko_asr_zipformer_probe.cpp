@@ -1,5 +1,5 @@
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/community_models/kroko_asr/assets.h"
-#include "engine/community_models/kroko_asr/zipformer.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <algorithm>
@@ -20,7 +20,7 @@ int main(int argc, char ** argv) try {
     const auto assets =
         engine::models::kroko_asr::load_kroko_asr_assets(
             std::filesystem::path(argv[1]));
-    std::vector<float> input(128 * 192, 0.0F);
+    std::vector<float> input(assets->config.encoder.chunk_shift / 2 * assets->config.encoder.stacks.front().channels, 0.0F);
     std::ifstream stream(
         std::filesystem::path(argv[2]), std::ios::binary);
     if (!stream.read(
@@ -28,14 +28,14 @@ int main(int argc, char ** argv) try {
             static_cast<std::streamsize>(
                 input.size() * sizeof(float)))) {
         throw std::runtime_error(
-            "failed to read 128x192 Kroko probe input");
+            "failed to read Kroko probe input");
     }
     engine::core::ExecutionContext execution(
         engine::core::BackendConfig{
             engine::core::BackendType::Cpu, 0, 4});
-    engine::models::kroko_asr::KrokoZipformerRuntime encoder(
-        assets, execution);
-    const auto output = encoder.encode_chunk(input);
+    engine::modules::ZipformerEncoderRuntime encoder(
+        execution, *assets->weights, assets->config.encoder, "kroko_asr");
+    const auto output = encoder.encode_embeddings(input);
     if (argc == 4) {
         std::ofstream output_stream(
             std::filesystem::path(argv[3]),

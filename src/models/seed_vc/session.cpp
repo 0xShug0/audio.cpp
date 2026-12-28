@@ -3,7 +3,7 @@
 #include "engine/models/seed_vc/assets.h"
 
 #include "engine/framework/modules/vocoders/bigvgan_vocoder.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/modules/vocoders/hift_vocoder.h"
@@ -133,7 +133,7 @@ struct SeedVcRouteRuntime {
     SeedVcAstralQuantizer astral_bsq32_quantizer;
     SeedVcAstralQuantizer astral_bsq2048_quantizer;
     SeedVcV1LengthRegulator v1_length_regulator;
-    engine::modules::CampplusEncoderComponent campplus;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> campplus;
     engine::modules::BigVganVocoderComponent bigvgan;
     engine::modules::HiftVocoderComponent hift;
     engine::modules::Wav2Vec2EncoderRuntime hubert_large;
@@ -638,7 +638,7 @@ runtime::TaskResult run_v2_voice_conversion(
     if (fbank.frames <= 0 || fbank.dims <= 0) {
         throw std::runtime_error("Seed-VC V2 target style fbank is empty");
     }
-    const auto target_style = sources.campplus.embed_from_features(
+    const auto target_style = sources.campplus->embed_from_features(
         fbank.features,
         fbank.frames,
         fbank.dims);
@@ -861,7 +861,7 @@ runtime::TaskResult run_v1_singing_voice_conversion(
     if (fbank.frames <= 0 || fbank.dims <= 0) {
         throw std::runtime_error("Seed-VC V1 target style fbank is empty");
     }
-    const auto target_style = sources.campplus.embed_from_features(
+    const auto target_style = sources.campplus->embed_from_features(
         fbank.features,
         fbank.frames,
         fbank.dims);
@@ -1372,11 +1372,9 @@ void SeedVcSession::prepare(const runtime::SessionPreparationRequest & request) 
         return;
     }
     auto sources = std::make_shared<SeedVcRouteRuntime>(impl);
-    sources->campplus = engine::modules::CampplusEncoderComponent::load_from_tensor_source(
-        assets_->campplus_weights,
-        options().backend,
-        engine::modules::CampplusEncoderConfig{
-            80, 192, weight_storage_type_.value_or(engine::assets::TensorStorageType::Native)});
+    sources->campplus = std::make_unique<engine::modules::CampplusEncoderRuntime>(
+        *assets_->campplus_weights, execution_context(), engine::modules::CampplusEncoderConfig{},
+        engine::modules::CampplusEncoderOptions{weight_storage_type_.value_or(engine::assets::TensorStorageType::Native)});
     impl.build(*sources, options().backend, *assets_, weight_storage_type_);
     route_runtime_ = std::move(sources);
     const int64_t bigvgan_hop_size = impl.bigvgan != nullptr

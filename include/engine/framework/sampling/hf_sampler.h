@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,25 @@ struct HfSamplingOptions {
     float repetition_penalty = 1.0F;
 };
 
+// Keeps the Torch CPU generator between draws. Consecutive call indices with the
+// same number of scores then continue the stream instead of replaying it from the
+// seed. Owned by the caller and not safe to share between threads.
+class HfTorchCpuStream {
+public:
+    HfTorchCpuStream();
+    ~HfTorchCpuStream();
+    HfTorchCpuStream(const HfTorchCpuStream &) = delete;
+    HfTorchCpuStream & operator=(const HfTorchCpuStream &) = delete;
+    // How often the generator had to start from the seed.
+    uint64_t rebuilds() const noexcept { return rebuilds_; }
+
+private:
+    friend class HfTokenSampler;
+    struct State;
+    std::unique_ptr<State> state_;
+    uint64_t rebuilds_ = 0;
+};
+
 struct HfTorchSamplingState {
     const TorchCudaSamplingPolicy * policy = nullptr;
     uint64_t seed = 0;
@@ -29,6 +49,8 @@ struct HfTorchSamplingState {
     // Preserve full-population CUDA RNG coordinates when scores are a contiguous slice.
     uint64_t population_size = 0;
     uint64_t token_index_offset = 0;
+    // Optional. Changes the cost of CPU sampling, never the sampled token.
+    HfTorchCpuStream * cpu_stream = nullptr;
 };
 
 class HfSamplerScratch {

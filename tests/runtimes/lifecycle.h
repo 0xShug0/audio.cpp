@@ -10,7 +10,7 @@
 #include <iomanip>
 #include <type_traits>
 
-template <class Factory, class Encode, class Input, class Release>
+template <bool FixedEmbedding, class Factory, class Encode, class Input, class Release>
 void check_runtime_lifecycle(Factory make, Encode encode, const Input & a, const Input & b, const Input & c,
                              const Input & larger, Release release) {
     const auto fresh_a = encode(*make(), a);
@@ -18,7 +18,12 @@ void check_runtime_lifecycle(Factory make, Encode encode, const Input & a, const
     const auto fresh_c = encode(*make(), c);
     if (fresh_a.empty() || fresh_b.empty() || fresh_c.empty()) throw std::runtime_error("empty fresh reference");
     const auto fresh_large = encode(*make(), larger);
-    if (fresh_large.size() <= fresh_a.size()) throw std::runtime_error("Growth case did not increase output size");
+    if constexpr (FixedEmbedding) {
+        if (larger.size() <= a.size() || fresh_large.size() != fresh_a.size() || fresh_large == fresh_a)
+            throw std::runtime_error("Longer input must change the fixed-size embedding");
+    } else {
+        if (fresh_large.size() <= fresh_a.size()) throw std::runtime_error("Growth case did not increase output size");
+    }
     bool passed = true;
     const auto check = [&](const char * phase, const auto & actual, const auto & expected) {
         const bool equal = actual == expected;
@@ -148,11 +153,11 @@ void check_runtime_memory_cycles(const engine::core::ExecutionContext & executio
 struct RuntimeLifecycleSuite {
     engine::core::ExecutionContext & execution;
 
-    template<class Factory, class Run, class Input, class Release, class Backend = std::nullptr_t>
+    template<bool FixedEmbedding = false, class Factory, class Run, class Input, class Release, class Backend = std::nullptr_t>
     void run(Factory make, Run invoke, const Input & a, const Input & b, const Input & c,
              const Input & larger, Release release, const char * midpoint_error, const char * first_error = nullptr,
              Backend backend = nullptr) const {
-        check_runtime_lifecycle(make, invoke, a, b, c, larger, release);
+        check_runtime_lifecycle<FixedEmbedding>(make, invoke, a, b, c, larger, release);
         if (execution.backend_type() == engine::core::BackendType::Cpu) {
             check_runtime_abort_retry(make, invoke, a, b, midpoint_error, first_error, [&](auto & runtime) {
                 if constexpr (std::is_same_v<Backend, std::nullptr_t>) return execution.backend();

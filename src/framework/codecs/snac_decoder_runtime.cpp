@@ -313,7 +313,8 @@ struct SnacDecoderRuntime::Impl {
       if (context == nullptr) {
         throw std::runtime_error("failed to create SNAC decoder graph context");
       }
-      core::ModuleBuildContext build{context.get(), config.trace_name.c_str()};
+      core::ModuleBuildContext build{context.get(), config.trace_name.c_str(),
+                                     execution.backend_type()};
       latent = ggml_new_tensor_3d(context.get(), GGML_TYPE_F32, frames,
                                   config.latent_dim, 1);
       auto hidden = core::wrap_tensor(

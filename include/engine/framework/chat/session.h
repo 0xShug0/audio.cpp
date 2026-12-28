@@ -5,6 +5,7 @@
 
 namespace engine::chat {
 
+// Frame-synchronous codec models. Output is trimmed to the microphone clock.
 struct DuplexSource {
     int sample_rate = 0;
     int64_t frame_samples = 0;
@@ -15,18 +16,34 @@ struct DuplexSource {
     std::function<bool(const int32_t *, int32_t *)> predict;
     std::function<runtime::AudioBuffer(const std::vector<int32_t> &, int64_t)> decode;
     std::function<runtime::AudioBuffer(const std::vector<int32_t> &, int64_t)> decode_stream;
+    // Drain the text generated alongside the last batch of audio codes.
+    std::function<std::string()> take_text;
 };
 
-// One conversation execution; reuse Session to create a fresh execution while
-// retaining the model's graph caches. Owns input progression, pending
-// codes and decoded output; the model supplies exactly one causal frame step.
+// Continuous models receive mono PCM at input_rate. Each call returns only
+// newly generated output. After input closes, drain one step at a time until
+// nullopt. A silent step is distinct from a completed reply.
+struct DuplexPcmSource {
+    int input_rate = 0;
+    // With a fixed hop, advance receives one complete frame. An opening
+    // frame occupies the first hop of a finite recording.
+    size_t frame_samples = 0;
+    std::function<runtime::StreamEvent()> start;
+    std::function<runtime::StreamEvent(std::vector<float>)> advance;
+    std::function<std::optional<runtime::StreamEvent>()> drain;
+};
+
+// One execution owns input progression, event publication and the retained
+// response. Model graph caches belong to the enclosing task session.
 class Duplex final {
 public:
     explicit Duplex(DuplexSource source);
+    explicit Duplex(DuplexPcmSource source);
     ~Duplex();
-    void begin(const std::optional<runtime::AudioBuffer> & complete_input);
+    runtime::StreamEvent begin(const std::optional<runtime::AudioBuffer> & complete_input);
     runtime::StreamEvent push(const runtime::AudioChunk & chunk);
     runtime::StreamEvent end_input();
+    void end_input(const runtime::StreamEventCallback & emit);
     runtime::TaskResult finalize();
     runtime::TaskResult interrupt();
     // Stop publishing audio while continuing codec/AR progression and listening.
@@ -36,6 +53,7 @@ public:
     void resume_output();
     runtime::TaskResult run(const runtime::AudioBuffer & input);
 private:
+    friend class Session;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -78,7 +96,7 @@ public:
     void begin(const runtime::TaskRequest & request, HistoryMode history = HistoryMode::Conversation);
     void push_audio(const runtime::AudioChunk & chunk);
     void end_turn();
-    // Close the input stream and publish any codec tail through poll(), then
+    // Queue remaining deltas for poll(). Then
     // finalize() collects the full result and releases the current execution.
     void end_input();
     std::optional<runtime::StreamEvent> poll();
@@ -99,6 +117,8 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    friend class TaskSession;
+    Duplex * active_duplex() const;
     void begin_user(const runtime::TaskRequest & request, bool streaming, HistoryMode history);
 };
 
@@ -139,6 +159,7 @@ protected:
 private:
     std::unique_ptr<Session> chat_;
     runtime::StreamingPolicy policy_;
+    runtime::StreamEventCallback sink_;
     std::chrono::steady_clock::time_point stream_start_;
 };
 

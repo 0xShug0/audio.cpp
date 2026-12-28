@@ -1,5 +1,5 @@
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/community_models/kroko_asr/assets.h"
-#include "engine/community_models/kroko_asr/encoder.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <algorithm>
@@ -24,11 +24,11 @@ int main(int argc, char ** argv) try {
     engine::core::ExecutionContext execution(
         engine::core::BackendConfig{
             engine::core::BackendType::Cpu, 0, 4});
-    engine::models::kroko_asr::KrokoEncoderRuntime encoder(
-        assets, execution);
+    engine::modules::ZipformerEncoderRuntime encoder(
+        execution, *assets->weights, assets->config.encoder, "kroko_asr");
     std::vector<float> input(
         static_cast<size_t>(
-            assets->config.chunk_size *
+            assets->config.encoder.chunk_size *
             assets->config.feature_dim),
         0.0F);
     for (size_t index = 0; index < input.size(); ++index) {
@@ -36,7 +36,7 @@ int main(int argc, char ** argv) try {
             std::sin(static_cast<float>(index) * 0.0013F) * 0.7F +
             std::cos(static_cast<float>(index) * 0.0007F) * 0.2F;
     }
-    const auto output = encoder.encode_subsampled_chunk(input);
+    const auto output = encoder.subsample(input);
     if (argc == 3) {
         std::ofstream stream(
             std::filesystem::path(argv[2]),

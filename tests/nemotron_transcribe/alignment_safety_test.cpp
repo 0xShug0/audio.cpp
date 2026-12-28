@@ -26,6 +26,13 @@ void rejects(Function&& function, const char* message) {
 
 int main() {
     try {
+        const auto tagged = ts::parse_sot_words("intro<spk:1>one\u2014two<SPK:2>three");
+        require(tagged.size() == 4 && tagged[0].tag == -1 && tagged[1].tag == 1 &&
+                tagged[2].word == "two" && tagged[3].tag == 2 && tagged[3].index == 3,
+                "speaker ownership across adjacent tags and em dashes");
+        const auto plain = ts::parse_sot_words("a\u3000b <spk:x>");
+        require(plain.size() == 3 && plain[0].tag == 0 && plain[2].word == "<spk:x>",
+                "untagged speech and malformed tags");
         const float nan = std::numeric_limits<float>::quiet_NaN();
         const float inf = std::numeric_limits<float>::infinity();
         engine::decoders::CtcHostDecoder ctc;

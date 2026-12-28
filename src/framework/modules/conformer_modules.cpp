@@ -248,8 +248,12 @@ core::TensorValue DepthwiseConvSubsamplingModule::build(
     const std::vector<core::TensorValue> & stage_keep_masks) const {
     core::validate_rank_between(input, 3, 3, "subsampling.input");
     core::validate_last_dim(input, config_.input_features, "subsampling.input");
-    if (!stage_keep_masks.empty() && stage_keep_masks.size() != weights.stages.size() + 1) {
-        throw std::runtime_error("DepthwiseConvSubsampling requires one keep mask per downsampling stage");
+    const bool between = config_.mask_placement == SubsamplingMaskPlacement::BetweenStages;
+    const size_t mask_count = weights.stages.size() + (between ? 0 : 1);
+    if (!stage_keep_masks.empty() && stage_keep_masks.size() != mask_count) {
+        throw std::runtime_error(between
+            ? "DepthwiseConvSubsampling requires one keep mask between adjacent stages"
+            : "DepthwiseConvSubsampling requires one keep mask per downsampling stage");
     }
     const auto channels = config_.conv_channels;
     const int k = config_.kernel_size, s = config_.stride, p = config_.padding;
@@ -263,15 +267,18 @@ core::TensorValue DepthwiseConvSubsamplingModule::build(
     for (size_t i = 0; i < weights.stages.size(); ++i) {
         x = DepthwiseConv2dModule({channels, k, k, s, s, p, p, 1, 1, config_.use_bias})
             .build(ctx, x, weights.stages[i].depthwise);
-        if (!stage_keep_masks.empty()) {
+        if (!stage_keep_masks.empty() && !between) {
             x = TimeMask4dModule().build(ctx, x, stage_keep_masks[i + 1]);
         }
         x = Conv2dModule({channels, channels, 1, 1, 1, 1, 0, 0, 1, 1, config_.use_bias})
             .build(ctx, x, weights.stages[i].pointwise);
         x = ReluModule().build(ctx, x);
-        if (!stage_keep_masks.empty()) {
+        if (i + 1 < stage_keep_masks.size()) {
             x = TimeMask4dModule().build(ctx, x, stage_keep_masks[i + 1]);
         }
+    }
+    if (config_.output_frames) {
+        x = SliceModule({2, 0, *config_.output_frames}).build(ctx, x);
     }
     x = tensor_layout::swap_channel_time_axes_4d(ctx, x);
     x = core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, x.type);

@@ -2,9 +2,8 @@
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
-#include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/codecs/dac_autoencoder_runtime.h"
 #include "engine/framework/modules/conv_modules.h"
-#include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <ggml.h>
@@ -37,145 +36,31 @@ struct GgmlGallocrDeleter {
     }
 };
 
-struct ResidualUnitWeights {
-    modules::Snake1dWeights snake1;
-    modules::Conv1dWeights conv1;
-    modules::Snake1dWeights snake2;
-    modules::Conv1dWeights conv2;
-    int64_t dilation = 1;
-};
-
-struct UpsampleBlockWeights {
-    modules::Snake1dWeights snake;
-    modules::ConvTranspose1dWeights conv_t;
-    std::vector<ResidualUnitWeights> residuals;
-};
-
-struct Music3VocoderWeights {
-    std::shared_ptr<core::BackendWeightStore> store;
-    modules::Conv1dWeights dec_in_proj;
-    modules::Conv1dWeights conv_in;
-    std::vector<UpsampleBlockWeights> blocks;
-    modules::Snake1dWeights snake_out;
-    modules::Conv1dWeights conv_out;
-};
-
-core::TensorValue snake_alpha_from_source(
-    core::BackendWeightStore & store,
-    const assets::TensorSource & source,
-    const std::string & name,
-    int64_t channels) {
-    return store.make_f32(
-        core::TensorShape::from_dims({channels}),
-        source.require_f32(name, {1, channels, 1}));
-}
-
-Music3VocoderWeights load_vocoder_weights(
-    const MiniMaxMusic3Assets & assets,
-    core::ExecutionContext & execution,
-    size_t weight_context_bytes,
-    assets::TensorStorageType storage_type) {
-    const auto & config = assets.config.vocoder;
-    const auto & source = *assets.vocoder_weights;
-    Music3VocoderWeights out;
-    out.store = std::make_shared<core::BackendWeightStore>(
-        execution.backend(),
-        execution.backend_type(),
-        "minimax_music3.vocoder.weights",
-        weight_context_bytes);
-    out.dec_in_proj = binding::conv1d_from_source(
-        *out.store,
-        source,
-        "dec_in_proj",
-        conv_safe_storage_type(source, "dec_in_proj", storage_type),
-        config.decoder_input_dim,
-        config.latent_channels / 2,
-        1,
-        true);
-    out.conv_in = binding::weight_norm_conv1d_from_source(
-        *out.store,
-        source,
-        "conv_in",
-        storage_type,
-        config.decoder_hidden_dim,
-        config.decoder_input_dim,
-        7,
-        true);
-    int64_t channels = config.decoder_hidden_dim;
-    out.blocks.reserve(config.upsample_ratios.size());
-    for (size_t block_index = 0; block_index < config.upsample_ratios.size(); ++block_index) {
-        const int64_t stride = config.upsample_ratios[block_index];
-        const int64_t out_channels = channels / 2;
-        const int64_t kernel = stride * 2;
-        const std::string prefix = "blocks." + std::to_string(block_index);
-        UpsampleBlockWeights block;
-        block.snake.alpha = snake_alpha_from_source(*out.store, source, prefix + ".snake1.alpha", channels);
-        block.conv_t = binding::weight_norm_conv_transpose1d_from_source(
-            *out.store,
-            source,
-            prefix + ".conv_t1",
-            storage_type,
-            channels,
-            out_channels,
-            kernel,
-            true);
-        const int64_t dilations[3] = {1, 3, 9};
-        block.residuals.reserve(3);
-        for (int unit = 0; unit < 3; ++unit) {
-            const std::string unit_prefix = prefix + ".res_unit" + std::to_string(unit + 1);
-            ResidualUnitWeights residual;
-            residual.dilation = dilations[unit];
-            residual.snake1.alpha = snake_alpha_from_source(*out.store, source, unit_prefix + ".snake1.alpha", out_channels);
-            residual.conv1 = binding::weight_norm_conv1d_from_source(
-                *out.store,
-                source,
-                unit_prefix + ".conv1",
-                storage_type,
-                out_channels,
-                out_channels,
-                7,
-                true);
-            residual.snake2.alpha = snake_alpha_from_source(*out.store, source, unit_prefix + ".snake2.alpha", out_channels);
-            residual.conv2 = binding::weight_norm_conv1d_from_source(
-                *out.store,
-                source,
-                unit_prefix + ".conv2",
-                storage_type,
-                out_channels,
-                out_channels,
-                1,
-                true);
-            block.residuals.push_back(std::move(residual));
+codecs::DacAutoencoderConfig decoder_config(const MiniMaxMusic3Assets & assets) {
+    const auto & model = assets.config.vocoder;
+    codecs::DacAutoencoderConfig config;
+    config.latent_dim = model.decoder_input_dim;
+    config.decoder_dim = model.decoder_hidden_dim;
+    config.decoder_rates = model.upsample_ratios;
+    config.output_sample_rate = model.sample_rate;
+    config.decoder_batch = 2;
+    config.padding = codecs::DacPadding::SymmetricCrop;
+    config.precompute_inverse_alpha = true;
+    auto & keys = config.decoder_binding.emplace();
+    keys.input = "conv_in";
+    keys.output_activation = "snake_out";
+    keys.output = "conv_out";
+    for (size_t i = 0; i < config.decoder_rates.size(); ++i) {
+        const auto prefix = "blocks." + std::to_string(i);
+        auto & stage = keys.stages.emplace_back();
+        stage.activation = prefix + ".snake1";
+        stage.upsample = prefix + ".conv_t1";
+        for (size_t j = 0; j < stage.residuals.size(); ++j) {
+            const auto unit = prefix + ".res_unit" + std::to_string(j + 1);
+            stage.residuals[j] = {unit + ".snake1", unit + ".conv1", unit + ".snake2", unit + ".conv2"};
         }
-        out.blocks.push_back(std::move(block));
-        channels = out_channels;
     }
-    out.snake_out.alpha = snake_alpha_from_source(*out.store, source, "snake_out.alpha", channels);
-    out.conv_out = binding::weight_norm_conv1d_from_source(
-        *out.store,
-        source,
-        "conv_out",
-        storage_type,
-        1,
-        channels,
-        7,
-        true);
-    out.store->upload();
-    assets.vocoder_weights->release_storage();
-    return out;
-}
-
-core::TensorValue residual_unit(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const ResidualUnitWeights & weights,
-    int64_t channels) {
-    auto x = modules::Snake1dModule({channels}).build(ctx, input, weights.snake1);
-    x = modules::Conv1dModule({channels, channels, 7, 1, static_cast<int>(3 * weights.dilation), static_cast<int>(weights.dilation), true})
-            .build(ctx, x, weights.conv1);
-    x = modules::Snake1dModule({channels}).build(ctx, x, weights.snake2);
-    x = modules::Conv1dModule({channels, channels, 1, 1, 0, 1, true}).build(ctx, x, weights.conv2);
-    return core::wrap_tensor(ggml_add(ctx.ggml, input.tensor, x.tensor), input.shape, GGML_TYPE_F32);
+    return config;
 }
 
 }  // namespace
@@ -187,12 +72,33 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
         size_t input_graph_arena_bytes,
         size_t weight_context_bytes,
         assets::TensorStorageType storage_type,
-        bool input_evict_cuda_graph_cache_on_release)
+        bool input_evict_cuda_graph_cache_on_release,
+        MiniMaxMusic3PerfOptions perf)
         : assets(std::move(input_assets)),
           execution(input_execution),
           graph_arena_bytes(input_graph_arena_bytes),
           evict_cuda_graph_cache_on_release(input_evict_cuda_graph_cache_on_release),
-          weights(load_vocoder_weights(*assets, execution, weight_context_bytes, storage_type)) {}
+          projection_store(execution.backend(), execution.backend_type(), "minimax_music3.projection", 1u << 20) {
+        const auto & source = *assets->vocoder_weights;
+        const auto & model = assets->config.vocoder;
+        projection = binding::conv1d_from_source(projection_store, source, "dec_in_proj",
+            conv_safe_storage_type(source, "dec_in_proj", storage_type), model.decoder_input_dim,
+            model.latent_channels / 2, 1, true);
+        projection_store.upload();
+        codecs::DacAutoencoderOptions options;
+        options.trace_name = "minimax_music3.vocoder";
+        options.weight_context_bytes = weight_context_bytes;
+        options.weight_storage_type = storage_type;
+        const auto backend = execution.backend_type();
+        options.pointwise_as_linear = backend == core::BackendType::Cuda || backend == core::BackendType::Vulkan;
+        if (perf.implicit_gemm) {
+            options.decoder_conv = codecs::DacConvImpl::ImplicitGemm;
+            if (storage_type == assets::TensorStorageType::Native)
+                options.temporal_weight_storage = assets::TensorStorageType::F16;
+        }
+        decoder = std::make_unique<codecs::DacAutoencoderRuntime>(source, execution, decoder_config(*assets), options);
+        source.release_storage();
+    }
 
     ~Impl() {
         release_runtime_graphs();
@@ -227,46 +133,8 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
         input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({2, config.latent_channels / 2, frames}));
         ggml_set_input(input.tensor);
         auto x = modules::Conv1dModule({config.latent_channels / 2, config.decoder_input_dim, 1, 1, 0, 1, true})
-                     .build(ctx, input, weights.dec_in_proj);
-        x = modules::Conv1dModule({config.decoder_input_dim, config.decoder_hidden_dim, 7, 1, 3, 1, true})
-                .build(ctx, x, weights.conv_in);
-        int64_t channels = config.decoder_hidden_dim;
-        for (size_t i = 0; i < weights.blocks.size(); ++i) {
-            const auto & block = weights.blocks[i];
-            const int64_t out_channels = channels / 2;
-            const int64_t stride = config.upsample_ratios[i];
-            const int64_t padding = stride / 2;
-            x = modules::Snake1dModule({channels}).build(ctx, x, block.snake);
-            modules::ConvTranspose1dConfig conv_t_config{
-                channels,
-                out_channels,
-                stride * 2,
-                static_cast<int>(stride),
-                static_cast<int>(padding),
-                1,
-                true,
-            };
-            const bool lower_padding_as_crop =
-                !modules::is_conv_transpose1d_col2im_fast_path_eligible(ctx, conv_t_config);
-            if (lower_padding_as_crop) {
-                conv_t_config.padding = 0;
-            }
-            x = modules::ConvTranspose1dModule(conv_t_config).build(ctx, x, block.conv_t);
-            if (lower_padding_as_crop && padding > 0) {
-                const int64_t cropped_frames = x.shape.dims[2] - 2 * padding;
-                if (cropped_frames <= 0) {
-                    throw std::runtime_error("MiniMax Music 3 vocoder ConvTranspose1d crop would produce empty output");
-                }
-                x = modules::SliceModule({2, padding, cropped_frames}).build(ctx, x);
-            }
-            for (const auto & residual : block.residuals) {
-                x = residual_unit(ctx, x, residual, out_channels);
-            }
-            channels = out_channels;
-        }
-        x = modules::Snake1dModule({channels}).build(ctx, x, weights.snake_out);
-        x = modules::Conv1dModule({channels, 1, 7, 1, 3, 1, true}).build(ctx, x, weights.conv_out);
-        x = modules::TanhModule().build(ctx, x);
+                     .build(ctx, input, projection);
+        x = decoder->build_decoder(ctx, x);
         output = x.tensor;
         graph = ggml_new_graph_custom(ggml.get(), 262144, false);
         ggml_build_forward_expand(graph, output);
@@ -303,7 +171,9 @@ struct MiniMaxMusic3VocoderRuntime::Impl {
     core::ExecutionContext & execution;
     size_t graph_arena_bytes = 0;
     bool evict_cuda_graph_cache_on_release = false;
-    Music3VocoderWeights weights;
+    core::BackendWeightStore projection_store;
+    modules::Conv1dWeights projection;
+    std::unique_ptr<codecs::DacAutoencoderRuntime> decoder;
     int64_t latent_frames = 0;
     std::unique_ptr<std::remove_pointer_t<ggml_context *>, GgmlContextDeleter> ggml;
     ggml_cgraph * graph = nullptr;
@@ -319,14 +189,16 @@ MiniMaxMusic3VocoderRuntime::MiniMaxMusic3VocoderRuntime(
     size_t graph_arena_bytes,
     size_t weight_context_bytes,
     assets::TensorStorageType storage_type,
-    bool evict_cuda_graph_cache_on_release)
+    bool evict_cuda_graph_cache_on_release,
+    MiniMaxMusic3PerfOptions perf)
     : impl_(std::make_unique<Impl>(
           std::move(assets),
           execution,
           graph_arena_bytes,
           weight_context_bytes,
           storage_type,
-          evict_cuda_graph_cache_on_release)) {}
+          evict_cuda_graph_cache_on_release,
+          perf)) {}
 
 MiniMaxMusic3VocoderRuntime::~MiniMaxMusic3VocoderRuntime() = default;
 

@@ -309,6 +309,7 @@ struct MiniMaxMusic3ArRuntime::Impl {
         : assets(std::move(input_assets)),
           execution(input_execution),
           evict_cuda_graph_cache_on_release(input_evict_cuda_graph_cache_on_release),
+          kv_cache_alignment(perf.kv_cache_alignment),
           prompt_builder(assets),
           global_weights(load_minimax_music3_global_lm_weights(*assets, execution, weight_context_bytes, storage_type)),
           depth(std::make_unique<MiniMaxMusic3DepthDecoderRuntime>(
@@ -335,7 +336,10 @@ struct MiniMaxMusic3ArRuntime::Impl {
             graph_arena_bytes,
             graph_arena_bytes);
         qwen_config.evict_cuda_graph_cache_on_release = evict_cuda_graph_cache_on_release;
-        qwen_config.batched_attention_alignment = perf.kv_cache_alignment > 1 ? perf.kv_cache_alignment : 0;
+        qwen_config.batched_attention_alignment = kv_cache_alignment > 1 ? kv_cache_alignment : 0;
+        qwen_config.reuse_batched_decode_scratch =
+            execution.backend_type() == core::BackendType::Cuda || execution.backend_type() == core::BackendType::Vulkan ||
+            execution.backend_type() == core::BackendType::Metal;
         qwen_config.return_hidden = true;
         if (global_weights.lm_head_layout == MiniMaxMusic3LmHeadLayout::FullVocab) {
             qwen_config.logits_readback_token_ids = semantic_logits_readback_token_ids(MiniMaxMusic3Prompt{});
@@ -366,6 +370,11 @@ struct MiniMaxMusic3ArRuntime::Impl {
         assign_batch2_row(hidden, 1, assets->config.qwen.hidden_size, state.uncond.hidden);
     }
 
+    int64_t decode_capacity(int64_t required) const {
+        // Pad storage to a full attention bucket without extending generation.
+        return (required + kv_cache_alignment - 1) / kv_cache_alignment * kv_cache_alignment;
+    }
+
     void generate_frame_hiddens_into(
         const MiniMaxMusic3Request & request,
         int64_t target_frames,
@@ -375,7 +384,7 @@ struct MiniMaxMusic3ArRuntime::Impl {
         const auto ar_start = Clock::now();
         const auto prompt = prompt_from_request(request);
         const int64_t prompt_steps = static_cast<int64_t>(prompt.conditional_ids.size());
-        const int64_t required_cache_steps = std::max<int64_t>(1, prompt_steps + target_frames);
+        const int64_t required_cache_steps = decode_capacity(prompt_steps + target_frames);
         auto prefill = global_runtime->prefill_tokens_batched(batch2_prompt_ids(prompt), 2, prompt_steps);
         global_runtime->start_decode_embeddings_batched(prefill.state, required_cache_steps);
 
@@ -468,7 +477,7 @@ struct MiniMaxMusic3ArRuntime::Impl {
         }
         const auto prompt = prompt_from_request(request);
         const int64_t prompt_steps = static_cast<int64_t>(prompt.conditional_ids.size());
-        const int64_t required_cache_steps = std::max<int64_t>(1, prompt_steps + target_frames);
+        const int64_t required_cache_steps = decode_capacity(prompt_steps + target_frames);
         const int64_t rows = 2 * takes;
         const int64_t hidden_size = assets->config.qwen.hidden_size;
         const int64_t prefix = std::min(std::max<int64_t>(0, prefix_frames), std::max<int64_t>(0, target_frames - 1));
@@ -778,6 +787,7 @@ struct MiniMaxMusic3ArRuntime::Impl {
     std::shared_ptr<const MiniMaxMusic3Assets> assets;
     core::ExecutionContext & execution;
     bool evict_cuda_graph_cache_on_release = false;
+    int64_t kv_cache_alignment;
     MiniMaxMusic3PromptBuilder prompt_builder;
     MiniMaxMusic3Qwen3GlobalLMWeights global_weights;
     std::unique_ptr<modules::CausalDecoderRuntime> global_runtime;

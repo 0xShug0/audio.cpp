@@ -5,6 +5,7 @@
 // NumPy and PyTorch, and the fused ones are explicit std::fma calls.
 // numpy_log, pairwise_sum and torch_linspace reproduce NumPy and PyTorch routines, and
 // linear_sum_assignment ports SciPy's (BSD 3-Clause; THIRD_PARTY_NOTICES.md).
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/community_models/nemotron_transcribe/alignment.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/decoders/ctc_host_decoder.h"
@@ -140,26 +141,6 @@ join_words(const std::vector<std::string>& words) {
 
 }  // namespace
 
-std::vector<std::string>
-split_whitespace(const std::string& text) {
-    std::vector<std::string> words;
-    std::string current;
-    for (size_t i = 0; i < text.size();) {
-        char32_t cp = 0xfffd;
-        const auto length = std::max<size_t>(1, text::try_decode_first(std::string_view(text).substr(i), cp));
-        if (text::is_extended_whitespace(cp)) {
-            if (!current.empty())
-                words.push_back(std::move(current)), current.clear();
-        } else {
-            current.append(text, i, length);
-        }
-        i += length;
-    }
-    if (!current.empty())
-        words.push_back(std::move(current));
-    return words;
-}
-
 std::string
 clean_sot_transcript(
     const std::string& transcript, const std::vector<std::string>& special_tokens) {
@@ -175,46 +156,30 @@ clean_sot_transcript(
         replaced.append(text, cursor, std::string::npos);
         text = std::move(replaced);
     }
-    return join_words(split_whitespace(text));
+    return join_words(text::split_words(text));
 }
 
 std::vector<TranscriptWord>
 parse_sot_words(const std::string& transcript) {
-    // Em dashes separate words.
-    std::string text;
-    for (size_t cursor = 0;;) {
-        const size_t at = transcript.find("\xE2\x80\x94", cursor);
-        text.append(transcript, cursor, at == std::string::npos ? std::string::npos : at - cursor);
-        if (at == std::string::npos)
-            break;
-        text += ' ';
-        cursor = at + 3;
-    }
-    // re.split: the parts between tags and the tags.
-    std::vector<std::pair<std::string, int>> parts;  // text, tag in force after it (-2 = none)
-    size_t cursor = 0;
-    for (size_t i = 0; i < text.size(); ++i) {
-        size_t end = 0;
-        int tag = 0;
-        if (speaker_tag_at(text, i, end, tag)) {
-            parts.emplace_back(text.substr(cursor, i - cursor), tag);
-            cursor = end;
-            i = end - 1;
-        }
-    }
-    parts.emplace_back(text.substr(cursor), -2);
-    int tag = parts.size() == 1 ? 0 : -1;
     std::vector<TranscriptWord> words;
-    for (const auto& [part, next] : parts) {
-        for (auto& text_word : split_whitespace(part)) {
-            TranscriptWord word;
-            word.word = std::move(text_word);
-            word.tag = tag;
-            word.index = static_cast<int>(words.size());
-            words.push_back(std::move(word));
+    const auto append = [&](std::string_view segment, int speaker) {
+        for (auto& word : text::split_words(segment, text::WordSplit::Whitespace, U"\u2014")) {
+            words.push_back({std::move(word), speaker, static_cast<int>(words.size())});
         }
-        tag = next;
+    };
+    const std::string_view input = transcript;
+    size_t cursor = 0;
+    int speaker = -1;
+    for (size_t i = 0; i < input.size(); ++i) {
+        size_t end = 0;
+        int next = 0;
+        if (!speaker_tag_at(transcript, i, end, next)) continue;
+        append(input.substr(cursor, i - cursor), speaker);
+        speaker = next;
+        cursor = end;
+        i = end - 1;
     }
+    append(input.substr(cursor), cursor == 0 ? 0 : speaker);
     return words;
 }
 

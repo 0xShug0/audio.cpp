@@ -117,6 +117,36 @@
     ],
     "session": [
       {
+        "name": "vae_tile_frames",
+        "type": "int",
+        "description": "Maximum new latent frames per decoder tile. Context is added automatically. Zero disables tiling.",
+        "required": false,
+        "default": 0,
+        "min": 0
+      },
+      {
+        "name": "vae_tile_overlap_frames",
+        "type": "int",
+        "description": "Decoder context in latent frames per required side. Omit for the convolution minimum. Requires positive vae_tile_frames.",
+        "required": false,
+        "min": 0
+      },
+      {
+        "name": "vae_encode_tile_frames",
+        "type": "int",
+        "description": "Latent frames per prompt or reference tile. Tiling can reduce encoder memory but may change speech and duration even with the same seed. Keep 0 for untiled results.",
+        "required": false,
+        "default": 0,
+        "min": 0
+      },
+      {
+        "name": "vae_encode_tile_overlap_frames",
+        "type": "int",
+        "description": "Left context in latent frames. Omit for the convolution minimum. Requires positive vae_encode_tile_frames.",
+        "required": false,
+        "min": 0
+      },
+      {
         "name": "lora",
         "type": "path",
         "description": "Native LoRA directory or checkpoint file with adjacent lora_config.json; merged into generator weights at session creation.",

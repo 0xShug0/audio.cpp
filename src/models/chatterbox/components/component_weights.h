@@ -24,12 +24,6 @@
 
 namespace engine::models::chatterbox::components {
 
-struct S3TokenizerLogMelOutputs {
-    std::vector<float> log_mel;
-    int64_t n_mels = 0;
-    int64_t frames = 0;
-};
-
 struct S3PromptMelOutputs {
     std::vector<float> mel;
     int64_t n_mels = 0;
@@ -44,13 +38,7 @@ struct CampplusFbankOutputs {
 
 uint64_t choose_seed(uint64_t seed);
 
-S3TokenizerLogMelOutputs compute_s3tokenizer_log_mel(const runtime::AudioBuffer & audio);
 S3PromptMelOutputs compute_s3_prompt_mel(const runtime::AudioBuffer & audio);
 CampplusFbankOutputs compute_campplus_fbank(const runtime::AudioBuffer & audio);
-
-std::vector<float> read_f32_tensor(
-    const engine::assets::TensorSource & source,
-    const std::string & name,
-    const std::vector<int64_t> & expected_shape);
 
 }  // namespace engine::models::chatterbox::components

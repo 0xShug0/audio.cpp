@@ -1,4 +1,6 @@
 #include "test_cpu_threads.h"
+#include "engine/framework/modules/asr_helpers.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
@@ -507,7 +509,11 @@ void test_graph_optimizer_elides_metadata_nodes_without_changing_output() {
     ggml_cgraph * graph = ggml_new_graph_custom(runner.ggml, kTestGraphNodes, false);
     ggml_build_forward_expand(graph, output.tensor);
 
-    const auto report = engine::runtime::optimize_graph(*graph);
+    // Safe here because the tensors are allocated without ggml_gallocr.
+    engine::runtime::GraphOptimizationOptions options;
+    options.enabled = true;
+    options.elide_metadata_only_ops = true;
+    const auto report = engine::runtime::optimize_graph(*graph, options);
     require(report.nodes_before > report.nodes_after, "graph optimizer should reduce node count");
     require(report.metadata_only_nodes_elided == 1, "graph optimizer should elide one reshape node");
 
@@ -620,6 +626,45 @@ void test_graph_optimizer_unary_broadcast_scale_matches_repeat() {
     } else {
         std::cout << "encoder_module_test: skipping cuda unary broadcast scale\n";
     }
+}
+
+void test_graph_optimizer_keeps_view_lifetimes() {
+    // Each step reads one buffer twice, directly and through a view. ggml_gallocr has to see the view, or it gives
+    // the buffer to the first reader while the view still needs it.
+    auto run_case = [](engine::runtime::GraphOptimizationBackend optimizer_backend, const std::string & label) {
+        ModuleRunner runner;
+        set_runner_backend(runner, engine::core::BackendType::Cpu);
+        ggml_context * g = runner.ctx.ggml;
+
+        auto input = runner.make_f32(engine::core::TensorShape::from_dims({8}));
+        ggml_set_input(input.tensor);
+        ggml_tensor * x = ggml_scale(g, input.tensor, 1.0f);
+        for (int step = 0; step < 3; ++step) {
+            ggml_tensor * doubled = ggml_add(g, x, x);
+            x = ggml_add(g, ggml_scale(g, doubled, 3.0f), ggml_view_1d(g, doubled, 8, 0));
+        }
+        ggml_set_output(x);
+
+        ggml_cgraph * graph = ggml_new_graph_custom(runner.ggml, kTestGraphNodes, false);
+        ggml_build_forward_expand(graph, x);
+        engine::runtime::optimize_graph(*graph, optimizer_backend, true);
+        std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator(
+            ggml_gallocr_new(ggml_backend_get_default_buffer_type(runner.backend)), ggml_gallocr_free);
+        require(ggml_gallocr_alloc_graph(allocator.get(), graph), "allocate view lifetime graph with " + label);
+
+        const std::vector<float> values = make_patterned_f32(8, 0.3f, 1.0f);
+        engine::core::write_tensor_f32(input, values);
+        ggml_backend_graph_compute(runner.backend, graph);
+        std::vector<float> expected = values;
+        for (float & value : expected) {
+            value *= 512.0f;
+        }
+        std::vector<float> actual;
+        engine::core::read_tensor_f32_into(x, actual);
+        require_allclose(actual, expected, 1.0e-3f, "view lifetime graph with " + label);
+    };
+    run_case(engine::runtime::GraphOptimizationBackend::Cpu, "cpu options");
+    run_case(engine::runtime::GraphOptimizationBackend::Gpu, "gpu options");
 }
 
 void test_graph_optimizer_keeps_copies_that_back_views() {
@@ -1268,6 +1313,43 @@ void test_glu_contiguous_gate_opt_in() {
     }
 }
 
+void test_conformer_position_reuse() {
+    std::vector<float> bias;
+    engine::modules::fill_asr_key_padding_bias(bias, 2, 1, -10000.f);
+    require_allclose(bias, {0, -10000, 0, -10000}, 0.f, "key-only padding");
+    engine::modules::fill_asr_key_padding_bias(bias, 2, 2, -10000.f);
+    require_allclose(bias, {0, 0, 0, 0}, 0.f, "clear key padding");
+    using namespace engine;
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, engine::test::cpu_threads(4)});
+    core::BackendWeightStore store(execution.backend(), execution.backend_type(), "position projections", 1 << 20);
+    const auto shape = core::TensorShape::from_dims({2, 2});
+    const auto a = store.make_f32(shape, {1, 0, 0, 1});
+    const auto b = store.make_f32(shape, {2, 0, 0, 2});
+    store.upload();
+    modules::ConformerEncoderRuntime encoder(execution, {"conformer_test", 2u << 20, 128});
+    for (int64_t frames : {3, 17, 1, 3}) {
+        const auto table = modules::conformer_relative_positions(2, frames, 17);
+        require_allclose(modules::conformer_relative_positions(2, frames, 17,
+            modules::ConformerPositionMethod::Recurrent), table, 1e-6f, "position recurrence");
+        const auto left = encoder.project_positions(a, frames);
+        const auto right = encoder.project_positions(b, frames);
+        auto input = core::make_tensor(encoder.context(), GGML_TYPE_F32, left.shape);
+        ggml_set_input(input.tensor);
+        const auto sum = modules::AddModule().build(encoder.context(), left, right);
+        const auto output = modules::AddModule().build(encoder.context(), input, sum);
+        encoder.prepare(output);
+        encoder.initialize_positions(table);
+        for (float offset : {0.f, 2.f, 0.f}) {
+            std::vector<float> expected(table.size(), offset);
+            core::write_tensor_f32(input, expected);
+            for (size_t i = 0; i < table.size(); ++i) expected[i] += 3.f * table[i];
+            encoder.compute();
+            require_allclose(core::read_tensor_f32(output.tensor), expected, 1e-6f, "retained position projections");
+        }
+        encoder.reset();
+    }
+}
+
 void test_depthwise_subsampling_stage_masks() {
     using namespace engine;
     ModuleRunner runner;
@@ -1286,6 +1368,8 @@ void test_depthwise_subsampling_stage_masks() {
     const modules::DepthwiseConvSubsamplingModule module({4, 1, 1, 1, 2, 0, true});
     auto masked = module.build(runner.ctx, input, weights, {first_mask, second_mask});
     auto unmasked = module.build(runner.ctx, input, weights);
+    const auto between = modules::DepthwiseConvSubsamplingModule({4, 1, 1, 1, 2, 0, true,
+        modules::SubsamplingMaskPlacement::BetweenStages, 1}).build(runner.ctx, input, weights, {first_mask});
     require(masked.shape.dims[1] == 2, "two-stage subsampling output length");
     bool rejected = false;
     try {
@@ -1308,6 +1392,7 @@ void test_depthwise_subsampling_stage_masks() {
     core::write_tensor_i32(first_mask, {1, 1, 1, 0});
     core::write_tensor_i32(second_mask, {1, 0});
     require_allclose(runner.run_f32(masked), {41, 7}, 1e-6f, "subsampling tail mask");
+    require_allclose(runner.run_f32(between), {41}, 1e-6f, "subsampling trimmed output");
     require_allclose(runner.run_f32(unmasked), {41, 137}, 1e-6f, "subsampling unmasked");
     core::write_tensor_i32(first_mask, {1, 1, 0, 0});
     core::write_tensor_i32(second_mask, {1, 1});
@@ -2018,6 +2103,7 @@ int main(int argc, char ** argv) {
         test_prelu_broadcasting();
         test_interpolate_align_corners();
         test_glu_contiguous_gate_opt_in();
+        test_conformer_position_reuse();
         test_depthwise_subsampling_stage_masks();
         test_mixed_storage_binding();
         test_weight_norm_binding();
@@ -2033,6 +2119,7 @@ int main(int argc, char ** argv) {
         test_graph_optimizer_elides_metadata_nodes_without_changing_output();
         test_graph_optimizer_two_sided_broadcast_binary_matches_repeat();
         test_graph_optimizer_unary_broadcast_scale_matches_repeat();
+        test_graph_optimizer_keeps_view_lifetimes();
         test_graph_optimizer_keeps_copies_that_back_views();
         test_relative_attention_fused_qkv_matches_split_and_cached_pos();
         test_legacy_relative_position_layout();

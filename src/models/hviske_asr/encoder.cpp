@@ -1,4 +1,5 @@
 #include "engine/models/hviske_asr/encoder.h"
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -9,7 +10,6 @@
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
-#include "ggml-alloc.h"
 #include "ggml-backend.h"
 
 #include <algorithm>
@@ -21,8 +21,6 @@ namespace engine::models::hviske_asr {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-constexpr size_t kEncoderGraphNodes = 1048576;
 
 int64_t conv_output_dim(int64_t input, int64_t kernel, int64_t stride, int64_t padding) {
     return (input + 2 * padding - kernel) / stride + 1;
@@ -39,73 +37,22 @@ int64_t conv_valid_length(int64_t valid, int64_t kernel, int64_t stride, int64_t
     return numerator / stride + 1;
 }
 
-std::vector<float> make_relative_positional_encoding(int64_t batch, int64_t hidden, int64_t frames, int64_t max_frames) {
-    if (frames > max_frames) {
-        throw std::runtime_error("Hviske encoder relative position frames exceed configured maximum");
-    }
-    if (hidden % 2 != 0) {
-        throw std::runtime_error("Hviske encoder relative position requires even hidden size");
-    }
-    const int64_t position_length = 2 * frames - 1;
-    std::vector<float> values(static_cast<size_t>(batch * position_length * hidden), 0.0f);
-    constexpr long double kBase = 10000.0L;
-    for (int64_t b = 0; b < batch; ++b) {
-        for (int64_t pos = 0; pos < position_length; ++pos) {
-            const int64_t position_id = frames - 1 - pos;
-            for (int64_t i = 0; i < hidden / 2; ++i) {
-                const long double exponent = static_cast<long double>(2 * i) / static_cast<long double>(hidden);
-                const long double inv_freq = 1.0L / std::pow(kBase, exponent);
-                const long double phase = static_cast<long double>(position_id) * inv_freq;
-                const size_t base = static_cast<size_t>((b * position_length + pos) * hidden + 2 * i);
-                values[base] = static_cast<float>(std::sin(phase));
-                values[base + 1] = static_cast<float>(std::cos(phase));
-            }
-        }
-    }
-    return values;
-}
-
 }  // namespace
 
 struct HviskeConformerEncoderRuntime::Graph {
     int64_t input_frames = 0;
     int64_t input_features = 0;
     int64_t encoded_frames = 0;
-    int64_t encoded_features = 0;
-    int64_t hidden = 0;
     int64_t decoder_hidden = 0;
     ggml_backend_t backend = nullptr;
-    ggml_context * ggml = nullptr;
-    ggml_gallocr_t gallocr = nullptr;
-    ggml_gallocr_t pos_gallocr = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_cgraph * pos_projection_graph = nullptr;
+    std::unique_ptr<engine::modules::ConformerEncoderRuntime> encoder;
     engine::core::TensorValue input;
     engine::core::TensorValue mask1;
     engine::core::TensorValue mask2;
     engine::core::TensorValue mask3;
-    engine::core::TensorValue pos_emb;
     engine::core::TensorValue attention_mask;
     engine::core::TensorValue keep_mask;
-    std::vector<engine::core::TensorValue> projected_pos_emb;
-    std::vector<engine::core::TensorValue> projected_pos_emb_computed;
     engine::core::TensorValue output;
-
-    ~Graph() {
-        if (backend != nullptr) {
-            engine::core::release_backend_graph_resources(backend, graph);
-            engine::core::release_backend_graph_resources(backend, pos_projection_graph);
-        }
-        if (pos_gallocr != nullptr) {
-            ggml_gallocr_free(pos_gallocr);
-        }
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-        }
-        if (ggml != nullptr) {
-            ggml_free(ggml);
-        }
-    }
 };
 
 HviskeConformerEncoderRuntime::HviskeConformerEncoderRuntime(
@@ -163,25 +110,17 @@ void HviskeConformerEncoderRuntime::ensure_graph(int64_t input_frames, int64_t i
     graph->input_frames = input_frames;
     graph->input_features = input_features;
     graph->encoded_frames = stage3_frames;
-    graph->encoded_features = stage3_features;
-    graph->hidden = config.hidden_size;
     graph->decoder_hidden = assets_->config.decoder.hidden_size;
     graph->backend = execution_context_->backend();
 
-    ggml_init_params params = {};
-    params.mem_size = graph_arena_bytes_;
-    params.mem_buffer = nullptr;
-    params.no_alloc = true;
-    graph->ggml = ggml_init(params);
-    if (graph->ggml == nullptr) {
-        throw std::runtime_error("Failed to initialize Hviske encoder ggml context");
-    }
-
-    engine::core::ModuleBuildContext ctx{graph->ggml, "hviske_asr.encoder", execution_context_->backend_type()};
+    graph->encoder = std::make_unique<engine::modules::ConformerEncoderRuntime>(
+        *execution_context_, engine::core::PreparedGraphConfig{"hviske_asr.encoder", graph_arena_bytes_, 1024 + 256 * encoder_weights.layers.size()});
+    auto & encoder = *graph->encoder;
+    auto & ctx = encoder.context();
     graph->input = engine::core::make_tensor(
         ctx,
         GGML_TYPE_F32,
-        engine::core::TensorShape::from_dims({1, 1, input_frames, input_features}));
+        engine::core::TensorShape::from_dims({1, input_frames, input_features}));
     ggml_set_input(graph->input.tensor);
     ggml_set_output(graph->input.tensor);
     graph->mask1 = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({1, stage1_frames}));
@@ -193,12 +132,6 @@ void HviskeConformerEncoderRuntime::ensure_graph(int64_t input_frames, int64_t i
     graph->mask3 = engine::core::make_tensor(ctx, GGML_TYPE_I32, engine::core::TensorShape::from_dims({1, stage3_frames}));
     ggml_set_input(graph->mask3.tensor);
     ggml_set_output(graph->mask3.tensor);
-    graph->pos_emb = engine::core::make_tensor(
-        ctx,
-        GGML_TYPE_F32,
-        engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, config.hidden_size}));
-    ggml_set_input(graph->pos_emb.tensor);
-    ggml_set_output(graph->pos_emb.tensor);
     graph->attention_mask = engine::core::make_tensor(
         ctx,
         GGML_TYPE_F32,
@@ -212,138 +145,17 @@ void HviskeConformerEncoderRuntime::ensure_graph(int64_t input_frames, int64_t i
     ggml_set_input(graph->keep_mask.tensor);
     ggml_set_output(graph->keep_mask.tensor);
 
-    auto x = engine::modules::Conv2dModule({
-        1,
-        channels,
-        kernel,
-        kernel,
-        stride,
-        stride,
-        padding,
-        padding,
-        1,
-        1,
-        true,
-    }).build(ctx, graph->input, encoder_weights.subsampling.conv0);
-    x = engine::modules::ReluModule().build(ctx, x);
-    x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask1);
-
-    x = engine::modules::DepthwiseConv2dModule({channels, kernel, kernel, stride, stride, padding, padding, 1, 1, true})
-            .build(ctx, x, {encoder_weights.subsampling.depthwise1_weight, encoder_weights.subsampling.depthwise1_bias});
-    x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask2);
-    x = engine::modules::Conv2dModule({
-        channels, channels, 1, 1, 1, 1, 0, 0, 1, 1, true,
-    }).build(ctx, x, encoder_weights.subsampling.pointwise1);
-    x = engine::modules::ReluModule().build(ctx, x);
-    x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask2);
-
-    x = engine::modules::DepthwiseConv2dModule({channels, kernel, kernel, stride, stride, padding, padding, 1, 1, true})
-            .build(ctx, x, {encoder_weights.subsampling.depthwise2_weight, encoder_weights.subsampling.depthwise2_bias});
-    x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask3);
-    x = engine::modules::Conv2dModule({
-        channels, channels, 1, 1, 1, 1, 0, 0, 1, 1, true,
-    }).build(ctx, x, encoder_weights.subsampling.pointwise2);
-    x = engine::modules::ReluModule().build(ctx, x);
-    x = engine::modules::TimeMask4dModule().build(ctx, x, graph->mask3);
-
-    x = engine::modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
-    x = engine::core::wrap_tensor(ggml_cont(ctx.ggml, x.tensor), x.shape, GGML_TYPE_F32);
-    x = engine::modules::ReshapeModule({
-        engine::core::TensorShape::from_dims({1, stage3_frames, channels * stage3_features}),
-    }).build(ctx, x);
-    x = engine::modules::LinearModule({channels * stage3_features, config.hidden_size, true}).build(
-        ctx,
-        x,
-        encoder_weights.subsampling.linear);
-
-    graph->projected_pos_emb.reserve(static_cast<size_t>(config.layers));
-    graph->projected_pos_emb_computed.reserve(static_cast<size_t>(config.layers));
-    for (int64_t layer_idx = 0; layer_idx < config.layers; ++layer_idx) {
-        const auto & layer = encoder_weights.layers[static_cast<size_t>(layer_idx)];
-        graph->projected_pos_emb.push_back(engine::core::make_tensor(
-            ctx,
-            GGML_TYPE_F32,
-            engine::core::TensorShape::from_dims({1, 2 * stage3_frames - 1, config.hidden_size})));
-        ggml_set_input(graph->projected_pos_emb.back().tensor);
-        ggml_set_output(graph->projected_pos_emb.back().tensor);
-        graph->projected_pos_emb_computed.push_back(
-            engine::modules::LinearModule({config.hidden_size, config.hidden_size, false}).build(
-                ctx,
-                graph->pos_emb,
-                {layer.self_attn.pos_weight, std::nullopt}));
-        ggml_set_output(graph->projected_pos_emb_computed.back().tensor);
-    }
-
-    for (int64_t layer_idx = 0; layer_idx < config.layers; ++layer_idx) {
-        const auto & layer = encoder_weights.layers[static_cast<size_t>(layer_idx)];
-        x = engine::modules::RelativeConformerBlockModule({
-            config.hidden_size,
-            config.heads,
-            config.intermediate_size,
-            config.conv_kernel,
-            1.0e-5f,
-            true,
-            -1,
-            -1,
-            0,
-        }).build(
-            ctx,
-            x,
-            std::nullopt,
-            {
-                layer.norm_feed_forward1,
-                layer.ff1_linear1,
-                layer.ff1_linear2,
-                layer.norm_self_att,
-                layer.self_attn,
-                {layer.norm_conv, layer.conv_pointwise1, layer.conv_depthwise, {layer.conv_norm.scale, layer.conv_norm.bias}, layer.conv_pointwise2},
-                layer.norm_feed_forward2,
-                layer.ff2_linear1,
-                layer.ff2_linear2,
-                layer.norm_out,
-            },
-            graph->attention_mask,
-            graph->keep_mask,
-            graph->keep_mask,
-            graph->projected_pos_emb[static_cast<size_t>(layer_idx)]);
-    }
-
+    auto x = modules::DepthwiseConvSubsamplingModule({input_features, config.hidden_size, channels})
+        .build(ctx, graph->input, encoder_weights.subsampling, {graph->mask1, graph->mask2, graph->mask3});
+    x = encoder.build_relative(x, {config.hidden_size, config.heads, config.intermediate_size, config.conv_kernel},
+        encoder_weights.layers, {std::nullopt, graph->attention_mask, graph->keep_mask});
     graph->output = engine::modules::LinearModule({config.hidden_size, assets_->config.decoder.hidden_size, true}).build(
         ctx,
         x,
         encoder_weights.encoder_projector);
-    ggml_set_output(graph->output.tensor);
-
-    graph->pos_projection_graph = ggml_new_graph_custom(graph->ggml, 4096, false);
-    for (const auto & projected : graph->projected_pos_emb_computed) {
-        ggml_build_forward_expand(graph->pos_projection_graph, projected.tensor);
-    }
-    graph->graph = ggml_new_graph_custom(graph->ggml, kEncoderGraphNodes, false);
-    ggml_build_forward_expand(graph->graph, graph->output.tensor);
-    graph->gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->gallocr, graph->graph) ||
-        !ggml_gallocr_alloc_graph(graph->gallocr, graph->graph)) {
-        throw std::runtime_error("Failed to allocate Hviske encoder graph tensors");
-    }
-    graph->pos_gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(graph->backend));
-    if (graph->pos_gallocr == nullptr ||
-        !ggml_gallocr_reserve(graph->pos_gallocr, graph->pos_projection_graph) ||
-        !ggml_gallocr_alloc_graph(graph->pos_gallocr, graph->pos_projection_graph)) {
-        throw std::runtime_error("Failed to allocate Hviske encoder position projection graph tensors");
-    }
-    engine::core::write_tensor_f32(
-        graph->pos_emb,
-        make_relative_positional_encoding(1, config.hidden_size, graph->encoded_frames, config.pos_emb_max_len));
-    const auto pos_status = engine::core::compute_backend_graph(execution_context_->backend(), graph->pos_projection_graph);
-    if (pos_status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Hviske encoder position projection graph compute failed");
-    }
-    for (size_t i = 0; i < graph->projected_pos_emb.size(); ++i) {
-        ggml_backend_tensor_copy(
-            graph->projected_pos_emb_computed[i].tensor,
-            graph->projected_pos_emb[i].tensor);
-    }
+    encoder.prepare(graph->output);
+    encoder.initialize_positions(engine::modules::conformer_relative_positions(
+        config.hidden_size, stage3_frames, config.pos_emb_max_len));
     graph_ = std::move(graph);
     const double build_ms = engine::debug::elapsed_ms(build_start, Clock::now());
     debug::timing_log_scalar("hviske_asr.encoder.graph_build_ms", build_ms);
@@ -401,12 +213,9 @@ HviskeEncodedAudio HviskeConformerEncoderRuntime::encode(const HviskeFrontendFea
 
     engine::core::set_backend_threads(execution_context_->backend(), execution_context_->config().threads);
     const auto compute_start = Clock::now();
-    const auto status = engine::core::compute_backend_graph(execution_context_->backend(), graph.graph, nullptr, "Hviske encoder");
+    graph.encoder->compute();
     ggml_backend_synchronize(execution_context_->backend());
     debug::timing_log_scalar("hviske_asr.encoder.graph.compute_ms", engine::debug::elapsed_ms(compute_start, Clock::now()));
-    if (status != GGML_STATUS_SUCCESS) {
-        throw std::runtime_error("Hviske encoder graph compute failed");
-    }
 
     const auto output_read_start = Clock::now();
     engine::core::read_tensor_f32_into(graph.output.tensor, output_scratch_);

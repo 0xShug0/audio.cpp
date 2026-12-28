@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/framework/model_spec/metadata.h"
-#include "engine/framework/modules/speaker_encoders/campplus_encoder.h"
+#include "engine/framework/modules/speaker_encoders/campplus_encoder_runtime.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/models/dots_tts/assets.h"
@@ -105,7 +105,7 @@ private:
     std::shared_ptr<const engine::model_spec::ModelContract> contract_;
     DotsTokenizer tokenizer_;
     DotsLatentCodec latent_codec_;
-    engine::modules::CampplusEncoderComponent speaker_encoder_;
+    std::unique_ptr<engine::modules::CampplusEncoderRuntime> speaker_encoder_;
     DotsAudioVAEComponent audio_vae_;
     DotsPatchEncoderComponent patch_encoder_;
     DotsQwen2Component llm_;

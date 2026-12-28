@@ -1,3 +1,4 @@
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/models/qwen3_forced_aligner/processor.h"
 #include "engine/framework/text/language.h"
 #include "engine/framework/text/codepoints.h"
@@ -14,63 +15,13 @@
 #include <utility>
 
 namespace engine::models::qwen3_forced_aligner {
-namespace {
-
-bool is_cjk(uint32_t codepoint) {
-    return text::cjk_unified_ideographs_block.contains(codepoint) ||
-        text::cjk_extension_a_block.contains(codepoint) ||
-        text::cjk_extension_b_block.contains(codepoint) ||
-        text::cjk_extension_c_block.contains(codepoint) ||
-        text::cjk_extension_d_block.contains(codepoint) ||
-        text::cjk_extension_e_block.contains(codepoint) ||
-        text::cjk_compatibility_ideographs_block.contains(codepoint);
-}
-
-bool is_kept_non_ascii_letter_or_number(uint32_t codepoint) {
-    return (codepoint >= 0x00C0 && codepoint <= 0x02AF) ||
-        text::greek_and_coptic_block.contains(codepoint) ||
-        (codepoint >= 0x0400 && codepoint <= 0x052F) ||
-        text::thai_block.contains(codepoint) ||
-        text::kana.contains(codepoint) ||
-        text::hangul_syllables_block.contains(codepoint);
-}
-
-bool is_kept_char(uint32_t codepoint) {
-    return codepoint == '\'' || text::is_ascii_alnum(codepoint) ||
-        is_kept_non_ascii_letter_or_number(codepoint);
-}
-
-std::vector<std::string> split_words(const std::string & input, bool split_punctuation) {
-    std::vector<std::string> words;
-    std::string word;
-    const auto flush = [&] {
-        if (!word.empty()) {
-            words.push_back(std::move(word));
-            word.clear();
-        }
-    };
-    for (const auto & ch : text::codepoint_spans(input)) {
-        const auto cp = ch.codepoint;
-        if (is_cjk(cp)) {
-            flush();
-            words.emplace_back(ch.text);
-        } else if (is_kept_char(cp)) {
-            word += ch.text;
-        } else if (split_punctuation || cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r') {
-            flush();
-        }
-    }
-    flush();
-    return words;
-}
-
-}  // namespace
-
 std::vector<std::string> tokenize_alignable_words(
     const std::string & text,
     const std::string & language) {
     const auto normalized_language = engine::io::lowercase_ascii(language);
-    return split_words(text, normalized_language == "chinese" || normalized_language == "cantonese");
+    const bool chinese = normalized_language == "chinese" || normalized_language == "cantonese";
+    return text::split_words(text, chinese ? text::WordSplit::Alphanumeric
+                                           : text::WordSplit::AlphanumericJoinPunctuation);
 }
 
 bool has_alignable_words(
@@ -228,9 +179,7 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
         // Upstream LTokenizer with scores=1, default_score=0, tolerance=0:
         // longest dictionary prefix of at least two codepoints, otherwise the
         // whole whitespace-delimited token. Clean L and R only after splitting.
-        std::string token;
-        auto flush = [&] {
-            if (token.empty()) return;
+        for (const auto & token : text::split_words(text)) {
             const auto chars = text::codepoint_spans(token);
             size_t split = token.size();
             std::string prefix = token;
@@ -241,14 +190,7 @@ std::vector<std::string> Qwen3ForcedAlignProcessor::tokenize_words(
             for (const auto & part : {token.substr(0, split), token.substr(split)}) {
                 append_word(part);
             }
-            token.clear();
-        };
-        for (const auto & ch : text::codepoint_spans(text)) {
-            const auto cp = ch.codepoint;
-            if (text::is_extended_whitespace(cp)) flush();
-            else token += ch.text;
         }
-        flush();
     } else {
         words = tokenize_alignable_words(text, language);
     }

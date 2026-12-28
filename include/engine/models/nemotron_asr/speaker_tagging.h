@@ -62,18 +62,9 @@ LookaheadChoice resolve_masked_lookahead(
 // mark, then, with strip_tags, remove language tags and surrounding whitespace.
 std::string nemo_hypothesis_text(const std::string & decoded, bool strip_tags);
 
-// Tokens grouped into words: a word starts at a token with a leading space or at
-// the first token; punctuation-only tokens stay with the preceding word.
-struct TaggedWord {
-    std::string text;        // as decoded, including its leading space
-    int64_t first_frame = 0; // 80 ms encoder frames
-    int64_t last_frame = 0;
-};
-std::vector<TaggedWord> group_words(const std::vector<runtime::WordTimestamp> & tokens);
-
 // NeMo get_word_dict_content_offline: the speaker with the highest mean activity over
 // 80 ms frames [first - 1, last + 1), clamped to [0.01, 1]; ties go to the lowest index.
-int attribute_speaker(const SpeakerProbabilities & probabilities, const TaggedWord & word);
+int attribute_speaker(const SpeakerProbabilities & probabilities, runtime::TimeSpan span);
 
 struct SpeakerSegment {
     int speaker = 0;

@@ -1,6 +1,5 @@
+#include "engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h"
 #include "engine/community_models/kroko_asr/assets.h"
-#include "engine/community_models/kroko_asr/encoder.h"
-#include "engine/community_models/kroko_asr/zipformer.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <cmath>
@@ -23,13 +22,11 @@ int main(int argc, char ** argv) try {
     engine::core::ExecutionContext execution(
         engine::core::BackendConfig{
             engine::core::BackendType::Cpu, 0, 4});
-    engine::models::kroko_asr::KrokoEncoderRuntime subsampling(
-        assets, execution);
-    engine::models::kroko_asr::KrokoZipformerRuntime zipformer(
-        assets, execution);
+    engine::modules::ZipformerEncoderRuntime encoder(
+        execution, *assets->weights, assets->config.encoder, "kroko_asr");
 
-    const int64_t chunk_size = assets->config.chunk_size;
-    const int64_t chunk_shift = assets->config.chunk_shift;
+    const int64_t chunk_size = assets->config.encoder.chunk_size;
+    const int64_t chunk_shift = assets->config.encoder.chunk_shift;
     const int64_t total_frames = chunk_shift + chunk_size;
     constexpr int64_t feature_dim = 80;
     std::vector<float> features(
@@ -63,7 +60,7 @@ int main(int argc, char ** argv) try {
             features.begin() + offset * feature_dim,
             features.begin() + (offset + chunk_size) * feature_dim);
         const auto embedded =
-            subsampling.encode_subsampled_chunk(input);
+            encoder.subsample(input);
         if (embedded_output) {
             embedded_output.write(
                 reinterpret_cast<const char *>(
@@ -72,7 +69,7 @@ int main(int argc, char ** argv) try {
                     embedded.values.size() * sizeof(float)));
         }
         const auto encoded =
-            zipformer.encode_chunk(embedded.values);
+            encoder.encode_embeddings(embedded.values);
         output.write(
             reinterpret_cast<const char *>(encoded.values.data()),
             static_cast<std::streamsize>(

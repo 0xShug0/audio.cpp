@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "family": "tinyasr",
+  "display_name": "TinyASR",
+  "description": "Offline speech recognition with punctuation for 23 languages in 12 packs of 1 to 4 languages each: a 63M-parameter Zipformer2 encoder with a transducer and Silero VAD segmentation.",
+  "category": "asr",
+  "status": "experimental",
+  "tasks": [
+    "asr"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "ar",
+    "az",
+    "cs",
+    "de",
+    "en",
+    "es",
+    "fa",
+    "fr",
+    "hi",
+    "id",
+    "it",
+    "km",
+    "mr",
+    "ms",
+    "pl",
+    "pt",
+    "ru",
+    "sk",
+    "tr",
+    "uk",
+    "ur",
+    "uz",
+    "zh"
+  ],
+  "capabilities": {
+    "asr": [
+      "word_timestamps",
+      "segments"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Spoken language, one of those of the loaded pack; region suffixes such as uk-UA are accepted. The model does not detect it.",
+        "required": true
+      },
+      {
+        "name": "num_beams",
+        "type": "int",
+        "description": "Hypotheses kept by the transducer beam search; 1 selects greedy decoding, which is faster and slightly less accurate.",
+        "required": false,
+        "min": 1,
+        "max": 16,
+        "default": 4
+      },
+      {
+        "name": "return_timestamps",
+        "type": "bool",
+        "description": "Return word timestamps derived from the transducer's token frames.",
+        "required": false,
+        "default": false
+      }
+    ],
+    "session": [
+      {
+        "name": "encoder_kernels",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off",
+          "exact",
+          "avx2"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "Fused CPU kernels of the encoder instead of the ggml graph. exact gives the same bits as the graph with the same cpu_repack on x86-64; avx2 is faster and computes the activations approximately, which can change words with quantized files; off keeps the graph. auto is exact on an x86-64 CPU, avx2 there with the CPU implementation optimized_v1, and off elsewhere. exact and avx2 are rejected on a non-CPU session, avx2 also on a CPU without it."
+      },
+      {
+        "name": "cpu_repack",
+        "type": "bool",
+        "description": "On the CPU, multiply the quantized matrices of the encoder with the kernels of ggml's CPU extra buffer types where those take the weight's type and shape: the repacked ones take Q4_0 on x86 with AVX2 and Q4_0 and Q8_0 on Arm; where ggml's AMX buffer is built, it comes first and also takes Q8_0. With the CPU implementation optimized_v1 on x86 with AVX-512 VNNI, Q8_0 is packed for its own kernels instead. Some of these kernels round differently, which can change words. Other backends ignore it.",
+        "required": false,
+        "default": true
+      },
+      {
+        "name": "pipeline_overlap",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "auto decodes a span on one of the session's CPU threads while the others encode the next one, on a CPU session with at least 4 threads and with num_beams of 3 or more; off does one after the other. The results are the same."
+      }
+    ],
+    "load": []
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokens": "model:tokens.json"
+      },
+      "tensors": {
+        "weights": "weights:",
+        "vad": {
+          "source": "weights:",
+          "prefix": "vad"
+        }
+      }
+    }
+  ],
+  "packages": [],
+  "dependencies": [],
+  "ui": {
+    "tags": [
+      "ASR",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/tinyasr.md"
+    ]
+  }
+}

@@ -62,6 +62,8 @@ public:
         if (config.host_cache_slots < 0 || (config.host_cache_slots &&
             (config.residency != Residency::Staged || config.pin_host_weights || config.host_cache_slots < config.cache_slots)))
             throw std::invalid_argument("MoE host cache requires staged, unpinned experts and at least as many slots as the backend cache");
+        if (config.pread_experts && config.residency != Residency::Staged)
+            throw std::invalid_argument("MoE pread requires staged experts");
         if (policy.active_placement && config.residency != Residency::Staged)
             throw std::invalid_argument("active MoE placement requires staged expert storage");
         if (config.policies.eviction.name != "default" && config.residency != Residency::Staged)
@@ -77,7 +79,8 @@ public:
         }
         if (config.residency == Residency::Staged)
             storage = std::make_unique<detail::ExpertStorage>(source.source_path(), config.pin_host_weights,
-                static_cast<size_t>(config.read_threads), execution.backend(), policy.eviction, config.host_cache_slots);
+                static_cast<size_t>(config.read_threads), execution.backend(), policy.eviction,
+                config.host_cache_slots, config.pread_experts);
     }
     core::ExecutionContext * cpu_context() {
         return cpu ? cpu.get() : (core::is_host_backend(execution.backend()) ? &execution : nullptr);

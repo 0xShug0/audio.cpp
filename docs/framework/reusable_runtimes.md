@@ -15,9 +15,12 @@ This guide complements the causal-decoder, DiT, MoE and vision guides.
 | [T5EncoderRuntime](../../include/engine/framework/modules/text_encoders/t5_encoder_runtime.h) | `encode`, `encode_batch`, `release_graphs`, `release_weights` | T5 Base or T5Gemma text encoder, optional output projection |
 | [Qwen3AudioEncoderRuntime](../../include/engine/framework/modules/speech_encoders/qwen3_audio_encoder_runtime.h) | `encode(Qwen3AudioFeatures)` | Qwen3 audio tower/projector, not arbitrary mel encoders |
 | [RopeTransformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h) | `prepare`, `input`, `attention_mask`, `output`, `run`, `release_workspace` | RoPE encoder math with optional model-owned graph head |
+| [S3TokenizerRuntime](../../include/engine/framework/modules/speech_encoders/s3_tokenizer_runtime.h) | `tokenize`, `release_graphs` | S3 V2/V3 speech tokens for Chatterbox, KittenTTS2 and CosyVoice3 |
+| [ZipformerEncoderRuntime](../../include/engine/framework/modules/speech_encoders/zipformer_encoder_runtime.h) | `encode`, `reset`, `release_graphs` | Offline and streaming Zipformer2 speech encoders with per-stack configuration |
 | [ClapAudioConditionerRuntime](../../include/engine/framework/conditioners/clap_audio_conditioner_runtime.h) | `encode_audio`, `release_runtime_graphs` | Configured CLAP audio embedding path |
 | [VitsRuntime](../../include/engine/framework/modules/speech_decoders/vits_runtime.h) | `synthesize`, `cached_graph_count`, `release_runtime_graphs` | Token IDs → relative attention encoder → deterministic or stochastic duration → inverse flow → HiFi-GAN waveform |
 | [VocosVocoder](../../include/engine/framework/modules/vocoders/vocos_vocoder.h) | `decode`, `cached_graph_count`, `release_runtime_graphs` | Compatible mel → spectral head → ISTFT waveform |
+| [DacAutoencoderRuntime](../../include/engine/framework/codecs/dac_autoencoder_runtime.h) | `encode`, `decode`, `reset_stream`, `decode_step`, `release_encoder_graph`, `release_runtime_graphs` | DAC residual stages, optional waveform encoder, causal or centered waveform decoding, optional sample-rate conditioning and latent tiling |
 | [MimiEncoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `encode_prompt`, `encode`, `encode_streaming`, `reset_streaming`, `clear_runtime_cache` | Mono prompt → speaker conditioning, or audio → residual vector quantizer (RVQ) codes |
 | [MimiDecoderRuntime](../../include/engine/framework/codecs/mimi_codec_runtime.h) | `decode_codes`, `decode`, `decode_streaming`, `reset_streaming`, `clear_runtime_cache` | Continuous denormalized frame-major latents or RVQ codes → mono audio |
 | [OobleckAudioVaeRuntime](../../include/engine/framework/codecs/oobleck_audio_vae_runtime.h) | `encode_planar`, `decode_planar`, `decode`, `release_runtime_graphs` | Waveform VAE with SnakeBeta residual blocks. LongCat enables the WavVAE resampling shortcuts. |
@@ -62,6 +65,19 @@ The execution context must outlive the runtime. Tokenization, normalization and
 checkpoint configuration parsing stay with the caller. To preserve a fused pipeline,
 use `ModernBertEncoderModule` directly inside the caller's session-owned graph with
 the same weight bindings.
+
+S3 accepts mono audio and computes the 16 kHz log-mel features before applying
+an optional token limit. The runtime binds consecutive encoder blocks from the
+checkpoint and keeps one graph for the current mel length. Set the tensor prefix,
+storage and architecture through `S3TokenizerConfig`. Call `release_graphs()`
+to reclaim the graph and retain the weights. Reference trimming, speaker
+conditioning and prompt alignment belong to the caller.
+
+Zipformer keeps separate subsampling and encoder graphs. Pass the output of
+`zipformer_fbank` to `encode`. For streaming checkpoints, advance the offset by
+`chunk_shift` feature frames. Call `reset` before a new utterance to clear history
+while keeping the graphs. Offline checkpoints reuse matching frame counts.
+`release_graphs` drops both graphs and their state while retaining the weights.
 
 CLAP caches its log-mel frontend and encoder in one `PreparedGraph` per active
 batch size. The host converts log-mel features to images between the two
@@ -153,3 +169,42 @@ T5; [SoulX-Singer](../../src/models/soulx_singer) uses Vocos. Compare component
 outputs on controlled inputs, A→B→A reuse and release/reprepare; measure warmed
 end-to-end cost when migrating an optimized caller. Preserve existing event
 counts, first-audio timing and chunk state in streaming codec migrations.
+
+## DAC autoencoder
+
+VoxCPM1 and VoxCPM2 use the causal encoder and decoder. MiraTTS binds only
+the centered decoder and applies FlashSR after decoding. The session supplies
+the tensor source, execution context, checkpoint prefixes, channel counts,
+strides, padding convention and optional conditioning table.
+The execution context must outlive the runtime. Serialize access to each instance.
+
+- `encode` accepts mono samples at the configured input rate and returns
+  frame-major latents. OuteTTS uses the standard DAC final Snake and projection
+  with symmetric padding. VoxCPM pads prompts on the left and references
+  on the right. Resampling and silence trimming happen before encoding.
+- `decode` accepts frame-major or channel-major latents. The session option
+  `<family>.vae_tile_frames` maps to `DacAutoencoderOptions::tile_frames`.
+  Zero decodes the full input. Positive sizes bound the new frames per tile
+  plus automatically derived convolution context and any graph reservation.
+  The decoder reuses one graph across tiles and copies each output interval once.
+  Smaller tiles trade extra computation for less activation memory.
+- VoxCPM1 and VoxCPM2 also support `vae_encode_tile_frames`. Zero keeps
+  the full encoder. Positive sizes count retained latent frames. The reference
+  length limit still applies. Alignment padding is applied once per utterance.
+  Tiling can reduce encoder workspace at the cost of recomputing context.
+  Small rounding differences in prompt latents can change subsequent sampling
+  and utterance length even with a fixed seed. Keep encoder tiling disabled
+  to reproduce untiled results.
+- `vae_tile_overlap_frames` and `vae_encode_tile_overlap_frames` override
+  the context of the corresponding active tile. Omit them for the computed
+  minimum. Smaller values are rejected. Causal paths use left context only.
+  Centered decoding uses the specified context on both sides.
+- Use `build_decoder` for device-resident inputs. The calling graph owns
+  workspace and must be destroyed before the runtime. Zonos2 and OuteTTS
+  feed their quantizer outputs directly into the decoder. MiniMax Music3
+  projects stereo lanes before decoding them as a batch. For nonstandard
+  checkpoint names, supply stage and residual prefixes via `decoder_binding`.
+- For incremental causal decoding, call `reset_stream` before each utterance
+  and pass one frame-aligned patch per `decode_step`. The streaming graph owns
+  convolution history independently of the full decoder and encoder.
+  Releasing all graphs clears that history and keeps the bound weights.

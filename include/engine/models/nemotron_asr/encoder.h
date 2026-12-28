@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
 #include "engine/framework/core/execution_context.h"
 #include "engine/models/nemotron_asr/assets.h"
@@ -8,7 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
 #include <vector>
 
 namespace engine::models::nemotron_asr {
@@ -81,7 +81,6 @@ private:
         bool first_chunk,
         bool raw_cache = false,
         int64_t rows = 1);
-    const std::vector<float> & relative_positional_encoding(int64_t frames);
 
     std::shared_ptr<const NemotronASRAssets> assets_;
     std::shared_ptr<const NemotronWeights> weights_;
@@ -94,7 +93,7 @@ private:
     std::vector<float> prompt_scratch_;
     std::vector<int32_t> mask_scratch_;
     std::vector<float> attention_mask_scratch_;
-    std::unordered_map<int64_t, std::vector<float>> relative_positional_encoding_cache_;
+    modules::ConformerPositionCache positions_;
 };
 
 }  // namespace engine::models::nemotron_asr

@@ -60,7 +60,7 @@ void GraphWorkspace::prepare() {
     }
     for (auto * graph : graphs_) {
         if (!ggml_gallocr_reserve(allocator_.get(), graph) || !ggml_gallocr_alloc_graph(allocator_.get(), graph))
-            throw std::runtime_error("cannot allocate graph activation workspace");
+            throw AllocationError("cannot allocate graph activation workspace");
     }
     for (auto * graph : prepared_graphs_) graph->prepare_shared_allocation();
     prepared_ = true;
