@@ -9,7 +9,7 @@
 namespace engine::community_models::mesm_tts {
 namespace {
 
-constexpr const char * kConversionFormat = "mesm-tts-onnx-archive-v1";
+constexpr const char * kConversionFormat = "mesm-tts-onnx-archive-v2";
 
 }  // namespace
 
@@ -17,7 +17,7 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     auto resources = model_spec::load_resource_bundle_for_family(path, "mesm_tts");
     const auto manifest = resources.parse_json("conversion");
     if (manifest.require("format").as_string() != kConversionFormat)
-        throw std::runtime_error("not a mesm-tts GGUF; convert with tools/gguf/mesm_tts/mesm_tts_convert.py");
+        throw std::runtime_error("unsupported mesm-tts GGUF format; reconvert with tools/gguf/mesm_tts/mesm_tts_convert.py");
     ModelAssets out;
     const auto runtime = resources.parse_json("runtime");
     out.sample_rate = runtime.require("sample_rate").as_i64();
@@ -33,30 +33,12 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     }
     if (out.vocabulary.size() < 100) throw std::runtime_error("mesm-tts vocabulary looks truncated");
     out.weights = resources.open_tensor_source("weights");
-    if (const auto * architecture = runtime.find("architecture")) {
-        const auto & name = architecture->as_string();
-        if (name == "heart_v2f") out.architecture = Architecture::HeartV2F;
-        else if (name == "heart_v2g") out.architecture = Architecture::HeartV2G;
-        else if (name == "phonon") out.architecture = Architecture::Phonon;
-        else throw std::runtime_error("unsupported mesm-tts architecture: " + name);
-        out.head_blocks = runtime.require("head_blocks").as_i64();
-        out.gain_db = static_cast<float>(runtime.require("gain_db").as_number());
-    } else {
-        // Earlier packages identified Heart by export ID and Phonon by family.
-        out.legacy_names = true;
-        const auto & variant = manifest.require("variant").as_string();
-        const auto * family = runtime.find("family");
-        if (family && family->as_string() == "phonon") {
-            out.architecture = Architecture::Phonon;
-            out.head_blocks = variant == "edwin" ? 6 : 4;
-            out.gain_db = static_cast<float>(runtime.require("gain_db").as_number());
-        } else if (variant == "v2f_noint8" || variant == "v2f_lite_noint8" || variant == "v2g_noint8") {
-            out.architecture = variant == "v2g_noint8" ? Architecture::HeartV2G : Architecture::HeartV2F;
-            out.gain_db = 2.4F;
-        } else {
-            throw std::runtime_error("unsupported mesm-tts variant: " + variant);
-        }
-    }
+    const auto & name = runtime.require("architecture").as_string();
+    if (name == "heart_v2f") out.architecture = Architecture::HeartV2F;
+    else if (name == "heart_v2g") out.architecture = Architecture::HeartV2G;
+    else if (name == "phonon") out.architecture = Architecture::Phonon;
+    else throw std::runtime_error("unsupported mesm-tts architecture: " + name);
+    out.head_blocks = runtime.require("head_blocks").as_i64();
     if (out.head_blocks != 4 && !(out.architecture == Architecture::Phonon && out.head_blocks == 6))
         throw std::runtime_error("unsupported mesm-tts head depth");
     assets::require_tensor_shape(*out.weights, "ts.emb.weight", {178, 128});
@@ -83,17 +65,9 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
         const std::vector<int64_t> head_out{160, 642}, noise{2048, 64};
         assets::require_tensor_shape(*out.weights, "head.out.weight", head_out);
         assets::require_tensor_shape(*out.weights, "voc.noise_table", noise);
-        {
-            const auto qkv = out.weights->require_metadata("ts.loop.qkv.weight").shape;
-            if (qkv.size() != 2 || qkv[1] != 3 * qkv[0])
-                throw std::runtime_error("mesm-tts weights look stale: ts.loop.qkv.weight shape");
-            if (out.architecture == Architecture::HeartV2F) {
-                // v2g has no length-regulator BiLSTM.
-                const auto recurrent = out.weights->require_metadata("dec.lstm.r").shape;
-                if (recurrent.size() != 3 || recurrent[0] != 2 || recurrent[1] != 4 * recurrent[2])
-                    throw std::runtime_error("mesm-tts weights look stale: dec.lstm.r shape");
-            }
-        }
+        const auto qkv = out.weights->require_metadata("ts.loop.qkv.weight").shape;
+        if (qkv.size() != 2 || qkv[1] != 3 * qkv[0])
+            throw std::runtime_error("mesm-tts weights look stale: ts.loop.qkv.weight shape");
     }
     out.resources = std::move(resources);
     return std::make_shared<ModelAssets>(std::move(out));

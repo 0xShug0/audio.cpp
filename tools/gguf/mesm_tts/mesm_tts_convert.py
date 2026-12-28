@@ -255,6 +255,20 @@ PHONON_F16_KEEP_F32 = F16_KEEP_F32 + ("voc.bin76_0", "voc.bin75_4", "voc.bin75_8
 F16_MAX_ABS = 65504.0
 
 
+def canonical_tensors(name, tensor):
+    prefix, _, kind = name.rpartition(".")
+    if prefix not in ("dec.lstm", "dec.content_lstm"):
+        yield name, tensor
+        return
+
+    # ONNX packs both directions in IOFG order. Framework cells use IFGO.
+    names = {"w": ("weight_ih",), "r": ("weight_hh",), "b": ("bias_ih", "bias_hh")}[kind]
+    for direction, packed in zip(("forward", "reverse"), tensor, strict=True):
+        for field, value in zip(names, np.split(packed, len(names))):
+            i, o, f, g = np.split(value, 4)
+            yield f"{prefix}.{direction}.{field}_l0", np.concatenate((i, f, g, o))
+
+
 def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path,
             weight_type: str = "orig") -> None:
     if output.exists() and not overwrite:
@@ -298,15 +312,16 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
             raise ValueError(f"unmapped meaningful tensor: {name} {original.dtype} {tuple(original.shape)}")
         else:
             continue  # structural scalar/index constants are hard-coded in the port
-        value = np.ascontiguousarray(original)
-        if target in tensors:
-            raise ValueError(f"duplicate target name: {target}")
-        if not np.isfinite(value.astype(np.float64)).all():
-            raise ValueError(f"non-finite tensor: {target}")
-        tensors[target] = value
-        entries.append({"source": raw_name, "name": target, "dtype": str(value.dtype),
-                        "shape": list(value.shape),
-                        "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
+        for key, array in canonical_tensors(target, original):
+            value = np.ascontiguousarray(array)
+            if key in tensors:
+                raise ValueError(f"duplicate target name: {key}")
+            if not np.isfinite(value.astype(np.float64)).all():
+                raise ValueError(f"non-finite tensor: {key}")
+            tensors[key] = value
+            entries.append({"source": raw_name, "name": key, "dtype": str(value.dtype),
+                            "shape": list(value.shape),
+                            "sha256": hashlib.sha256(value.tobytes()).hexdigest()})
     unused = set(name_map) - mapped
     if unused:
         raise ValueError(f"name map entries not present in the graph: {sorted(unused)}")
@@ -322,7 +337,7 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
                 raise ValueError(
                     f"tensor {name} exceeds the f16 finite range ({extent} > {F16_MAX_ABS}); "
                     "add it to F16_KEEP_F32 or convert with --type q8_0/orig")
-    manifest = {"format": "mesm-tts-onnx-archive-v1", "variant": match,
+    manifest = {"format": "mesm-tts-onnx-archive-v2", "variant": match,
                 "upstream_revision": REVISION, "source_sha256": digest, "tensors": entries}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mesm-", dir=output.parent) as temp:

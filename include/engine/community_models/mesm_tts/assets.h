@@ -18,7 +18,6 @@ struct ModelAssets {
     int64_t sample_rate = 24000;
     int64_t max_ids = 512;
     Architecture architecture;
-    bool legacy_names = false;
     int64_t head_blocks = 4;
     float gain_db = 0.0F;   // applied before the soft-knee level rule
     double gap_scale = 1.0;

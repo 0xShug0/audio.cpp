@@ -1,39 +1,9 @@
 #include "weights.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include <algorithm>
+#include <utility>
 
 namespace engine::community_models::mesm_tts {
-namespace {
-
-// Both exported BiLSTMs pack the two directions and order gates as IOFG.
-modules::BidirectionalLSTMWeights bind_lstm(core::BackendWeightStore & store, const assets::TensorSource & source,
-                                             const std::string & prefix, int64_t input, int64_t hidden) {
-    const auto w = source.require_f32(prefix + ".w", {2, 4 * hidden, input});
-    const auto r = source.require_f32(prefix + ".r", {2, 4 * hidden, hidden});
-    const auto b = source.require_f32(prefix + ".b", {2, 8 * hidden});
-    const auto bind = [&](const float * data, int64_t cols, core::TensorShape shape) {
-        const auto size = hidden * cols;
-        std::vector<float> values(4 * size);
-        auto out = values.begin();
-        for (int gate : {0, 2, 3, 1})
-            out = std::copy_n(data + gate * size, size, out);
-        return store.make_f32(shape, std::move(values));
-    };
-    const auto cell = [&](int direction) {
-        const auto offset = direction * 4 * hidden;
-        const auto bias = core::TensorShape::from_dims({4 * hidden});
-        modules::LSTMCellWeights result;
-        result.weight_ih = bind(w.data() + offset * input, input, core::TensorShape::from_dims({4 * hidden, input}));
-        result.weight_hh = bind(r.data() + offset * hidden, hidden, core::TensorShape::from_dims({4 * hidden, hidden}));
-        result.bias_ih = bind(b.data() + 2 * offset, 1, bias);
-        result.bias_hh = bind(b.data() + 2 * offset + 4 * hidden, 1, bias);
-        return result;
-    };
-    return {cell(0), cell(1)};
-}
-
-}  // namespace
 
 TextWeights::TextWeights(const ModelAssets & model, const core::ExecutionContext & execution)
     : architecture(model.architecture),
@@ -56,10 +26,7 @@ TextWeights::TextWeights(const ModelAssets & model, const core::ExecutionContext
     proj_dim = dim("ts.proj.bias");
     wnet_ffn = dim("ts.wnet.0.ffn_up.bias");
     if (architecture != Architecture::HeartV2G) {
-        const auto recurrent = source.require_metadata("dec.lstm.r").shape;
-        if (recurrent.size() != 3 || recurrent[1] != 4 * recurrent[2])
-            throw std::invalid_argument("mesm-tts text side: unexpected dec.lstm.r shape");
-        lstm_hidden = recurrent[2];
+        lstm_hidden = source.require_metadata("dec.lstm.forward.weight_hh_l0").shape.at(1);
     }
     head_dim = model_dim / heads;
     auto load = [&](const std::string & name, std::initializer_list<int64_t> shape) {
@@ -92,21 +59,17 @@ TextWeights::TextWeights(const ModelAssets & model, const core::ExecutionContext
     }
     proj = modules::binding::hf_conv1d_linear_from_source(
         weights, source, "ts.proj", assets::TensorStorageType::F32, model_dim, proj_dim, true);
-    const bool old_phonon = model.legacy_names && architecture == Architecture::Phonon;
-    const auto output_norm = old_phonon ? "ts.wnet.3.norm" :
-        model.legacy_names && architecture == Architecture::HeartV2G ? "ts.wnet.3.norm2" : "ts.wnet.out_norm";
     for (int block = 0; block < wnet_blocks; ++block) {
         const auto prefix = "ts.wnet." + std::to_string(block);
         dw[block] = modules::binding::depthwise_conv1d_from_source(
             weights, source, prefix + ".dw", assets::TensorStorageType::F32, proj_dim, 5, true);
-        const auto norm_name = old_phonon && block == wnet_blocks - 1 ? "ts.wnet.3.pre_norm" : prefix + ".norm";
-        norm[block] = modules::binding::norm_from_source(weights, source, norm_name, proj_dim);
+        norm[block] = modules::binding::norm_from_source(weights, source, prefix + ".norm", proj_dim);
         ffn_up[block] = modules::binding::hf_conv1d_linear_from_source(
             weights, source, prefix + ".ffn_up", assets::TensorStorageType::F32, proj_dim, wnet_ffn, true);
         ffn_down[block] = modules::binding::hf_conv1d_linear_from_source(
             weights, source, prefix + ".ffn_down", assets::TensorStorageType::F32, wnet_ffn, proj_dim, true);
     }
-    out_norm = modules::binding::norm_from_source(weights, source, output_norm, proj_dim);
+    out_norm = modules::binding::norm_from_source(weights, source, "ts.wnet.out_norm", proj_dim);
     if (architecture == Architecture::Phonon) {
         trunk_norm_scale =
             weights.load_f32_tensor(source, "dec.trunk.norm.weight", {proj_dim}).tensor;
@@ -119,7 +82,12 @@ TextWeights::TextWeights(const ModelAssets & model, const core::ExecutionContext
         architecture != Architecture::Phonon);
     if (architecture == Architecture::Phonon) dur_bias = source.require_f32("ts.dur.bias", {1}).front();
     if (architecture != Architecture::HeartV2G) {
-        lstm = bind_lstm(weights, source, "dec.lstm", proj_dim, lstm_hidden);
+        lstm = {
+            modules::binding::lstm_cell_from_source(weights, source, "dec.lstm.forward", 0,
+                                                    proj_dim, lstm_hidden, assets::TensorStorageType::F32),
+            modules::binding::lstm_cell_from_source(weights, source, "dec.lstm.reverse", 0,
+                                                    proj_dim, lstm_hidden, assets::TensorStorageType::F32),
+        };
         const std::vector<float> zeros(lstm_hidden, 0.0F);
         zero_hidden = weights.make_f32(core::TensorShape::from_dims({1, lstm_hidden}), zeros);
         zero_cell = zero_hidden;
@@ -258,12 +226,17 @@ DecoderWeights::DecoderWeights(const ModelAssets & model, const core::ExecutionC
             throw std::invalid_argument("mesm-tts decoder: unexpected dec.content.proj shape");
         content_proj_in = content_proj[0];
         content_out = content_proj[1];
-        content_hidden = source.require_metadata("dec.content_lstm.r").shape[2];
+        content_hidden = source.require_metadata("dec.content_lstm.forward.weight_hh_l0").shape.at(1);
         content_concat = source.require_metadata("dec.content.conv.weight").shape[1];
         phonon_wnet_ffn = source.require_metadata("dec.wnet.0.ffn_up.weight").shape[1];
         phonon_content_proj = linear("dec.content.proj", content_proj_in, content_out);
         phonon_content_conv = pw("dec.content.conv", content_concat, hidden_channels, true);
-        phonon_content_lstm = bind_lstm(weights, source, "dec.content_lstm", hidden_channels, content_hidden);
+        phonon_content_lstm = {
+            modules::binding::lstm_cell_from_source(weights, source, "dec.content_lstm.forward", 0,
+                                                    hidden_channels, content_hidden, assets::TensorStorageType::F32),
+            modules::binding::lstm_cell_from_source(weights, source, "dec.content_lstm.reverse", 0,
+                                                    hidden_channels, content_hidden, assets::TensorStorageType::F32),
+        };
         const std::vector<float> zeros(static_cast<size_t>(content_hidden), 0.0F);
         phonon_zero_hidden =
             weights.make_f32(core::TensorShape::from_dims({1, content_hidden}), zeros);
