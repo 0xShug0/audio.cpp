@@ -210,6 +210,8 @@ endif()
 
 # tinyasr
 if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
+    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
     add_engine_test_target(tinyasr_probe tests/tinyasr/probe.cpp)
 endif()
 
