@@ -4,7 +4,7 @@
 #include "test_assert.h"
 
 #include "engine/framework/core/module.h"
-#include "engine/framework/modules/conv1d_direct.h"
+#include "engine/framework/modules/conv_modules.h"
 
 #include "ggml.h"
 #include "ggml-cpu.h"
@@ -92,35 +92,96 @@ bool run(const Case & c, cd::Isa isa, int threads, std::mt19937 & rng) {
         ref = ggml_add(g, ref, residual);
     }
 
-    // direct
+    // Exercise the module boundary, including parameter lifetime after the module is destroyed.
+    namespace modules = engine::modules;
+    namespace core = engine::core;
+    core::ModuleBuildContext build_ctx{g};
+    const auto input = core::wrap_tensor(x, core::TensorShape::from_dims({1, c.ic, c.t}));
+    std::optional<core::TensorValue> history_value, residual_value;
+    if (state) history_value = core::wrap_tensor(state, core::TensorShape::from_dims({1, c.ic, c.s}));
+    if (residual) residual_value = core::wrap_tensor(residual, core::TensorShape::from_dims({1, c.oc, T_out}));
+    std::optional<core::TensorValue> bias_value;
+    if (bias) bias_value = core::wrap_tensor(bias, core::TensorShape::from_dims({c.oc}));
+    auto weight = [&](const std::vector<float> & data) {
+        const auto count = static_cast<int64_t>(data.size());
+        return core::wrap_tensor(tensor_with(g, data, count), core::TensorShape::from_dims({count}));
+    };
     cd::Params p;
-    p.in_channels = c.ic;
-    p.out_channels = c.oc;
-    p.kernel = c.k;
-    p.dilation = c.d;
-    p.pad_left = c.pad_left;
-    p.pad_right = c.pad_right;
-    p.pre_slope = c.pre;
-    p.post_slope = c.post;
-    p.isa = isa;
-    std::vector<float> packed;
-    if (transposed) {
-        p.transposed = true;
-        p.stride = c.stride;
-        p.out_begin = c.out_begin;
-        p.out_length = c.out_length;
-        packed = cd::pack_transposed_weight(wv.data(), c.ic, c.oc, c.k, c.stride);
-    } else {
-        packed = cd::pack_weight(wv.data(), c.oc, c.ic, c.k);
+    ggml_tensor * out = nullptr;
+    ggml_tensor * streamed = nullptr;
+    if (!transposed || cd::uses_transposed_lanes(isa, c.stride)) {
+        p.in_channels = c.ic;
+        p.out_channels = c.oc;
+        p.kernel = c.k;
+        p.dilation = c.d;
+        p.pad_left = c.pad_left;
+        p.pad_right = c.pad_right;
+        p.pre_slope = c.pre;
+        p.post_slope = c.post;
+        p.isa = isa;
+        std::vector<float> packed;
+        if (transposed) {
+            p.transposed = true;
+            p.stride = c.stride;
+            p.out_begin = c.out_begin;
+            p.out_length = c.out_length;
+            packed = cd::pack_transposed_weight(wv.data(), c.ic, c.oc, c.k, c.stride);
+        } else {
+            packed = cd::pack_weight(wv.data(), c.oc, c.ic, c.k);
+        }
+        auto * pw = tensor_with(g, packed, static_cast<int64_t>(packed.size()));
+        out = cd::conv(g, x, state, pw, bias, residual, &p);
     }
-    auto * pw = tensor_with(g, packed, static_cast<int64_t>(packed.size()));
-    auto * out = cd::conv(g, x, state, pw, bias, residual, &p);
+    auto * kernel_out = out;
+    if (!transposed) {
+        modules::Conv1dConfig config{c.ic, c.oc, c.k, 1, 0, static_cast<int>(c.d), c.bias};
+        config.impl = modules::Conv1dImpl::Direct;
+        config.direct_config = {isa, c.pad_left, c.pad_right, c.pre, c.post};
+        modules::Conv1dWeights weights{weight(cd::pack_weight(wv.data(), c.oc, c.ic, c.k)), bias_value};
+        out = modules::Conv1dModule(config).build_with_history(
+            build_ctx, input, weights, history_value, residual_value).tensor;
+    } else if (!c.residual) {
+        const auto right = (c.t + c.s + c.pad_right - 1) * c.stride + c.k - c.out_begin - c.out_length;
+        modules::ConvTranspose1dConfig config{c.ic, c.oc, c.k, static_cast<int>(c.stride), 0, 1, c.bias};
+        config.impl = modules::ConvTranspose1dImpl::Direct;
+        config.direct_config = {isa, c.pad_right, c.out_begin, right, c.pre};
+        auto packed = cd::pack_transposed_weight(wv.data(), c.ic, c.oc, c.k, c.stride, isa);
+        modules::ConvTranspose1dWeights weights{weight(packed), bias_value};
+        const modules::ConvTranspose1dModule module(config);
+        out = state ? module.build_with_history(build_ctx, input, weights, history_value).tensor
+                    : module.build(build_ctx, input, weights).tensor;
+        // Compare an offline causal decode with successive chunks. The caller
+        // supplies the preceding input frame and discards its output.
+        if (!state && c.t == 17 && c.k == 2 * c.stride && c.out_length == c.t * c.stride) {
+            int64_t start = 0;
+            for (const int64_t count : {1, 4, 12}) {
+                auto * chunk = ggml_view_2d(g, x, count, c.ic, x->nb[1], start * sizeof(float));
+                auto * history = start ? ggml_view_2d(g, x, 1, c.ic, x->nb[1], (start - 1) * sizeof(float)) : nullptr;
+                config.direct_config.crop_left = history ? c.stride : 0;
+                const auto part = core::wrap_tensor(chunk, core::TensorShape::from_dims({1, c.ic, count}));
+                std::optional<core::TensorValue> previous;
+                if (history) previous = core::wrap_tensor(history, core::TensorShape::from_dims({1, c.ic, 1}));
+                auto * y = modules::ConvTranspose1dModule(config).build_with_history(
+                    build_ctx, part, weights, previous).tensor;
+                streamed = streamed ? ggml_concat(g, streamed, y, 0) : y;
+                start += count;
+            }
+        }
+    }
 
     auto * graph = ggml_new_graph_custom(g, 4096, false);
     ggml_build_forward_expand(graph, ref);
     ggml_build_forward_expand(graph, out);
+    if (kernel_out && kernel_out != out) ggml_build_forward_expand(graph, kernel_out);
+    if (streamed) ggml_build_forward_expand(graph, streamed);
     engine::test::require(ggml_graph_compute_with_ctx(g, graph, threads) == GGML_STATUS_SUCCESS, "graph compute");
     engine::test::require(out->ne[0] == ref->ne[0] && out->ne[1] == ref->ne[1], "output shape");
+    if (streamed)
+        engine::test::require(ggml_nbytes(out) == ggml_nbytes(streamed) &&
+            std::memcmp(out->data, streamed->data, ggml_nbytes(out)) == 0, "causal chunk boundary mismatch");
+    if (kernel_out && kernel_out != out)
+        engine::test::require(ggml_nbytes(out) == ggml_nbytes(kernel_out) &&
+            std::memcmp(out->data, kernel_out->data, ggml_nbytes(out)) == 0, "direct module differs from kernel");
     const auto * a = static_cast<const float *>(ref->data);
     const auto * b = static_cast<const float *>(out->data);
     const int64_t n = ggml_nelements(ref);
@@ -249,11 +310,29 @@ int main() {
         {7, 5, 5, 1, 33, 0, 0, 0, 1.0F, 0.5F, true, true, 4, 0, 32 * 4 + 5},
         {6, 11, 3, 1, 20, 2, 0, 1, 1.0F, 1.0F, false, false, 2, 1, 40},
     };
+    // Keep the original convolution and gate fixtures independent of the new streaming cases.
+    std::mt19937 streaming_rng(1234);
+    const std::vector<Case> streaming_cases = {
+        // Causal upsampling with and without history, then a non-aligned crop.
+        {32, 13, 6, 1, 1, 1, 0, 0, 1.0F, 1.0F, true, false, 3, 3, 3},
+        {32, 16, 10, 1, 4, 1, 0, 0, 1.0F, 1.0F, true, false, 5, 5, 20},
+        {32, 16, 10, 1, 17, 0, 0, 0, 1.0F, 1.0F, true, false, 5, 0, 85},
+        {32, 16, 6, 1, 17, 0, 0, 0, 1.0F, 1.0F, true, false, 3, 0, 51},
+        {19, 7, 9, 1, 37, 2, 0, 1, 0.1F, 1.0F, false, false, 3, 7, 113},
+        {64, 32, 16, 1, 12, 1, 0, 0, 1.0F, 1.0F, true, false, 8, 8, 96},
+        // Stride 16 fits AVX-512 lanes but requires phase interleaving on AVX2.
+        {12, 5, 32, 1, 17, 0, 0, 0, 1.0F, 1.0F, true, false, 16, 0, 272},
+    };
     bool ok = true;
     for (const auto isa : {cd::Isa::Avx512, cd::Isa::Avx2, cd::Isa::Scalar}) {
         if (!cd::cpu_supports(isa)) {
             std::printf("%s: not on this CPU, skipped\n", cd::isa_name(isa));
             continue;
+        }
+        for (const auto & c : streaming_cases) {
+            for (const int threads : {1, 4}) {
+                ok = run(c, isa, threads, streaming_rng) && ok;
+            }
         }
         for (const auto & c : cases) {
             for (const int threads : {1, 4}) {

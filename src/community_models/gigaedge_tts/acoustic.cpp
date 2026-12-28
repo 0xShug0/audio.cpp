@@ -2,7 +2,7 @@
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
-#include "engine/framework/modules/conv1d_direct.h"
+#include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/sampling/noise.h"
 
@@ -16,9 +16,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -33,6 +33,7 @@ constexpr int64_t kChannels = 192;     // inter channels of the prior, the flow 
 constexpr int64_t kPriorChannels = 212; // text channels with the prosody embeddings
 constexpr int64_t kFlowLayers = 4;
 constexpr int64_t kFlowStateFrames = 2; // (kernel 5 - 1) / 2
+constexpr int kUpsampleStrides[] = {8, 8, 2, 2};
 constexpr int kSplineBins = 10;
 constexpr size_t kWeightArenaBytes = 16ULL * 1024ULL * 1024ULL;
 constexpr size_t kGraphArenaBytes = 96ULL * 1024ULL * 1024ULL;
@@ -73,7 +74,6 @@ struct Graph {
     ggml_cgraph * graph = nullptr;
     std::vector<ggml_tensor *> inputs;
     std::vector<ggml_tensor *> outputs;
-    std::deque<modules::conv1d_direct::Params> conv_params; // read by its conv1d_direct ops when it runs
 
     ggml_tensor * input(ggml_type type, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
         auto * tensor = ggml_new_tensor_3d(io.get(), type, ne0, ne1, ne2);
@@ -292,14 +292,15 @@ struct GigaEdgeAcoustic::State {
     // states.
     modules::conv1d_direct::Isa direct_isa = modules::conv1d_direct::Isa::Off;
     struct PackedConv {
-        ggml_tensor * weight = nullptr;
-        int64_t out_channels = 0;
-        int64_t in_channels = 0;
-        int64_t kernel = 0;
+        modules::Conv1dConfig config;
+        modules::Conv1dWeights weights;
+    };
+    struct Upsampler {
+        modules::ConvTranspose1dConfig config;
+        modules::ConvTranspose1dWeights weights;
     };
     std::unordered_map<std::string, PackedConv> packed;
-    // The parameters of the graph in construction, read by its conv1d_direct ops when it runs; the graph takes them.
-    mutable std::deque<modules::conv1d_direct::Params> conv_params;
+    std::array<Upsampler, 4> upsamplers;
 
     // Host copies of the recurrent layers and the small tails computed on the host.
     std::vector<float> gru_text_w, gru_text_r, gru_text_b, gru_bert_w, gru_bert_r, gru_bert_b;
@@ -354,11 +355,14 @@ struct GigaEdgeAcoustic::State {
     // A convolution of x [T, Cin] with `pad_left` / `pad_right` zero frames: [T', Cout].
     ggml_tensor * conv_tc(ggml_context * g, ggml_tensor * x, const std::string & prefix, int pad_left, int pad_right,
                           int dilation = 1, bool bias = true) const {
-        if (!ggml_is_contiguous(x)) {
-            x = ggml_cont(g, x);
-        }
-        if (direct(prefix)) {
-            return direct_conv(g, x, nullptr, prefix, pad_right, dilation, bias, 1.0F, 1.0F, nullptr, pad_left);
+        if (!ggml_is_contiguous(x)) x = ggml_cont(g, x);
+        if (const auto it = packed.find(prefix); it != packed.end()) {
+            const auto & layer = it->second;
+            auto config = layer.config;
+            config.direct_config.pad_left = pad_left;
+            config.direct_config.pad_right = pad_right;
+            config.dilation = dilation;
+            return direct_conv(g, x, layer.weights, config);
         }
         auto * kernel = w(prefix + ".weight");
         auto * x3 = ggml_reshape_3d(g, x, x->ne[0], x->ne[1], 1);
@@ -390,46 +394,17 @@ struct GigaEdgeAcoustic::State {
         return packed.count(prefix) != 0;
     }
 
-    // conv1d_direct of x [T, Cin] (rows contiguous) with an optional left state [S, Cin], `pad_right` zero frames,
-    // leaky ReLU before (on x only) and after, the bias and an optional residual: [T', Cout].
-    ggml_tensor * direct_conv(ggml_context * g, ggml_tensor * x, ggml_tensor * state, const std::string & prefix,
-                              int pad_right, int dilation = 1, bool bias = true, float pre_slope = 1.0F,
-                              float post_slope = 1.0F, ggml_tensor * residual = nullptr, int pad_left = 0) const {
-        const auto & pc = packed.at(prefix);
-        modules::conv1d_direct::Params p;
-        p.in_channels = pc.in_channels;
-        p.out_channels = pc.out_channels;
-        p.kernel = pc.kernel;
-        p.dilation = dilation;
-        p.pad_left = pad_left;
-        p.pad_right = pad_right;
-        p.pre_slope = pre_slope;
-        p.post_slope = post_slope;
-        p.isa = direct_isa;
-        conv_params.push_back(p);
-        return modules::conv1d_direct::conv(g, x, state, pc.weight, bias ? w(prefix + ".bias") : nullptr, residual,
-                                            &conv_params.back());
-    }
-
-    // conv1d_direct ConvTranspose1d: the window [out_begin, out_begin + out_length) of the transposed convolution of
-    // concat(state, leaky(x)) and `pad_right` zero frames, plus the bias.
-    ggml_tensor * direct_conv_transpose(ggml_context * g, ggml_tensor * x, ggml_tensor * state, const std::string & prefix,
-                                        int stride, int pad_right, int64_t out_begin, int64_t out_length,
-                                        float pre_slope) const {
-        const auto & pc = packed.at(prefix);
-        modules::conv1d_direct::Params p;
-        p.in_channels = pc.in_channels;
-        p.out_channels = pc.out_channels;
-        p.kernel = pc.kernel;
-        p.transposed = true;
-        p.stride = stride;
-        p.pad_right = pad_right;
-        p.out_begin = out_begin;
-        p.out_length = out_length;
-        p.pre_slope = pre_slope;
-        p.isa = direct_isa;
-        conv_params.push_back(p);
-        return modules::conv1d_direct::conv(g, x, state, pc.weight, w(prefix + ".bias"), nullptr, &conv_params.back());
+    ggml_tensor * direct_conv(ggml_context * g, ggml_tensor * x, const modules::Conv1dWeights & weights,
+                              const modules::Conv1dConfig & config, ggml_tensor * state = nullptr,
+                              ggml_tensor * residual = nullptr) const {
+        core::ModuleBuildContext ctx{g, nullptr, backend_type};
+        const auto input = core::wrap_tensor(x, core::TensorShape::from_dims({1, config.in_channels, x->ne[0]}));
+        const modules::Conv1dModule module(config);
+        if (!state && !residual) return module.build(ctx, input, weights).tensor;
+        std::optional<core::TensorValue> history, skip;
+        if (state) history = core::wrap_tensor(state, core::TensorShape::from_dims({1, state->ne[1], state->ne[0]}));
+        if (residual) skip = core::wrap_tensor(residual, core::TensorShape::from_dims({1, residual->ne[1], residual->ne[0]}));
+        return module.build_with_history(ctx, input, weights, history, skip).tensor;
     }
 
     ggml_tensor * norm_ct(ggml_context * g, ggml_tensor * x, const std::string & gamma, const std::string & beta,
@@ -523,16 +498,6 @@ struct GigaEdgeAcoustic::State {
 
     // ---- graphs ----
 
-    std::unique_ptr<Graph> begin_graph() {
-        conv_params.clear();
-        return new_graph(backend);
-    }
-
-    // The graph takes the conv1d_direct parameters of its construction (a swap keeps their addresses).
-    void own_params(Graph & graph) {
-        graph.conv_params.swap(conv_params);
-    }
-
     // A graph of a bounded cache: evicts before the new one allocates, so that the cache never holds more buffers
     // than its capacity.
     template <typename Key>
@@ -540,12 +505,11 @@ struct GigaEdgeAcoustic::State {
         const auto capacity = cache.capacity();
         cache.set_capacity(capacity - 1);
         cache.set_capacity(capacity);
-        return begin_graph();
+        return new_graph(backend);
     }
 
     template <typename Key>
     Graph & keep(runtime::CacheSlots<Key, std::unique_ptr<Graph>> & cache, Key key, std::unique_ptr<Graph> graph) {
-        own_params(*graph);
         auto & out = *graph;
         cache.put(std::move(key), std::move(graph));
         return out;
@@ -733,7 +697,7 @@ struct GigaEdgeAcoustic::State {
         }
         const int64_t overlap = assets->voice.flow_overlap;
         const int64_t W = flow_frames(window);
-        auto gr = begin_graph();
+        auto gr = new_graph(backend);
         auto * g = gr->nodes.get();
         auto * x = gr->input(GGML_TYPE_F32, W, kChannels);
         auto * mask = gr->input(GGML_TYPE_F32, W, 1);
@@ -752,9 +716,8 @@ struct GigaEdgeAcoustic::State {
             x = ggml_get_rows(g, x, reverse);
             auto * x0 = ggml_view_2d(g, x, W, half, x->nb[1], 0);
             auto * x1 = ggml_view_2d(g, x, W, half, x->nb[1], half * x->nb[1]);
-            auto * h = ggml_mul(g, direct(prefix + ".pre") ? direct_conv(g, x0, nullptr, prefix + ".pre", 0)
-                                                            : conv_tc(g, ggml_cont(g, x0), prefix + ".pre", 0, 0),
-                                mask);
+            const auto pre = prefix + ".pre";
+            auto * h = ggml_mul(g, conv_tc(g, direct(pre) ? x0 : ggml_cont(g, x0), pre, 0, 0), mask);
             auto * cond = conv1x1_ct(g, gvec, prefix + ".enc.cond_layer"); // [1536, 1]
             cond = ggml_reshape_2d(g, cond, 1, cond->ne[0]);
             ggml_tensor * out = nullptr;
@@ -765,16 +728,18 @@ struct GigaEdgeAcoustic::State {
                                                                     sizeof(float))));
                 auto * state = states[static_cast<size_t>(index++)];
                 const auto in_layer = prefix + ".enc.in_layers." + l;
-                auto * y = direct(in_layer)
-                               ? direct_conv(g, h, state, in_layer, static_cast<int>(kFlowStateFrames))
-                               : conv_tc(g, ggml_concat(g, state, h, 0), in_layer, 0, static_cast<int>(kFlowStateFrames));
                 ggml_tensor * acts = nullptr;
                 if (direct(in_layer)) {
+                    const auto & conv = packed.at(in_layer);
+                    auto config = conv.config;
+                    config.direct_config.pad_right = kFlowStateFrames;
+                    auto * y = direct_conv(g, h, conv.weights, config, state);
                     acts = modules::conv1d_direct::gate_tanh_sigmoid(
                         g, y, ggml_view_1d(g, cond, 2 * kChannels,
                                            static_cast<size_t>(layer) * 2 * kChannels * cond->nb[1]),
                         direct_isa);
                 } else {
+                    auto * y = conv_tc(g, ggml_concat(g, state, h, 0), in_layer, 0, kFlowStateFrames);
                     y = ggml_add(g, y, ggml_view_2d(g, cond, 1, 2 * kChannels, cond->nb[1],
                                                      static_cast<size_t>(layer) * 2 * kChannels * cond->nb[1]));
                     auto * t = ggml_tanh(g, ggml_view_2d(g, y, W, kChannels, y->nb[1], 0));
@@ -782,7 +747,7 @@ struct GigaEdgeAcoustic::State {
                     acts = ggml_mul(g, t, s);
                 }
                 const auto res_skip = prefix + ".enc.res_skip_layers." + l;
-                auto * rs = direct(res_skip) ? direct_conv(g, acts, nullptr, res_skip, 0) : conv_tc(g, acts, res_skip, 0, 0);
+                auto * rs = conv_tc(g, acts, res_skip, 0, 0);
                 if (layer + 1 < kFlowLayers) {
                     h = ggml_mul(g, ggml_add(g, h, ggml_view_2d(g, rs, W, kChannels, rs->nb[1], 0)), mask);
                     auto * skip = ggml_view_2d(g, rs, W, kChannels, rs->nb[1], kChannels * rs->nb[1]);
@@ -792,9 +757,7 @@ struct GigaEdgeAcoustic::State {
                 }
             }
             out = ggml_mul(g, out, mask);
-            auto * m = ggml_mul(g, direct(prefix + ".post") ? direct_conv(g, out, nullptr, prefix + ".post", 0)
-                                                             : conv_tc(g, out, prefix + ".post", 0, 0),
-                                mask);
+            auto * m = ggml_mul(g, conv_tc(g, out, prefix + ".post", 0, 0), mask);
             auto * x1n = ggml_mul(g, ggml_sub(g, x1, m), mask);
             x = ggml_concat(g, ggml_cont(g, x0), x1n, 1);
         }
@@ -803,7 +766,6 @@ struct GigaEdgeAcoustic::State {
             gr->output(state);
         }
         gr->finish("GigaEdge TTS flow");
-        own_params(*gr);
         slot = std::move(gr);
         return *slot;
     }
@@ -815,108 +777,70 @@ struct GigaEdgeAcoustic::State {
         }
         const int64_t N = assets->voice.num_frames;
         const int64_t overlap = assets->voice.decoder_overlap;
-        auto gr = begin_graph();
+        auto gr = new_graph(backend);
         auto * g = gr->nodes.get();
         auto * x = gr->input(GGML_TYPE_F32, N, kChannels);
         auto * speaker_id = gr->input(GGML_TYPE_I32, 1);
         std::vector<ggml_tensor *> new_states;
-        // A convolution with a left state of `half` frames of its input and `half` zero frames on the right.
-        auto streaming_conv = [&](ggml_tensor * input, const std::string & prefix, int dilation, int64_t scale,
-                                  bool bias) {
-            auto * kernel = w(prefix + ".weight");
-            const int64_t half = (kernel->ne[0] - 1) * dilation / 2;
-            const int64_t length = input->ne[0];
-            const int64_t channels = input->ne[1];
-            auto * state = gr->input(GGML_TYPE_F32, half, channels);
-            new_states.push_back(ggml_cont(g, ggml_view_2d(g, input, half, channels, input->nb[1],
-                                                            static_cast<size_t>(length - half - overlap * scale) *
-                                                                sizeof(float))));
-            auto * cat = ggml_concat(g, state, input, 0);
-            return conv_tc(g, cat, prefix, 0, static_cast<int>(half), dilation, bias);
+        const bool fused = direct("dc.dec.conv_pre");
+        // Keep activated frames immediately before the overlap. The direct path
+        // activates the fresh input during gathering, so only activate its saved slice here.
+        auto history = [&](ggml_tensor * input, int64_t count, int64_t scale, float slope) {
+            const auto offset = input->ne[0] - count - overlap * scale;
+            auto * state = gr->input(GGML_TYPE_F32, count, input->ne[1]);
+            auto * next = ggml_cont(g, ggml_view_2d(g, input, count, input->ne[1], input->nb[1],
+                                                    static_cast<size_t>(offset) * sizeof(float)));
+            new_states.push_back(slope == 1.0F ? next : ggml_leaky_relu(g, next, slope, false));
+            return state;
+        };
+        auto conv = [&](ggml_tensor * input, const std::string & prefix, int dilation, int64_t scale,
+                        float pre = 1.0F, float post = 1.0F, ggml_tensor * residual = nullptr, bool bias = true) {
+            const auto * layer = fused ? &packed.at(prefix) : nullptr;
+            const auto kernel = layer ? layer->config.kernel_size : w(prefix + ".weight")->ne[0];
+            const int half = static_cast<int>((kernel - 1) * dilation / 2);
+            if (layer) {
+                auto config = layer->config;
+                config.dilation = dilation;
+                config.direct_config.pad_right = half;
+                config.direct_config.pre_slope = pre;
+                config.direct_config.post_slope = post;
+                return direct_conv(g, input, layer->weights, config, history(input, half, scale, pre), residual);
+            }
+            if (pre != 1.0F) input = ggml_leaky_relu(g, input, pre, false);
+            auto * state = history(input, half, scale, 1.0F);
+            auto * y = conv_tc(g, ggml_concat(g, state, input, 0), prefix, 0, half, dilation, bias);
+            if (post != 1.0F) y = ggml_leaky_relu(g, y, post, false);
+            return residual ? ggml_add(g, y, residual) : y;
         };
         auto * gvec = speaker_embedding(g, "dc", speaker_id);
         auto * cond = conv1x1_ct(g, gvec, "dc.dec.cond");
-        const int strides[4] = {8, 8, 2, 2};
-        if (direct("dc.dec.conv_pre")) {
-            // The same window through conv1d_direct. A leaky ReLU before a convolution is applied as its input is
-            // gathered (the state stays activated, as in the graph below); the one after convs1, the bias and the
-            // residual add of convs2 when the tile is stored. The states are taken in the same order as below.
-            auto state_of = [&](ggml_tensor * input, int64_t half, int64_t scale, float pre_slope) {
-                const int64_t length = input->ne[0];
-                const int64_t channels = input->ne[1];
-                auto * state = gr->input(GGML_TYPE_F32, half, channels);
-                auto * view = ggml_cont(g, ggml_view_2d(g, input, half, channels, input->nb[1],
-                                                        static_cast<size_t>(length - half - overlap * scale) *
-                                                            sizeof(float)));
-                new_states.push_back(pre_slope != 1.0F ? ggml_leaky_relu(g, view, pre_slope, false) : view);
-                return state;
-            };
-            auto conv = [&](ggml_tensor * input, const std::string & prefix, int dilation, int64_t scale, bool bias,
-                            float pre_slope, float post_slope, ggml_tensor * residual) {
-                const int64_t half = (packed.at(prefix).kernel - 1) * dilation / 2;
-                auto * state = state_of(input, half, scale, pre_slope);
-                return direct_conv(g, input, state, prefix, static_cast<int>(half), dilation, bias, pre_slope, post_slope,
-                                   residual);
-            };
-            auto * y = ggml_add(g, conv(x, "dc.dec.conv_pre", 1, 1, true, 1.0F, 1.0F, nullptr),
-                                ggml_reshape_2d(g, cond, 1, cond->ne[0]));
-            int64_t scale = 1;
-            for (int stage = 0; stage < 4; ++stage) {
-                const int64_t length = y->ne[0];
-                auto * state = state_of(y, 1, scale, 0.1F);
-                const auto prefix = "dc.dec.ups." + std::to_string(stage);
-                const int stride = strides[stage];
-                const int64_t crop = (packed.at(prefix).kernel - stride + 2 * stride) / 2;
-                auto * up = direct_conv_transpose(g, y, state, prefix, stride, 1, crop, length * stride, 0.1F);
-                scale *= stride;
-                ggml_tensor * sum = nullptr;
-                for (int block = 0; block < 3; ++block) {
-                    const auto rb = "dc.dec.resblocks." + std::to_string(stage * 3 + block);
-                    auto * xr = up;
-                    const int dilations[3] = {1, 3, 5};
-                    for (int c = 0; c < 3; ++c) {
-                        auto * t = conv(xr, rb + ".convs1." + std::to_string(c), dilations[c], scale, true, 0.1F, 0.1F,
-                                        nullptr);
-                        xr = conv(t, rb + ".convs2." + std::to_string(c), 1, scale, true, 1.0F, 1.0F, xr);
-                    }
-                    sum = sum ? ggml_add(g, sum, xr) : xr;
-                }
-                y = ggml_scale(g, sum, 1.0F / 3.0F);
-            }
-            y = conv(y, "dc.dec.conv_post", 1, scale, false, 0.01F, 1.0F, nullptr);
-            gr->output(y); // [N * 256, 1]
-            for (auto * state : new_states) {
-                gr->output(state);
-            }
-            gr->finish("GigaEdge TTS decoder");
-            decoder_states = new_states.size();
-            own_params(*gr);
-            decoder_graph = std::move(gr);
-            return *decoder_graph;
-        }
-        auto * y = ggml_add(g, streaming_conv(x, "dc.dec.conv_pre", 1, 1, true), ggml_reshape_2d(g, cond, 1, cond->ne[0]));
+        auto * y = ggml_add(g, conv(x, "dc.dec.conv_pre", 1, 1), ggml_reshape_2d(g, cond, 1, cond->ne[0]));
         int64_t scale = 1;
         for (int stage = 0; stage < 4; ++stage) {
-            auto * a = ggml_leaky_relu(g, y, 0.1F, false);
-            const int64_t length = a->ne[0];
-            const int64_t channels = a->ne[1];
-            auto * state = gr->input(GGML_TYPE_F32, 1, channels);
-            new_states.push_back(ggml_cont(g, ggml_view_2d(g, a, 1, channels, a->nb[1],
-                                                            static_cast<size_t>(length - 1 - overlap * scale) *
-                                                                sizeof(float))));
-            const auto prefix = "dc.dec.ups." + std::to_string(stage);
-            auto * kernel = w(prefix + ".weight"); // [K, Cout, Cin]
-            const int64_t K = kernel->ne[0];
-            const int stride = strides[stage];
-            const int64_t out_channels = kernel->ne[1];
-            const int64_t crop = (K - stride + 2 * stride) / 2; // the ONNX pads of the transposed convolution
-            auto * cat = ggml_pad_ext(g, ggml_concat(g, state, a, 0), 0, 1, 0, 0, 0, 0, 0, 0);
-            auto * up = ggml_conv_transpose_1d(g, kernel, ggml_cont(g, cat), stride, 0, 1);
-            const int64_t full = up->ne[0];
-            up = ggml_reshape_2d(g, up, full, out_channels);
-            up = ggml_cont(g, ggml_view_2d(g, up, length * stride, out_channels, up->nb[1],
-                                           static_cast<size_t>(crop) * sizeof(float)));
-            up = bias_tc(g, up, prefix + ".bias");
+            const int stride = kUpsampleStrides[stage];
+            const auto length = y->ne[0];
+            ggml_tensor * up;
+            if (fused) {
+                const auto & layer = upsamplers[stage];
+                auto * state = history(y, 1, scale, 0.1F);
+                core::ModuleBuildContext ctx{g, nullptr, backend_type};
+                const auto input = core::wrap_tensor(y, core::TensorShape::from_dims({1, y->ne[1], length}));
+                const auto previous = core::wrap_tensor(state, core::TensorShape::from_dims({1, y->ne[1], 1}));
+                up = modules::ConvTranspose1dModule(layer.config).build_with_history(
+                    ctx, input, layer.weights, previous).tensor;
+            } else {
+                auto * a = ggml_leaky_relu(g, y, 0.1F, false);
+                auto * state = history(a, 1, scale, 1.0F);
+                const auto prefix = "dc.dec.ups." + std::to_string(stage);
+                auto * kernel = w(prefix + ".weight");
+                const auto crop = (kernel->ne[0] + stride) / 2;
+                auto * cat = ggml_pad_ext(g, ggml_concat(g, state, a, 0), 0, 1, 0, 0, 0, 0, 0, 0);
+                up = ggml_conv_transpose_1d(g, kernel, ggml_cont(g, cat), stride, 0, 1);
+                up = ggml_reshape_2d(g, up, up->ne[0], kernel->ne[1]);
+                up = ggml_cont(g, ggml_view_2d(g, up, length * stride, kernel->ne[1], up->nb[1],
+                                               static_cast<size_t>(crop) * sizeof(float)));
+                up = bias_tc(g, up, prefix + ".bias");
+            }
             scale *= stride;
             ggml_tensor * sum = nullptr;
             for (int block = 0; block < 3; ++block) {
@@ -924,25 +848,20 @@ struct GigaEdgeAcoustic::State {
                 auto * xr = up;
                 const int dilations[3] = {1, 3, 5};
                 for (int c = 0; c < 3; ++c) {
-                    auto * t = ggml_leaky_relu(g, xr, 0.1F, false);
-                    t = streaming_conv(t, rb + ".convs1." + std::to_string(c), dilations[c], scale, true);
-                    t = ggml_leaky_relu(g, t, 0.1F, false);
-                    t = streaming_conv(t, rb + ".convs2." + std::to_string(c), 1, scale, true);
-                    xr = ggml_add(g, t, xr);
+                    auto * t = conv(xr, rb + ".convs1." + std::to_string(c), dilations[c], scale, 0.1F, 0.1F);
+                    xr = conv(t, rb + ".convs2." + std::to_string(c), 1, scale, 1.0F, 1.0F, xr);
                 }
                 sum = sum ? ggml_add(g, sum, xr) : xr;
             }
             y = ggml_scale(g, sum, 1.0F / 3.0F);
         }
-        y = ggml_leaky_relu(g, y, 0.01F, false);
-        y = streaming_conv(y, "dc.dec.conv_post", 1, scale, false);
+        y = conv(y, "dc.dec.conv_post", 1, scale, 0.01F, 1.0F, nullptr, false);
         gr->output(y); // [N * 256, 1]
         for (auto * state : new_states) {
             gr->output(state);
         }
         gr->finish("GigaEdge TTS decoder");
         decoder_states = new_states.size();
-        own_params(*gr);
         decoder_graph = std::move(gr);
         return *decoder_graph;
     }
@@ -994,25 +913,30 @@ GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> asse
         if (use_direct && packable(tensor.name) && tensor.shape.size() == 3) {
             const auto prefix = tensor.name.substr(0, tensor.name.size() - 7);
             const auto values = source.require_f32(tensor.name);
-            State::PackedConv pc;
-            std::vector<float> packed;
+            const auto & shape = tensor.shape;
             if (prefix.rfind("dc.dec.ups.", 0) == 0) {
-                const int strides[4] = {8, 8, 2, 2};
                 const int stage = std::stoi(prefix.substr(11));
-                pc.in_channels = tensor.shape[0]; // ConvTranspose1d [IC, OC, K]
-                pc.out_channels = tensor.shape[1];
-                pc.kernel = tensor.shape[2];
-                packed = modules::conv1d_direct::pack_transposed_weight(values.data(), pc.in_channels, pc.out_channels,
-                                                                         pc.kernel, strides[stage]);
+                auto & layer = s.upsamplers.at(stage);
+                const int stride = kUpsampleStrides[stage];
+                // One history frame and one right zero frame, then the export's centered crop.
+                const auto crop = (shape[2] + stride) / 2;
+                layer.config = {shape[0], shape[1], shape[2], stride};
+                layer.config.impl = modules::ConvTranspose1dImpl::Direct;
+                auto & direct = layer.config.direct_config;
+                direct.isa = s.direct_isa;
+                direct.pad_right = 1;
+                direct.crop_left = crop;
+                direct.crop_right = shape[2] + stride - crop;
+                direct.pre_slope = 0.1F;
+                layer.weights = modules::binding::conv_transpose1d_from_f32(*s.store, values, layer.config);
             } else {
-                pc.out_channels = tensor.shape[0]; // Conv1d [OC, IC, K]
-                pc.in_channels = tensor.shape[1];
-                pc.kernel = tensor.shape[2];
-                packed = modules::conv1d_direct::pack_weight(values.data(), pc.out_channels, pc.in_channels, pc.kernel);
+                auto & layer = s.packed[prefix];
+                layer.config = {shape[1], shape[0], shape[2]};
+                layer.config.impl = modules::Conv1dImpl::Direct;
+                layer.config.use_bias = prefix != "dc.dec.conv_post";
+                layer.config.direct_config.isa = s.direct_isa;
+                layer.weights = modules::binding::conv1d_from_f32(*s.store, values, layer.config);
             }
-            const auto count = static_cast<int64_t>(packed.size());
-            pc.weight = s.store->make_f32(core::TensorShape::from_dims({count}), std::move(packed)).tensor;
-            s.packed.emplace(prefix, pc);
             continue;
         }
         if (tensor.name.rfind("ft.enc_p.bert_tp.", 0) == 0 || tensor.name.rfind("pp.LSTM", 0) == 0 ||
@@ -1030,6 +954,18 @@ GigaEdgeAcoustic::GigaEdgeAcoustic(std::shared_ptr<const GigaEdgeTtsAssets> asse
                                                                          : assets::TensorStorageType::Native,
                                                             tensor.shape)
                                            .tensor);
+    }
+    if (use_direct) {
+        for (auto & [prefix, layer] : s.packed) {
+            if (layer.config.use_bias)
+                layer.weights.bias = core::wrap_tensor(s.w(prefix + ".bias"),
+                                                       core::TensorShape::from_dims({layer.config.out_channels}));
+        }
+        for (size_t i = 0; i < s.upsamplers.size(); ++i) {
+            auto & layer = s.upsamplers[i];
+            layer.weights.bias = core::wrap_tensor(s.w("dc.dec.ups." + std::to_string(i) + ".bias"),
+                                                   core::TensorShape::from_dims({layer.config.out_channels}));
+        }
     }
     s.store->upload();
     s.gru_text_w = source.require_f32("ft.enc_p.bert_tp.gru.GRU.W");

@@ -779,6 +779,36 @@ std::vector<float> pack_weight(const float * weight, int64_t out_channels, int64
     return out;
 }
 
+bool uses_transposed_lanes(Isa isa, int64_t stride) {
+    return stride > 0 && kLanes % stride == 0 && (isa != Isa::Avx2 || 8 % stride == 0);
+}
+
+std::vector<float> pack_transposed_weight(const float * weight, int64_t in_channels, int64_t out_channels,
+                                          int64_t kernel, int64_t stride, Isa isa) {
+    if (uses_transposed_lanes(isa, stride))
+        return pack_transposed_weight(weight, in_channels, out_channels, kernel, stride);
+
+    // Pack one stride-one output channel per phase when SIMD lanes cannot repeat the stride.
+    if (stride <= 0 || kernel <= 0 || kernel % stride != 0)
+        throw std::invalid_argument("Direct polyphase convolution requires a kernel divisible by the stride");
+    const auto taps = kernel / stride;
+    const auto groups = (out_channels * stride + kGroup - 1) / kGroup;
+    std::vector<float> packed(groups * in_channels * taps * kGroup, 0.0F);
+    for (int64_t oc = 0; oc < out_channels; ++oc) {
+        for (int64_t ic = 0; ic < in_channels; ++ic) {
+            const auto * w = weight + (ic * out_channels + oc) * kernel;
+            for (int64_t k = 0; k < kernel; ++k) {
+                const auto channel = oc * stride + k % stride;
+                // Cross-correlation reads the oldest input first.
+                const auto tap = taps - 1 - k / stride;
+                const auto row = (channel / kGroup * in_channels + ic) * taps + tap;
+                packed[row * kGroup + channel % kGroup] = w[k];
+            }
+        }
+    }
+    return packed;
+}
+
 std::vector<float> pack_transposed_weight(const float * weight, int64_t in_channels, int64_t out_channels,
                                           int64_t kernel, int64_t stride) {
     if (stride <= 0 || kLanes % stride != 0) {
@@ -825,7 +855,7 @@ ggml_tensor * conv(ggml_context * ctx, ggml_tensor * x, ggml_tensor * state, ggm
     int64_t weights = 0;
     const int64_t groups = (p.out_channels + kGroup - 1) / kGroup;
     if (p.transposed) {
-        if (p.stride <= 0 || kLanes % p.stride != 0 || (p.isa == Isa::Avx2 && 8 % p.stride != 0)) {
+        if (!uses_transposed_lanes(p.isa, p.stride)) {
             throw std::runtime_error("conv1d_direct: unsupported transposed stride");
         }
         const int64_t full = (S + x->ne[0] + p.pad_right - 1) * p.stride + p.kernel;

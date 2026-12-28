@@ -16,6 +16,9 @@ struct Conv1dDirectConfig {
     // Extra zero frames gathered in addition to symmetric padding.
     int64_t pad_left = 0;
     int64_t pad_right = 0;
+    // Leaky ReLU on fresh input and on the biased result before residual addition.
+    float pre_slope = 1.0F;
+    float post_slope = 1.0F;
 };
 
 struct Conv1dConfig {
@@ -49,6 +52,11 @@ public:
         const core::TensorValue & input,
         const Conv1dWeights & weights) const;
 
+    // Direct, channels-first, single sequence. History is already activated.
+    core::TensorValue build_with_history(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+        const Conv1dWeights & weights, const std::optional<core::TensorValue> & history,
+        const std::optional<core::TensorValue> & residual = std::nullopt) const;
+
     // ChannelsLast uses [batch, frames, channels] for activations only.
     core::TensorValue build(core::ModuleBuildContext & ctx, const core::TensorValue & input,
         const Conv1dWeights & weights, Conv1dLayout layout) const;
@@ -57,7 +65,7 @@ public:
 
 private:
     core::TensorValue build_direct(core::ModuleBuildContext & ctx, ggml_tensor * x,
-        const Conv1dWeights & weights) const;
+        const Conv1dWeights & weights, ggml_tensor * history, ggml_tensor * residual) const;
 
     Conv1dConfig config_;
 };
@@ -330,6 +338,16 @@ private:
     DepthwiseConv2dConfig config_;
 };
 
+enum class ConvTranspose1dImpl { Default, Direct };
+
+struct ConvTranspose1dDirectConfig {
+    conv1d_direct::Isa isa = conv1d_direct::Isa::Off;
+    int64_t pad_right = 0;  // zero input frames after the current sequence
+    int64_t crop_left = 0;  // extra output samples removed in addition to symmetric padding
+    int64_t crop_right = 0;
+    float pre_slope = 1.0F;
+};
+
 struct ConvTranspose1dConfig {
     int64_t in_channels = 0;
     int64_t out_channels = 0;
@@ -338,6 +356,8 @@ struct ConvTranspose1dConfig {
     int padding = 0;
     int dilation = 1;
     bool use_bias = true;
+    ConvTranspose1dImpl impl = ConvTranspose1dImpl::Default;
+    ConvTranspose1dDirectConfig direct_config{};
 };
 
 struct ConvTranspose1dWeights {
@@ -361,6 +381,10 @@ public:
         core::ModuleBuildContext & ctx,
         const core::TensorValue & input,
         const ConvTranspose1dWeights & weights) const;
+
+    // Direct paths consume caller-selected input history without updating it.
+    core::TensorValue build_with_history(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+        const ConvTranspose1dWeights & weights, const std::optional<core::TensorValue> & history) const;
 
     // ChannelsLast uses [batch, frames, channels] for activations only.
     core::TensorValue build(core::ModuleBuildContext & ctx, const core::TensorValue & input,

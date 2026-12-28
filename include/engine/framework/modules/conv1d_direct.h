@@ -59,6 +59,11 @@ std::vector<float> pack_weight(const float * weight, int64_t out_channels, int64
 std::vector<float> pack_transposed_weight(const float * weight, int64_t in_channels, int64_t out_channels,
                                           int64_t kernel, int64_t stride);
 
+// Binding and graph construction must use the same session ISA and stride.
+bool uses_transposed_lanes(Isa isa, int64_t stride);
+std::vector<float> pack_transposed_weight(const float * weight, int64_t in_channels, int64_t out_channels,
+                                          int64_t kernel, int64_t stride, Isa isa);
+
 struct Params {
     int64_t in_channels = 0;
     int64_t out_channels = 0;
