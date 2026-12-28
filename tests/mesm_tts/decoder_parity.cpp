@@ -39,14 +39,6 @@ int64_t integer(const Value & value) {
 Value number(double v) { return Value::make_number(v); }
 Value string(const std::string & v) { return Value::make_string(v); }
 
-double tolerance(const std::string & trace) {
-    if (trace == "front" || trace == "scalar0" || trace == "scalar1") return 2.0e-4;
-    if (trace == "up") return 1.0e-3;
-    if (trace == "init" || trace == "up64") return 2.0e-3;
-    if (trace.rfind("block", 0) == 0) return 4.0e-3;
-    return 8.0e-3;
-}
-
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -58,9 +50,9 @@ int main(int argc, char ** argv) {
         const fs::path fixtures = fs::u8path(argv[2]), output = fs::u8path(argv[3]);
         require(!fs::exists(output), "choose a fresh native output directory");
         fs::create_directories(output);
-        auto source = engine::assets::open_tensor_source(fs::u8path(argv[1]));
+        auto model = load_assets(fs::u8path(argv[1]));
         engine::core::ExecutionContext execution({engine::core::BackendType::Cpu, 0, 1});
-        Decoder decoder(*source, execution);
+        Decoder decoder(*model, execution);
         const auto manifest = json::parse_file(fixtures / "cases.json");
         const auto & cases = manifest.require("cases").as_array();
         require(!cases.empty(), "empty fixture manifest");
@@ -85,46 +77,35 @@ int main(int argc, char ** argv) {
             input.hidden = read(fixtures / traces.at("hidden").require("file").as_string(),
                                 static_cast<size_t>(traces.at("hidden").require("count").as_number()));
             const auto result = decoder.run(input);
-            require(result.frames == frames, "frame mismatch");
-            Value::Array trace_reports;
-            // Fixed pipeline order keeps the reported failure at the earliest diverging stage.
-            static const std::vector<std::string> kDecoderTraces{
-                "front", "up", "scalar0", "scalar1", "init", "block0", "block1", "block2",
-                "up64", "head_in", "head0", "head1", "head2", "head3", "head_out"};
-            for (const auto & trace : kDecoderTraces) {
-                const auto entry = traces.find(trace);
-                if (entry == traces.end()) continue;
-                const auto & meta = entry->second;
-                const auto expected = read(fixtures / meta.require("file").as_string(),
-                                           static_cast<size_t>(meta.require("count").as_number()));
-                const auto found = result.traces.find(trace);
-                require(found != result.traces.end(), "missing native trace " + trace);
-                {
-                    const auto dump = output / (id + "_" + trace + ".native.f32");
-                    std::ofstream stream(dump, std::ios::binary);
-                    stream.write(reinterpret_cast<const char *>(found->second.data()),
-                                 static_cast<std::streamsize>(found->second.size() * sizeof(float)));
-                }
-                require(found->second.size() == expected.size(), "trace size mismatch: " + trace);
-                double max_error = 0.0, sum_error = 0.0;
-                for (size_t i = 0; i < expected.size(); ++i) {
-                    const double error = std::fabs(static_cast<double>(expected[i]) - found->second[i]);
+            Value::Array outputs;
+            const auto check = [&](const Value & meta, const std::string & name, const std::vector<float> & actual,
+                                   double tolerance) {
+                const auto count = actual.size();
+                require(count && meta.require("count").as_i64() == static_cast<int64_t>(count),
+                        "size mismatch: " + name);
+                const auto expected = read(fixtures / meta.require("file").as_string(), count);
+                require(expected.size() == count, "fixture size mismatch: " + name);
+                double max_error = 0.0;
+                for (size_t i = 0; i < count; ++i) {
+                    const double error = std::fabs(static_cast<double>(expected[i]) - actual[i]);
+                    require(std::isfinite(error), "nonfinite output: " + name);
                     max_error = std::max(max_error, error);
-                    sum_error += error;
                 }
-                require(std::isfinite(max_error), "nonfinite native trace " + trace);
-                require(max_error <= tolerance(trace), "trace parity lost: " + trace + " max error " +
-                    std::to_string(max_error));
-                trace_reports.push_back(Value::make_object({{"trace", string(trace)},
-                    {"max_abs_error", number(max_error)},
-                    {"mean_abs_error", number(sum_error / expected.size())}}));
-            }
+                require(max_error <= tolerance, name + " max error " + std::to_string(max_error));
+                outputs.push_back(Value::make_object({{"name", string(name)}, {"max_abs_error", number(max_error)}}));
+            };
+            require(result.frames == frames, "frame mismatch");
+            check(traces.at("head_out"), "head", result.head, 8.0e-3);
+            check(item.require("vocoder").require("q5"), "f0", result.f0, 8.0e-3);
+            const auto builds = decoder.graph_builds();
             const auto replay = decoder.run(input);
-            require(replay.frames == result.frames && replay.head == result.head, "replay changed output");
+            require(decoder.graph_builds() == builds, "identical decoder input rebuilt its graph");
+            require(replay.frames == result.frames && replay.head == result.head && replay.f0 == result.f0 &&
+                    replay.head_scalar == result.head_scalar && replay.energy == result.energy && replay.trunk == result.trunk, "replay changed output");
             reports.push_back(Value::make_object({{"id", string(id)},
                 {"frames", number(static_cast<double>(result.frames))},
                 {"graph_builds", number(static_cast<double>(decoder.graph_builds()))},
-                {"traces", Value::make_array(std::move(trace_reports))}}));
+                {"outputs", Value::make_array(std::move(outputs))}}));
             std::cerr << id << ": frames=" << result.frames << " ok\n";
         }
         const auto text = json::stringify(Value::make_object({

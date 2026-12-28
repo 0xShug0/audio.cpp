@@ -41,18 +41,6 @@ int64_t integer(const Value & value) {
 Value number(double v) { return Value::make_number(v); }
 Value string(const std::string & v) { return Value::make_string(v); }
 
-// Per-stage max-abs-error ceilings. The native graph reorders fp32 reductions
-// (LN, matmul accumulation, tap-summed depthwise convolution) relative to
-// onnxruntime, so parity is bounded rather than bit-exact.
-double tolerance(const std::string & trace) {
-    if (trace == "emb_ln" || trace == "in_proj") return 2.0e-4;
-    if (trace.rfind("layer", 0) == 0 || trace == "mlp_ln" || trace == "proj_ln") return 1.0e-3;
-    if (trace == "mlp_out" || trace == "proj_out" || trace == "dur_proj") return 1.0e-3;
-    if (trace.rfind("wnet", 0) == 0 || trace == "lstm_norm" || trace == "dur_sums") return 2.0e-3;
-    if (trace == "features" || trace == "hidden") return 4.0e-3;
-    throw std::runtime_error("unknown trace " + trace);
-}
-
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -64,9 +52,9 @@ int main(int argc, char ** argv) {
         const fs::path fixtures = fs::u8path(argv[2]), output = fs::u8path(argv[3]);
         require(!fs::exists(output), "choose a fresh native output directory");
         fs::create_directories(output);
-        auto source = engine::assets::open_tensor_source(fs::u8path(argv[1]));
+        auto model = load_assets(fs::u8path(argv[1]));
         engine::core::ExecutionContext execution({engine::core::BackendType::Cpu, 0, 1});
-        TextSide text_side(*source, execution);
+        TextSide text_side(*model, execution);
         const auto manifest = json::parse_file(fixtures / "cases.json");
         const auto & cases = manifest.require("cases").as_array();
         require(!cases.empty(), "empty fixture manifest");
@@ -95,73 +83,55 @@ int main(int argc, char ** argv) {
                 rejected_inputs = 4;
             }
             auto result = text_side.run(input);
-            for (const auto & trace : result.traces) {
-                std::ofstream dump(output / (id + ".native_" + trace.first + ".f32"), std::ios::binary);
-                dump.write(reinterpret_cast<const char *>(trace.second.data()),
-                           static_cast<std::streamsize>(trace.second.size() * sizeof(float)));
-            }
-            {
-                std::ofstream ddump(output / (id + ".native_durations.i64"), std::ios::binary);
-                ddump.write(reinterpret_cast<const char *>(result.durations.data()),
-                            static_cast<std::streamsize>(result.durations.size() * sizeof(int64_t)));
-            }
-            Value::Array trace_reports;
-            const auto & traces = item.require("traces").as_object();
-            for (const auto & entry : traces) {
-                const auto & trace = entry.first;
-                // The shared manifest also carries decoder traces this port does not produce.
-                static const std::set<std::string> kTextSideTraces{
-                    "emb_ln", "in_proj", "layer1_attn", "layer1_out", "layer2_attn", "layer2_out",
-                    "layer3_attn", "layer3_out", "mlp_ln", "proj_ln", "mlp_out", "proj_out",
-                    "wnet1_out", "wnet2_out", "wnet3_out", "wnet4_out", "lstm_norm", "dur_sums",
-                    "dur_proj", "features", "hidden"};
-                if (kTextSideTraces.find(trace) == kTextSideTraces.end()) continue;
-                const auto & meta = entry.second;
+            Value::Array outputs;
+            const auto check = [&](const Value & meta, const std::string & name, const std::vector<float> & actual,
+                                   double tolerance) {
+                const auto count = actual.size();
+                require(count && meta.require("count").as_i64() == static_cast<int64_t>(count),
+                        "size mismatch: " + name);
                 const auto expected = read(fixtures / meta.require("file").as_string());
-                require(expected.size() == static_cast<size_t>(meta.require("count").as_number()), "bad fixture count");
-                const auto found = result.traces.find(trace);
-                require(found != result.traces.end(), "missing native trace " + trace);
-                require(found->second.size() == expected.size(), "trace size mismatch: " + trace);
-                double max_error = 0.0, sum_error = 0.0;
-                for (size_t i = 0; i < expected.size(); ++i) {
-                    const double error = std::fabs(static_cast<double>(expected[i]) - found->second[i]);
+                require(expected.size() == count, "fixture size mismatch: " + name);
+                double max_error = 0.0;
+                for (size_t i = 0; i < count; ++i) {
+                    const double error = std::fabs(static_cast<double>(expected[i]) - actual[i]);
+                    require(std::isfinite(error), "nonfinite output: " + name);
                     max_error = std::max(max_error, error);
-                    sum_error += error;
                 }
-                require(std::isfinite(max_error), "nonfinite native trace " + trace);
-                require(max_error <= tolerance(trace), "trace parity lost: " + trace + " max error " +
-                    std::to_string(max_error));
-                trace_reports.push_back(Value::make_object({{"trace", string(trace)},
-                    {"max_abs_error", number(max_error)},
-                    {"mean_abs_error", number(sum_error / expected.size())}}));
+                require(max_error <= tolerance, name + " max error " + std::to_string(max_error));
+                outputs.push_back(Value::make_object({{"name", string(name)}, {"max_abs_error", number(max_error)}}));
+            };
+            const auto & traces = item.require("traces").as_object();
+            const bool phonon = model->architecture == Architecture::Phonon;
+            check(traces.at(phonon ? "proj_ln" : "features"), "features", result.features, phonon ? 1.0e-3 : 4.0e-3);
+            check(traces.at("hidden"), "hidden", result.hidden, 4.0e-3);
+            if (phonon) {
+                check(traces.at("hidden_pre"), "hidden_pre", result.hidden_pre, 4.0e-3);
+                check(traces.at("timing"), "timing", result.timing, 1.0e-5);
+                const auto & indices = item.require("frame_index").as_array();
+                require(indices.size() == result.frame_index.size(), "frame index count mismatch");
+                for (size_t i = 0; i < indices.size(); ++i)
+                    require(integer(indices[i]) == result.frame_index[i], "frame index mismatch");
             }
-            require(result.frames == integer(item.require("frames")), "frame count mismatch: native " +
-                std::to_string(result.frames) + " expected " + std::to_string(integer(item.require("frames"))));
-            // Phonon fixtures carry the regulator timing channels as a trace;
-            // the native result exposes them as a field.
-            if (const auto timing = traces.find("timing"); timing != traces.end() && !result.timing.empty()) {
-                const auto & meta = timing->second;
-                const auto expected_timing = read(fixtures / meta.require("file").as_string());
-                require(expected_timing.size() == result.timing.size(), "timing size mismatch");
-                double timing_error = 0.0;
-                for (size_t i = 0; i < expected_timing.size(); ++i)
-                    timing_error = std::max(timing_error,
-                        static_cast<double>(std::fabs(expected_timing[i] - result.timing[i])));
-                require(timing_error <= 1.0e-5, "timing parity lost: max error " + std::to_string(timing_error));
-            }
+            require(result.frames == integer(item.require("frames")), "frame count mismatch");
             const auto & durations = item.require("durations").as_array();
             require(durations.size() == result.durations.size(), "duration count mismatch");
             for (size_t i = 0; i < durations.size(); ++i)
                 require(integer(durations[i]) == result.durations[i], "duration mismatch");
             // The same inputs on the same prepared graphs must be deterministic.
+            const auto builds = text_side.graph_builds();
             const auto replay = text_side.run(input);
+            require(builds == text_side.graph_builds(), "identical text rebuilt its graphs");
             require(replay.frames == result.frames && replay.durations == result.durations &&
                 replay.features == result.features && replay.hidden == result.hidden, "replay changed output");
+            text_side.reset();
+            const auto restored = text_side.run(input);
+            require(restored.durations == result.durations && restored.features == result.features &&
+                    restored.hidden == result.hidden, "reset changed text output");
             reports.push_back(Value::make_object({{"id", string(id)},
                 {"tokens", number(static_cast<double>(input.ids.size()))},
                 {"frames", number(static_cast<double>(result.frames))},
                 {"graph_builds", number(static_cast<double>(text_side.graph_builds()))},
-                {"traces", Value::make_array(std::move(trace_reports))}}));
+                {"outputs", Value::make_array(std::move(outputs))}}));
             std::cerr << id << ": tokens=" << input.ids.size() << " frames=" << result.frames << " ok\n";
         }
         const auto text = json::stringify(Value::make_object({

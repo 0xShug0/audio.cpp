@@ -16,8 +16,7 @@ stage-by-stage against onnxruntime.
 | `mesm_tts` | TTS | en | Heart v2f, v2f_lite, v2g; 9 Phonon voices | local GGUF FP32/F16/Q8 |
 
 One GGUF per variant/voice (12-33 MB); a build serves every variant — the
-session detects the variant from marker weights and infers widths from the
-weight shapes. There is no model-manager package yet: convert the pinned
+converter records the architecture and head depth in the package. There is no model-manager package yet: convert the pinned
 export yourself (below).
 
 ## Build and convert
@@ -40,10 +39,8 @@ python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
     --output models/mesm-tts/mesm-phonon-trevor-f32.gguf
 ```
 
-`--type orig|f16|q8_0` (default `orig`) only changes weight *storage* — the
-session dequantizes at load, so the math is identical (see Quantized
-packages). The converter embeds the conversion manifest and, for the Phonon
-voices, the per-voice gain/join metadata from the upstream `voices.json`.
+The converter embeds the voice gain and, for Phonon, the sentence join settings
+from upstream `voices.json`. Existing packages remain compatible.
 
 ## Quick Start
 
@@ -59,7 +56,7 @@ audiocpp_cli --task tts --family mesm_tts \
     --out trevor.wav
 ```
 
-Long text is split into sentences (then into <=510-codepoint phoneme chunks
+Long text is split into sentences (then into <=500-codepoint phoneme chunks
 that fit the 512-position window) and synthesized in order. Raw text goes
 through espeak-ng; supplying upstream misaki phonemes instead bypasses G2P:
 
@@ -69,7 +66,7 @@ audiocpp_cli --task tts --family mesm_tts \
     --request-option 'phonemes=["hɛl oʊ wɜɹld"]' --out out.wav
 ```
 
-Synthesis runs at 20-25x realtime on an ordinary CPU (see Speed). The model
+The model
 draws its own excitation noise, so two runs differ slightly in the noisy
 parts; `--seed` makes a run reproducible.
 
@@ -98,7 +95,7 @@ v2g a structurally distinct re-export.
 
 | option | type | default | meaning |
 |---|---|---|---|
-| `phonemes` | string_list | — | prephonemized misaki English strings, one per sentence; bypasses G2P and chunking |
+| `phonemes` | string_list | — | prephonemized misaki English strings, one per sentence, up to 510 vocabulary symbols each; bypasses G2P and chunking |
 | `language` | string | `en` | English only (`en`, `en-us`, `en-GB`) |
 | `speed` | float | `1` | speech rate multiplier; finite and positive |
 | `seed` | int | random | vocoder noise seed |
@@ -109,17 +106,12 @@ v2g a structurally distinct re-export.
   misaki 0.9.4 G2P: numbers and abbreviations can differ from Kokoro ("Dr."
   is pronounced "doctor", "1990" may be read as "nineteen hundred"), worth
   roughly 1 pp WER.
-- Phonon multi-sentence input concatenates the sentences directly; the
-  upstream inter-sentence join rule is not applied because its reference
-  implementation (the upstream `web/pv/flow.mjs`) is unavailable. The
-  coefficients ship in the GGUF sidecar for a later increment.
+- Phonon adjusts silence and fades between sentences using each voice’s join settings.
 
 ## Quantized packages
 
-The converter takes `--type orig|f16|q8_0` (default `orig`). The non-`orig`
-types only change weight *storage* — the session dequantizes at load, so the
-audio is unchanged and the packages are a disk/memory-footprint choice, not a
-speed choice.
+The converter accepts `--type orig|f16|q8_0` (default `orig`). Smaller packages
+are dequantized at load time. Rounding can change the waveform and duration.
 
 | package | Heart v2f | Phonon (typical) | notes |
 |---|---:|---:|---|
@@ -129,22 +121,3 @@ speed choice.
 
 There is no Q4 package: under the framework's quantization policy Q4_K would
 qualify almost nothing here and produce a file *larger* than q8_0.
-
-## Speed
-
-Ryzen 7 5800X, 8 threads, Release build, seed 42, the five-sentence bench set
-(lighthouse passage through "Hello.", ~35 s of audio per config). Mean
-realtime factor (higher is better), measured with the ggml graph runtime:
-
-| variant | CPU | Vulkan |
-|---|---:|---:|
-| Heart v2f (fp32) | 19.9x | 19.0x |
-| Heart v2g | 21.9x | 23.1x |
-| Phonon (bryony, fp32) | 25.0x | 21.4x |
-
-Vulkan lands in the same range as CPU for this family: the graphs are small
-and bandwidth-light, so dispatch overhead offsets the kernel win (v2g flips
-slightly ahead on Vulkan; Phonon stays slightly behind). All variants
-synthesize comfortably faster than realtime on ordinary CPUs. `--metrics`
-prints per-request RTF, and with `--log` the timing log reports
-`session.wall_ms` per request.

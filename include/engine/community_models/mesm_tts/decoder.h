@@ -1,10 +1,9 @@
 #pragma once
 
-#include "engine/framework/assets/tensor_source.h"
+#include "engine/community_models/mesm_tts/assets.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,8 +13,8 @@ namespace engine::community_models::mesm_tts {
 // mesm-tts decoder: the frame-level stages between the text side and the
 // vocoder (frame expansion, trunk, 2x upsample with the scalar heads, ConvNeXt
 // head). One build serves v2f/v2f_lite, v2g and the Phonon voices: widths are
-// inferred from the weight shapes and the variant is selected by marker
-// weights. This component does not implement a TTS session or register a model
+// inferred from the weight shapes and the package declares the architecture.
+// This component does not implement a TTS session or register a model
 // family.
 struct DecoderInput {
     // v2f: [frames, 512] / [frames, 192] row-major — the text side gathers to
@@ -52,14 +51,11 @@ struct DecoderResult {
     // the carved vocoder consumes it as a boundary tensor).
     std::vector<float> trunk;
     int64_t frames = 0;
-    // Intermediate activations, for parity validation.
-    std::map<std::string, std::vector<float>> traces;
 };
 
 class Decoder {
   public:
-    Decoder(const assets::TensorSource & source, const core::ExecutionContext & execution,
-            bool retain_traces = true);
+    Decoder(const ModelAssets & model, const core::ExecutionContext & execution);
     ~Decoder();
     Decoder(const Decoder &) = delete;
     Decoder & operator=(const Decoder &) = delete;

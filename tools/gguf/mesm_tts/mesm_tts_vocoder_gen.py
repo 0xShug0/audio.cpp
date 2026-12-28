@@ -10,11 +10,10 @@ tables the C++ runtime in src/community_models/mesm_tts/vocoder.cpp
 interprets. Matrices and vectors live in the GGUF under their semantic names;
 small structural scalars and index vectors are emitted inline.
 
-One run over both exports emits both programs (namespaced) plus the shared
-interpreter types and a VocProgram descriptor per variant.
+Generate all three graph descriptions together, including the Phonon boundary inputs.
 
 usage: mesm_tts_vocoder_gen.py --input v2f_noint8.onnx --input v2g_noint8.onnx \
-           --output vocoder_program.h
+           --input trevor.onnx --output vocoder_program.h
 """
 import argparse
 import sys
@@ -207,14 +206,15 @@ def main() -> int:
     lines.append("")
     lines.append("struct VocConstTable { int id; const char * gguf; VocDType type; int count; const void * inline_data; uint8_t rank; int64_t dims[4]; };")
     lines.append("")
+    inputs = list(dict.fromkeys(key for variant in VARIANTS.values() for key in variant["leaves"]))
+    lines.append("struct VocInputIds { int " + ", ".join(inputs) + "; };")
+    lines.append("")
     lines.append("// One carved dataflow program; vocoder.cpp picks the variant's table set.")
     lines.append("struct VocProgram {")
     lines.append("    const VocNode * nodes;")
     lines.append("    const VocConstTable * consts;")
     lines.append("    int node_count, const_count, tensor_count, out_waveform;")
-    lines.append("    const int * input_ids;            // boundary tensor ids, in input_names order")
-    lines.append("    const char * const * input_names; // stable names vocoder.cpp binds by")
-    lines.append("    int input_count;")
+    lines.append("    VocInputIds inputs;")
     lines.append("};")
     lines.append("")
 
@@ -364,20 +364,11 @@ def main() -> int:
         lines.append(f"constexpr int kVocTensorCount = {len(ids)};")
         lines.append(f"constexpr int kVocOut_waveform = {vid('waveform')};")
         lines.append("")
-        lines.append("// Input tensor ids (boundary tensors), in input_names order.")
-        for iname in leaves:
-            lines.append(f"constexpr int kVocIn_{iname} = {vid(leaves[iname])};")
-        lines.append("")
-        lines.append("static constexpr const char * kVocInputNames[] = {"
-                     + ", ".join(f'"{n}"' for n in leaves) + "};")
-        lines.append("static constexpr int kVocInputIds[] = {"
-                     + ", ".join(f"kVocIn_{n}" for n in leaves) + "};")
-        lines.append("")
         lines.append("constexpr VocProgram kProgram = {")
         lines.append("    kVocNodes, kVocConsts,")
         lines.append("    kVocNodeCount, kVocConstCount, kVocTensorCount, kVocOut_waveform,")
-        lines.append("    kVocInputIds, kVocInputNames,")
-        lines.append(f"    {len(leaves)},")
+        ids_by_name = (str(vid(leaves[key])) if key in leaves else "-1" for key in inputs)
+        lines.append("    {" + ", ".join(ids_by_name) + "},")
         lines.append("};")
         lines.append("")
         lines.append(f"}}  // namespace prog_{variant}")

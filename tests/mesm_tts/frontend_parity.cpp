@@ -27,15 +27,18 @@ void check_sentences() {
         {"In 1990, the city spent $5 million on 21st-century, well-known projects.",
          {"In 1990, the city spent $5 million on 21st-century, well-known projects."}},
         {"Dr. Smith said: \"I can't go - it's 1,250 miles away.\"",
-         {"Dr.", "Smith said: \"I can't go - it's 1,250 miles away.\""}},
+         {"Dr. Smith said: \"I can't go - it's 1,250 miles away.\""}},
         {"Hello.", {"Hello."}},
+        {"J. R. R. Tolkien. Next.", {"J. R. R. Tolkien.", "Next."}},
+        {"U.S. Army.  Next.", {"U.S. Army.", "Next."}},
+        {"“Stop!” He paused.", {"“Stop!”", "He paused."}},
         {"First. Second! Third? Fourth… Fifth",
          {"First.", "Second!", "Third?", "Fourth…", "Fifth"}},
-        {"line one\nline two\n\nline three", {"line one", "line two", "line three"}},
+        {"line one\nline two\n\nline three", {"line one line two line three"}},
         {"No terminator at end", {"No terminator at end"}},
         {"end.", {"end."}},
         {"a.b c.d", {"a.b c.d"}},
-        {u8"हिnder? no।danda split", {u8"हिnder?", u8"no।", "danda split"}},
+        {u8"हिnder? no।danda split", {u8"हिnder? no।danda split"}},
         {"  leading and trailing   ", {"leading and trailing"}},
     };
     for (const auto & item : cases) {
@@ -73,6 +76,8 @@ void check_fold() {
 void check_chunks() {
     struct Case { std::string phonemes; std::vector<std::string> expected; };
     std::vector<Case> cases{
+        {std::string(300, 'a') + ", " + std::string(150, 'b') + " " + std::string(100, 'c'),
+         {std::string(300, 'a') + ",", std::string(150, 'b') + " " + std::string(100, 'c')}},
         {"hello world", {"hello world"}},
         {std::string(509, 'a'), {std::string(509, 'a')}},
         {std::string(510, 'a'), {std::string(510, 'a')}},
@@ -100,7 +105,7 @@ void check_chunks() {
         // A space at index 0 falls back to the hard cut (rfind == 0 -> max).
         const auto chunks = chunk_phonemes(" " + std::string(600, 'a'), 510);
         require(chunks.size() == 2, "leading-space chunk count");
-        require(chunks[0] == " " + std::string(509, 'a'), "leading-space first chunk");
+        require(chunks[0] == std::string(509, 'a'), "leading-space first chunk");
         require(chunks[1] == std::string(91, 'a'), "leading-space second chunk");
     }
     {
@@ -124,14 +129,21 @@ void check_phoneme_ids() {
     // 'c' is outside the toy vocabulary and drops out.
     require((phoneme_ids("ab ac", assets) == std::vector<int32_t>({0, 1, 2, 3, 1, 0})), "pad/drop semantics");
     // The filtered list caps at max_ids - 2 and the trailing pad survives.
-    const auto capped = phoneme_ids(std::string(600, 'a'), assets);
+    const auto capped = phoneme_ids(std::string(510, 'a'), assets);
     require(capped.size() == 512, "capped length");
     require(capped.front() == 0 && capped.back() == 0, "capped pads");
     require(capped[511] == 0, "trailing pad survives the cap");
     // A smaller window keeps the same shape.
     assets.max_ids = 10;
-    const auto small = phoneme_ids(std::string(20, 'a'), assets);
+    const auto small = phoneme_ids(std::string(8, 'a'), assets);
     require(small.size() == 10 && small.front() == 0 && small.back() == 0, "small window");
+    bool excessive = false;
+    try {
+        phoneme_ids(std::string(9, 'a'), assets);
+    } catch (const std::length_error &) {
+        excessive = true;
+    }
+    require(excessive, "overlong phoneme entries must not be truncated");
     // Nothing known throws.
     bool threw = false;
     try {
@@ -140,6 +152,13 @@ void check_phoneme_ids() {
         threw = true;
     }
     require(threw, "empty vocabulary match should throw");
+    threw = false;
+    try {
+        phoneme_ids("  ", assets);
+    } catch (const std::invalid_argument &) {
+        threw = true;
+    }
+    require(threw, "whitespace alone must not synthesize");
 }
 
 }  // namespace

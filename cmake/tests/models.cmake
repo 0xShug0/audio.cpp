@@ -8,11 +8,15 @@ add_engine_test_target(mesm_tts_vocoder_parity tests/mesm_tts/vocoder_parity.cpp
 add_engine_test_target(mesm_tts_voice_decoder_parity tests/mesm_tts/voice_decoder_parity.cpp)
 add_engine_test_target(mesm_tts_voice_vocoder_parity tests/mesm_tts/voice_vocoder_parity.cpp)
 if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
-    target_sources(mesm_tts_text_side_parity PRIVATE src/community_models/mesm_tts/text_side.cpp)
-    target_sources(mesm_tts_decoder_parity PRIVATE src/community_models/mesm_tts/decoder.cpp)
-    target_sources(mesm_tts_vocoder_parity PRIVATE src/community_models/mesm_tts/vocoder.cpp)
-    target_sources(mesm_tts_voice_decoder_parity PRIVATE src/community_models/mesm_tts/decoder.cpp)
-    target_sources(mesm_tts_voice_vocoder_parity PRIVATE src/community_models/mesm_tts/vocoder.cpp)
+    foreach(component text_side decoder vocoder voice_decoder voice_vocoder)
+        string(REGEX REPLACE "^voice_" "" implementation "${component}")
+        target_sources(mesm_tts_${component}_parity PRIVATE
+            src/community_models/mesm_tts/assets.cpp
+            src/community_models/mesm_tts/${implementation}.cpp)
+        if (NOT implementation STREQUAL "vocoder")
+            target_sources(mesm_tts_${component}_parity PRIVATE src/community_models/mesm_tts/weights.cpp)
+        endif()
+    endforeach()
 endif()
 
 # mesm-tts frontend semantics (tts.py sentence splitting, espeak fold, chunking);

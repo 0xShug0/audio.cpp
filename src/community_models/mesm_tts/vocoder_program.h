@@ -46,14 +46,14 @@ struct VocNode { VocOp op; uint16_t n_in; uint16_t _pad; uint32_t inputs[6]; uin
 
 struct VocConstTable { int id; const char * gguf; VocDType type; int count; const void * inline_data; uint8_t rank; int64_t dims[4]; };
 
+struct VocInputIds { int head, f0, noise, len, head_scalar, energy, trunk, noise_content, noise_sample, noise_band76, noise_band75; };
+
 // One carved dataflow program; vocoder.cpp picks the variant's table set.
 struct VocProgram {
     const VocNode * nodes;
     const VocConstTable * consts;
     int node_count, const_count, tensor_count, out_waveform;
-    const int * input_ids;            // boundary tensor ids, in input_names order
-    const char * const * input_names; // stable names vocoder.cpp binds by
-    int input_count;
+    VocInputIds inputs;
 };
 
 namespace prog_phonon {
@@ -783,24 +783,10 @@ constexpr int kVocConstCount = 125;
 constexpr int kVocTensorCount = 653;
 constexpr int kVocOut_waveform = 652;
 
-// Input tensor ids (boundary tensors), in input_names order.
-constexpr int kVocIn_head = 4;
-constexpr int kVocIn_head_scalar = 2;
-constexpr int kVocIn_energy = 7;
-constexpr int kVocIn_trunk = 0;
-constexpr int kVocIn_noise_content = 1;
-constexpr int kVocIn_noise_sample = 3;
-constexpr int kVocIn_noise_band76 = 5;
-constexpr int kVocIn_noise_band75 = 6;
-
-static constexpr const char * kVocInputNames[] = {"head", "head_scalar", "energy", "trunk", "noise_content", "noise_sample", "noise_band76", "noise_band75"};
-static constexpr int kVocInputIds[] = {kVocIn_head, kVocIn_head_scalar, kVocIn_energy, kVocIn_trunk, kVocIn_noise_content, kVocIn_noise_sample, kVocIn_noise_band76, kVocIn_noise_band75};
-
 constexpr VocProgram kProgram = {
     kVocNodes, kVocConsts,
     kVocNodeCount, kVocConstCount, kVocTensorCount, kVocOut_waveform,
-    kVocInputIds, kVocInputNames,
-    8,
+    {4, -1, -1, -1, 2, 7, 0, 1, 3, 5, 6},
 };
 
 }  // namespace prog_phonon
@@ -1216,20 +1202,10 @@ constexpr int kVocConstCount = 71;
 constexpr int kVocTensorCount = 353;
 constexpr int kVocOut_waveform = 352;
 
-// Input tensor ids (boundary tensors), in input_names order.
-constexpr int kVocIn_head = 3;
-constexpr int kVocIn_f0 = 1;
-constexpr int kVocIn_noise = 0;
-constexpr int kVocIn_len = 2;
-
-static constexpr const char * kVocInputNames[] = {"head", "f0", "noise", "len"};
-static constexpr int kVocInputIds[] = {kVocIn_head, kVocIn_f0, kVocIn_noise, kVocIn_len};
-
 constexpr VocProgram kProgram = {
     kVocNodes, kVocConsts,
     kVocNodeCount, kVocConstCount, kVocTensorCount, kVocOut_waveform,
-    kVocInputIds, kVocInputNames,
-    4,
+    {3, 1, 0, 2, -1, -1, -1, -1, -1, -1, -1},
 };
 
 }  // namespace prog_v2f
@@ -1661,20 +1637,10 @@ constexpr int kVocConstCount = 76;
 constexpr int kVocTensorCount = 361;
 constexpr int kVocOut_waveform = 360;
 
-// Input tensor ids (boundary tensors), in input_names order.
-constexpr int kVocIn_head = 3;
-constexpr int kVocIn_f0 = 1;
-constexpr int kVocIn_noise = 0;
-constexpr int kVocIn_len = 2;
-
-static constexpr const char * kVocInputNames[] = {"head", "f0", "noise", "len"};
-static constexpr int kVocInputIds[] = {kVocIn_head, kVocIn_f0, kVocIn_noise, kVocIn_len};
-
 constexpr VocProgram kProgram = {
     kVocNodes, kVocConsts,
     kVocNodeCount, kVocConstCount, kVocTensorCount, kVocOut_waveform,
-    kVocInputIds, kVocInputNames,
-    4,
+    {3, 1, 0, 2, -1, -1, -1, -1, -1, -1, -1},
 };
 
 }  // namespace prog_v2g

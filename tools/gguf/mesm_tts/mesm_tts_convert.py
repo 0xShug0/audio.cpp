@@ -74,28 +74,8 @@ SOURCES = {
              "3b9485e8d546b437ede4c1b31d04879d0378e2167585647775e146ebf0522e93"),
 }
 
-# v2g is structurally distinct from v2f (different frame-expansion/upsample stage, no
-# text-side LSTM, no trunk InstanceNorm), so it carries its own semantic name map rather
-# than a name translation. Every other pinned export uses NAME_MAP above.
-VARIANT_NAME_MAPS = {"v2g_noint8": NAME_MAP_V2G}
-# The Phonon voices are yet another model (different duration head, content path,
-# second WaveNet stack, 256/322 trunk, Gaussian-noise vocoder). The eight 160x4-head
-# voices are byte-structurally identical and share NAME_MAP_PHONON; edwin (256x6
-# head) anonymizes independently and carries its own derived map.
-VARIANT_NAME_MAPS.update({name: NAME_MAP_PHONON
-                          for name in SOURCES if name != "edwin" and name in
-                          ("bryony", "everly", "hadley", "hugh", "maeve", "miles", "trevor", "wren")})
-VARIANT_NAME_MAPS["edwin"] = NAME_MAP_PHONON_EDWIN
-
-# Exports whose clean graph is structurally parallel to v2f (same node sequence,
-# only widths differ). Their anonymized initializer names are translated to the
-# v2f names NAME_MAP knows before mapping; see mesm_tts_variant_maps.py.
-DERIVED_VARIANTS = {"v2f_lite_noint8": LITE_TO_V2F}
-
 # Per-voice output post-processing from the upstream voices.json: gain_db applied
-# before the soft-knee level rule, and the inter-sentence join coefficients. The
-# join rule ships for completeness but the session defers it (no flow.mjs
-# reference for the silence threshold); gain_db + level rule are applied.
+# before the soft-knee level rule, and the inter-sentence join coefficients.
 PHONON_META = {
     "bryony": {"gain_db": 0.1, "gap_scale": 0.75, "lead_keep_s": 0.02},
     "edwin": {"gain_db": -1.8, "gap_scale": 0.92, "lead_keep_s": 0.02},
@@ -262,9 +242,7 @@ NAME_MAP = {
 # clip scalars). The C++ port hard-codes the structural ones.
 KEEP_PREFIXES = ("nz_", "i8_")
 
-# Weight types the converter offers beyond the fp32 reference. All of them store
-# the weights the session dequantizes back to f32 at load, so the session math
-# (and its parity against the noint8 graphs) is unchanged; only storage differs.
+# Dequantization restores F32 storage in memory, but cannot undo rounding.
 WEIGHT_TYPES = ("orig", "f16", "q8_0")
 
 # The voc.bin* band-bin tensors carry the sine-bank angular frequencies in
@@ -277,7 +255,7 @@ PHONON_F16_KEEP_F32 = F16_KEEP_F32 + ("voc.bin76_0", "voc.bin75_4", "voc.bin75_8
 F16_MAX_ABS = 65504.0
 
 
-def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path | None = None,
+def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokenizer: Path,
             weight_type: str = "orig") -> None:
     if output.exists() and not overwrite:
         raise FileExistsError(output)
@@ -293,8 +271,20 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         raise ValueError(f'unfoldable constant chains: {skipped}')
     tensors, entries = {}, []
     mapped = set()
-    name_map = VARIANT_NAME_MAPS.get(match, NAME_MAP)
-    translation = DERIVED_VARIANTS.get(match, {})
+    # The pinned source digest determines the architecture, independent of
+    # the anonymized ONNX initializer names and the requested storage type.
+    if match in PHONON_META:
+        architecture = "phonon"
+        head_blocks = 6 if match == "edwin" else 4
+        name_map = NAME_MAP_PHONON_EDWIN if match == "edwin" else NAME_MAP_PHONON
+    elif match == "v2g_noint8":
+        architecture, head_blocks, name_map = "heart_v2g", 4, NAME_MAP_V2G
+    elif match in ("v2f_noint8", "v2f_lite_noint8"):
+        architecture, head_blocks, name_map = "heart_v2f", 4, NAME_MAP
+    else:
+        raise ValueError(f"missing architecture for {match}")
+    translation = LITE_TO_V2F if match == "v2f_lite_noint8" else {}
+    f16_keep = PHONON_F16_KEEP_F32 if architecture == "phonon" else F16_KEEP_F32
     for initializer in clean.graph.initializer:
         original = numpy_helper.to_array(initializer)
         raw_name = initializer.name
@@ -324,7 +314,6 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         # The f16 storage must stay finite; see F16_KEEP_F32 above. Check up
         # front so the failure names the tensors instead of shipping saturated
         # audio.
-        f16_keep = PHONON_F16_KEEP_F32 if match in PHONON_META else F16_KEEP_F32
         for name, value in tensors.items():
             if name in f16_keep:
                 continue
@@ -341,21 +330,20 @@ def convert(source: Path, output: Path, converter: Path, overwrite: bool, tokeni
         save_file(tensors, root / "model.safetensors")
         (root / "mesm_conversion.json").write_text(json.dumps(manifest, indent=2) + "\n")
         extra = ["--model-spec", str(MODEL_SPEC)]
-        if tokenizer is not None:
-            tok = json.loads(tokenizer.read_text(encoding="utf-8"))
-            vocab = tok["model"]["vocab"]
-            runtime = {"sample_rate": 24000, "max_ids": 512, "vocab": vocab}
-            if match in PHONON_META:
-                meta = PHONON_META[match]
-                runtime["family"] = "phonon"
-                runtime["gain_db"] = meta["gain_db"]
-                runtime["join"] = {"gap_scale": meta["gap_scale"],
-                                   "lead_keep_s": meta["lead_keep_s"]}
-            (root / "mesm_runtime.json").write_text(json.dumps(runtime, ensure_ascii=False) + "\n", encoding="utf-8")
-            extra += ["--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
+        tok = json.loads(tokenizer.read_text(encoding="utf-8"))
+        runtime = {"architecture": architecture, "head_blocks": head_blocks,
+                   "sample_rate": 24000, "max_ids": 512, "vocab": tok["model"]["vocab"]}
+        if architecture == "phonon":
+            meta = PHONON_META[match]
+            runtime["gain_db"] = meta["gain_db"]
+            runtime["join"] = {"gap_scale": meta["gap_scale"], "lead_keep_s": meta["lead_keep_s"]}
+        else:
+            runtime["gain_db"] = 2.4
+        (root / "mesm_runtime.json").write_text(json.dumps(runtime, ensure_ascii=False) + "\n", encoding="utf-8")
+        extra += ["--sidecar", f"{root / 'mesm_runtime.json'}=mesm_runtime.json"]
         subprocess.run([str(converter.resolve()), "--input", str(root / "model.safetensors"),
                         "--root", str(root), "--family", "mesm_tts", "--type", weight_type,
-                        *(arg for name in (PHONON_F16_KEEP_F32 if match in PHONON_META else F16_KEEP_F32)
+                        *(arg for name in f16_keep
                           if weight_type == "f16" for arg in ("--keep-type", f"{name}=f32")),
                         *extra, "--output", str(output),
                         "--sidecar", f"{root / 'mesm_conversion.json'}=mesm_conversion.json",
@@ -373,7 +361,7 @@ def main():
     parser.add_argument("--converter", type=Path, required=True)
     parser.add_argument("--type", choices=WEIGHT_TYPES, default="orig",
                         help="weight storage type; orig is the fp32 reference, the others "
-                             "dequantize back to f32 at load (session math unchanged)")
+                             "dequantize back to f32 at load")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
     convert(args.source, args.output, args.converter, args.overwrite, args.tokenizer, args.type)

@@ -10,6 +10,7 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/json.h"
 
+#include "engine/framework/debug/trace.h"
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -53,22 +54,25 @@ int main(int argc, char ** argv) {
         return 2;
     }
     try {
+        engine::debug::configure_logging({true, std::nullopt});
         const fs::path fixtures = fs::u8path(argv[2]), output = fs::u8path(argv[3]);
         require(!fs::exists(output), "choose a fresh native output directory");
         fs::create_directories(output);
-        auto source = engine::assets::open_tensor_source(fs::u8path(argv[1]));
+        auto model = load_assets(fs::u8path(argv[1]));
         // MESM_VOC_BACKEND selects the execution backend (cpu by default), so
         // the same parity run can validate any accelerated backend.
+        std::string cpu_impl;
         auto backend = engine::core::BackendType::Cpu;
         if (const char * env = std::getenv("MESM_VOC_BACKEND")) {
             const std::string name(env);
             if (name == "vulkan") backend = engine::core::BackendType::Vulkan;
             else if (name == "cuda") backend = engine::core::BackendType::Cuda;
             else if (name == "metal") backend = engine::core::BackendType::Metal;
+            else if (name == "optimized_v1") cpu_impl = name;
             else if (name != "cpu") throw std::runtime_error("unknown MESM_VOC_BACKEND: " + name);
         }
-        engine::core::ExecutionContext execution({backend, 0, 1});
-        Vocoder vocoder(*source, execution);
+        engine::core::ExecutionContext execution({backend, 0, 6, cpu_impl});
+        Vocoder vocoder(*model, execution);
         const auto manifest = json::parse_file(fixtures / "cases.json");
         const auto & cases = manifest.require("cases").as_array();
         require(!cases.empty(), "empty fixture manifest");
@@ -107,22 +111,22 @@ int main(int argc, char ** argv) {
                     "fixture size mismatch for " + id);
             VocoderInput input;
             input.frames = frames;
-            input.tensors = {
-                VocoderTensor{"head", std::move(head)},
-                VocoderTensor{"head_scalar", std::move(head_scalar)},
-                VocoderTensor{"energy", std::move(energy)},
-                VocoderTensor{"trunk", std::move(trunk)},
-                VocoderTensor{"noise_content", std::move(noise_content)},
-                VocoderTensor{"noise_sample", std::move(noise_sample)},
-                VocoderTensor{"noise_band76", std::move(noise_band76)},
-                VocoderTensor{"noise_band75", std::move(noise_band75)},
-            };
+            input.head = std::move(head);
+            input.head_scalar = std::move(head_scalar);
+            input.energy = std::move(energy);
+            input.trunk = std::move(trunk);
+            input.noise_content = std::move(noise_content);
+            input.noise_sample = std::move(noise_sample);
+            input.noise_band76 = std::move(noise_band76);
+            input.noise_band75 = std::move(noise_band75);
 
             const auto result = vocoder.run(input);
             require(result.frames == frames, "frame mismatch");
             require(result.waveform.size() == expected.size(), "waveform size mismatch");
             double max_error = 0.0, sum_error = 0.0;
             for (size_t i = 0; i < expected.size(); ++i) {
+                if (!std::isfinite(result.waveform[i]) || !std::isfinite(expected[i]))
+                    throw std::runtime_error("nonfinite waveform in " + id);
                 const double error = std::fabs(static_cast<double>(expected[i]) - result.waveform[i]);
                 max_error = std::max(max_error, error);
                 sum_error += error;
@@ -134,6 +138,15 @@ int main(int argc, char ** argv) {
             const double tolerance = backend == engine::core::BackendType::Cpu ? 2.0e-5 : 2.0e-3;
             require(max_error <= tolerance, "vocoder parity lost: " + id + " max error " +
                 std::to_string(max_error));
+            auto changed = input;
+            for (auto & sample : changed.noise_content) sample = -sample;
+            const auto reused = vocoder.run(changed);
+            require(reused.waveform != result.waveform, "changed noise was ignored");
+            {
+                Vocoder fresh(*model, execution);
+                require(reused.waveform == fresh.run(changed).waveform, "same-shape B differs from fresh B");
+            }
+            require(vocoder.run(input).waveform == result.waveform, "return to A after B changed output");
             reports.push_back(Value::make_object({
                 {"id", string(id)},
                 {"frames", number(static_cast<double>(result.frames))},

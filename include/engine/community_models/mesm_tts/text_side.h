@@ -1,10 +1,9 @@
 #pragma once
 
-#include "engine/framework/assets/tensor_source.h"
+#include "engine/community_models/mesm_tts/assets.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,14 +38,11 @@ struct TextSideResult {
     std::vector<int32_t> frame_index;
     std::vector<float> timing;
     int64_t frames = 0;
-    // Intermediate activations as flat row-major tensors, for parity validation.
-    std::map<std::string, std::vector<float>> traces;
 };
 
 class TextSide {
   public:
-    TextSide(const assets::TensorSource & source, const core::ExecutionContext & execution,
-             bool retain_traces = true);
+    TextSide(const ModelAssets & model, const core::ExecutionContext & execution);
     ~TextSide();
     TextSide(const TextSide &) = delete;
     TextSide & operator=(const TextSide &) = delete;

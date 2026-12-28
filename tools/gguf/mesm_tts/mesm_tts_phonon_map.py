@@ -77,9 +77,9 @@ NAME_MAP_PHONON = {
     "oK": "ts.wnet.2.ffn_down.weight", "fx": "ts.wnet.2.ffn_down.bias",
     # block 3 sits behind its own pre-norm (nodes 173/184); there is no
     # separate out_norm -- the duration head reads the block-3 residual.
-    "fy": "ts.wnet.3.pre_norm.weight", "fz": "ts.wnet.3.pre_norm.bias",
+    "fy": "ts.wnet.3.norm.weight", "fz": "ts.wnet.3.norm.bias",
     "fA": "ts.wnet.3.dw.weight", "fB": "ts.wnet.3.dw.bias",
-    "fC": "ts.wnet.3.norm.weight", "fD": "ts.wnet.3.norm.bias",
+    "fC": "ts.wnet.out_norm.weight", "fD": "ts.wnet.out_norm.bias",
     "oQ": "ts.wnet.3.ffn_up.weight", "fE": "ts.wnet.3.ffn_up.bias",
     "oW": "ts.wnet.3.ffn_down.weight", "fF": "ts.wnet.3.ffn_down.bias",
     # ---- duration head: scalar 192->1, exp/speed/round -------------------------------
@@ -305,12 +305,12 @@ NAME_MAP_PHONON_EDWIN = {
     "fP": "ts.wnet.2.norm.bias",
     "fQ": "ts.wnet.2.ffn_up.bias",
     "fR": "ts.wnet.2.ffn_down.bias",
-    "fS": "ts.wnet.3.pre_norm.weight",
-    "fT": "ts.wnet.3.pre_norm.bias",
+    "fS": "ts.wnet.3.norm.weight",
+    "fT": "ts.wnet.3.norm.bias",
     "fU": "ts.wnet.3.dw.weight",
     "fV": "ts.wnet.3.dw.bias",
-    "fW": "ts.wnet.3.norm.weight",
-    "fX": "ts.wnet.3.norm.bias",
+    "fW": "ts.wnet.out_norm.weight",
+    "fX": "ts.wnet.out_norm.bias",
     "fY": "ts.wnet.3.ffn_up.bias",
     "fZ": "ts.wnet.3.ffn_down.bias",
     "fd": "dec.content.mod75_0.weight",

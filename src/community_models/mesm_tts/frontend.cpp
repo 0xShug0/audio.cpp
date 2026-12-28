@@ -4,71 +4,54 @@
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "engine/framework/text/text_normalization.h"
 
+#include <regex>
+
 namespace engine::community_models::mesm_tts {
 namespace {
-
-void replace(std::string & text, const std::string & from, const std::string & to) {
-    if (from.empty()) return;
-    size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), to);
-        pos += to.size();
-    }
-}
-
-bool is_space(char32_t cp) { return text::is_extended_whitespace(cp); }
 
 std::u32string strip(const std::u32string & text) {
     size_t begin = 0;
     size_t end = text.size();
-    while (begin < end && is_space(text[begin])) ++begin;
-    while (end > begin && is_space(text[end - 1])) --end;
+    while (begin < end && text::is_extended_whitespace(text[begin])) ++begin;
+    while (end > begin && text::is_extended_whitespace(text[end - 1])) --end;
     return text.substr(begin, end - begin);
 }
 
-std::u32string lstrip(const std::u32string & text) {
-    size_t begin = 0;
-    while (begin < text.size() && is_space(text[begin])) ++begin;
-    return text.substr(begin);
+// Pinned tts.py protects titles, initials and dotted abbreviations.
+bool abbreviation(std::u32string_view sentence) {
+    static const std::regex pattern(
+        R"((Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Rev|Gen|Gov|Sen|Rep|Capt|Lt|Col|Sgt|Adm|Mt|Ft|No|Nos|vs|etc|Inc|Ltd|Co|Corp|Bros|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|[A-Z]|([A-Za-z]\.)+[A-Za-z])\.)");
+    const auto start = sentence.find_last_of(U" \"“(");
+    return std::regex_match(text::utf32_to_utf8(sentence.substr(start + 1)), pattern);
 }
 
 }  // namespace
 
-std::vector<std::string> split_sentences(std::string_view text) {
-    // Paradee tts.py: re.split(r"(?<=[.!?…])\s+|(?<=[।॥])\s*|\n+", text.strip())
-    const std::u32string source = strip(text::utf8_to_utf32(text));
+std::vector<std::string> split_sentences(std::string_view input) {
     std::vector<std::string> sentences;
     std::u32string current;
-    current.reserve(source.size());
-    for (size_t i = 0; i < source.size();) {
-        const char32_t cp = source[i];
-        if (cp == U'\n') {
-            while (i < source.size() && source[i] == U'\n') ++i;
-            if (!strip(current).empty()) sentences.push_back(text::utf32_to_utf8(current));
-            current.clear();
+    bool space = false;
+    for (const auto cp : text::utf8_to_utf32(input)) {
+        if (text::is_extended_whitespace(cp)) {
+            space = true;
             continue;
         }
-        const bool terminator = cp == U'.' || cp == U'!' || cp == U'?' || cp == U'\u2026';
-        const bool danda = cp == U'\u0964' || cp == U'\u0965';
-        current.push_back(cp);
-        ++i;
-        if (terminator) {
-            // The mark ends a sentence only when whitespace follows; the run is
-            // consumed by the split.
-            size_t j = i;
-            while (j < source.size() && is_space(source[j])) ++j;
-            if (j > i) {
-                i = j;
-                if (!strip(current).empty()) sentences.push_back(text::utf32_to_utf8(current));
+        if (space && !current.empty()) {
+            const bool starts = (cp >= U'A' && cp <= U'Z') || text::is_ascii_digit(cp) ||
+                                std::u32string_view(U"\"“(").find(cp) != std::u32string_view::npos;
+            const auto end = current.find_last_not_of(U"\"”’')]");
+            if (starts && end != current.npos && std::u32string_view(U".!?…").find(current[end]) != current.npos &&
+                !(current.back() == U'.' && abbreviation(current))) {
+                sentences.push_back(text::utf32_to_utf8(current));
                 current.clear();
+            } else {
+                current.push_back(U' ');
             }
-        } else if (danda) {
-            while (i < source.size() && is_space(source[i])) ++i;
-            if (!strip(current).empty()) sentences.push_back(text::utf32_to_utf8(current));
-            current.clear();
         }
+        space = false;
+        current.push_back(cp);
     }
-    if (!strip(current).empty()) sentences.push_back(text::utf32_to_utf8(current));
+    if (!current.empty()) sentences.push_back(text::utf32_to_utf8(current));
     return sentences;
 }
 
@@ -81,37 +64,37 @@ std::string fold_espeak_to_mesm(std::string ipa) {
         {u8"t^ʃ", u8"ʧ"}, {u8"ɔ^ɪ", "Y"}, {u8"ə^l", u8"ᵊl"}, {u8"ʲo", "jo"}, {u8"ʲə", "jə"},
         {"e", "A"}, {u8"ʲ", ""}, {u8"ɚ", u8"əɹ"}, {"r", u8"ɹ"}, {"x", "k"}, {u8"ç", "k"},
         {u8"ɐ", u8"ə"}, {u8"ɬ", "l"}, {u8"\u0303", ""}};
-    for (const auto & item : mapping) replace(ipa, item.first, item.second);
+    for (const auto & item : mapping) ipa = text::replace_all(std::move(ipa), item.first, item.second);
     ipa = audio::syllabic_to_schwa(std::move(ipa));
     // american = True, version != '2.0'
-    replace(ipa, u8"o^ʊ", "O");
-    replace(ipa, u8"ɜːɹ", u8"ɜɹ");
-    replace(ipa, u8"ɜː", u8"ɜɹ");
-    replace(ipa, u8"ɪə", u8"iə");
-    replace(ipa, u8"ː", "");
-    replace(ipa, "o", u8"ɔ");
-    replace(ipa, u8"ɾ", "T");
-    replace(ipa, u8"ʔ", "t");
-    replace(ipa, "^", "");
+    ipa = text::replace_all(std::move(ipa), u8"o^ʊ", "O");
+    ipa = text::replace_all(std::move(ipa), u8"ɜːɹ", u8"ɜɹ");
+    ipa = text::replace_all(std::move(ipa), u8"ɜː", u8"ɜɹ");
+    ipa = text::replace_all(std::move(ipa), u8"ɪə", u8"iə");
+    ipa = text::replace_all(std::move(ipa), u8"ː", "");
+    ipa = text::replace_all(std::move(ipa), "o", u8"ɔ");
+    ipa = text::replace_all(std::move(ipa), u8"ɾ", "T");
+    ipa = text::replace_all(std::move(ipa), u8"ʔ", "t");
+    ipa = text::replace_all(std::move(ipa), "^", "");
     return text::collapse_ascii_whitespace(ipa);
 }
 
 std::vector<std::string> chunk_phonemes(std::string_view phonemes, std::size_t max_chars) {
-    // tts.py _chunks: while len(ps) > MAX_PHONEMES, cut at the last space that
-    // fits (index < max), else at max; the remainder is left-stripped.
     std::vector<std::string> chunks;
-    std::u32string ps = text::utf8_to_utf32(phonemes);
+    if (!max_chars) throw std::invalid_argument("mesm-tts requires a positive chunk limit");
+    auto ps = text::utf8_to_utf32(phonemes);
     while (ps.size() > max_chars) {
-        std::size_t cut = max_chars;
-        for (std::size_t i = max_chars; i-- > 0;) {
-            if (ps[i] == U' ') {
+        const auto head = std::u32string_view(ps).substr(0, max_chars);
+        auto cut = head.rfind(U' ');
+        for (auto i = cut; i != head.npos && i > max_chars / 3 + 1; i = head.rfind(U' ', i - 1)) {
+            if (std::u32string_view(U",;:—…").find(head[i - 1]) != head.npos) {
                 cut = i;
                 break;
             }
         }
-        if (cut == 0) cut = max_chars;  // rfind(" ", 0, max) == 0 falls back to max
-        chunks.push_back(text::utf32_to_utf8(ps.substr(0, cut)));
-        ps = lstrip(ps.substr(cut));
+        if (cut == 0 || cut == head.npos) cut = max_chars;
+        chunks.push_back(text::utf32_to_utf8(strip(ps.substr(0, cut))));
+        ps = strip(ps.substr(cut));
     }
     if (!ps.empty()) chunks.push_back(text::utf32_to_utf8(ps));
     return chunks;
