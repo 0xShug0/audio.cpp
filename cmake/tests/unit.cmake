@@ -305,6 +305,11 @@ if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
+# Nemotron 3 Diarization CPU extra-buffer weight loading and graph validation
+if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(nemotron_3_diar_cpu_repack_test tests/nemotron_3_diar/cpu_repack_test.cpp)
+endif()
+
 # NEON tensor, block and vocoder component checks
 if (ENGINE_ENABLE_NEON)
     add_engine_test(neon_blocks_test tests/unittests/test_neon_blocks.cpp)
