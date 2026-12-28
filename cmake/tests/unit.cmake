@@ -238,6 +238,10 @@ add_engine_test(hf_tokenizer_vocab_bounds_test tests/unittests/test_hf_tokenizer
 # hf_unigram_tokenizer
 add_engine_test(hf_unigram_tokenizer_test tests/unittests/test_hf_unigram_tokenizer.cpp)
 
+if (higgs_audio_stt IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(higgs_audio_stt_attention_mask_test tests/higgs_audio_stt/attention_mask.cpp)
+endif()
+
 # Duration and Torch noise parity (Irodori-TTS)
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_duration_noise_test tests/irodori_tts/test_duration_noise.cpp)
