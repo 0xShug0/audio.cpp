@@ -87,13 +87,28 @@ spec (`gigaedge_tts.conv1d_direct`: `auto|off|scalar|avx2|avx512`), parses it wi
 resolves it against the session's backend with `conv1d_direct::select(policy, backend_type)`. `auto` gives AVX-512F or
 AVX2+FMA (checked at run time) on a CPU session and `Isa::Off` on every other backend or CPU, where the model keeps its
 `ggml_conv_1d` graph; a forced kernel on a non-CPU session, or one the CPU lacks, throws. The resolved kernel goes into
-every `Params::isa` and `gate_tanh_sigmoid` call. `conv1d_direct_test` compares each supported kernel with the ggml
+the module’s `direct_config.isa` and any `gate_tanh_sigmoid` calls. `conv1d_direct_test` compares each supported kernel with the ggml
 graph and checks the selection.
 
 For stride-one F32 convolution, set `Conv1dConfig::impl` to `Conv1dImpl::Direct` and `direct_config.isa` to the
 resolved CPU kernel when enabled. Bind with `binding::conv1d_from_f32` and supply the bias separately.
 The graph owns the kernel parameters. Direct convolution supports additional left and right zero padding
-and can batch unpadded pointwise projections. GigaEdge continues to use the low-level API for streaming and fusion.
+and can batch unpadded pointwise projections.
+
+For a single channels-first sequence, `Conv1dModule::build_with_history(ctx, input, weights, history, residual)`
+accepts optional history and residual tensors. The model retains activated input frames and selects
+the history for each chunk. The module reads history without modifying it. A configured input
+LeakyReLU applies only to fresh frames. Output activation precedes residual addition.
+
+For CPU upsampling, select `ConvTranspose1dImpl::Direct`, bind with
+`binding::conv_transpose1d_from_f32` and supply the bias separately. Use the same resolved ISA
+and stride for binding and graph construction. When the stride does not divide the kernel’s lane
+width, the framework interleaves output phases. This requires a kernel size divisible by the stride.
+
+Pass input history through `build_with_history(ctx, input, weights, history)`. Right padding counts input
+frames. Left and right crops count output samples beyond symmetric padding. For a causal kernel of
+size twice the stride, crop one stride on the right. When supplying one previous input frame,
+also crop one stride on the left. The module retains no state between calls.
 
 The HiFT vocoder ([`hift_vocoder`](../../include/engine/framework/modules/vocoders/hift_vocoder.h)) takes the policy in
 `HiftVocoderConfig::conv1d_direct` (default `Off`) and resolves it against its backend the same way: its stride-1

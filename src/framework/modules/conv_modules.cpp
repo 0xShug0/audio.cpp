@@ -493,7 +493,7 @@ const core::ModuleSchema & Conv1dModule::schema() const noexcept {
 
 // The CPU custom op reads its parameters during execution. Allocate them in the graph arena.
 core::TensorValue Conv1dModule::build_direct(core::ModuleBuildContext & ctx, ggml_tensor * x,
-    const Conv1dWeights & weights) const {
+    const Conv1dWeights & weights, ggml_tensor * history, ggml_tensor * residual) const {
     auto * bias = config_.use_bias ? weights.bias.value().tensor : nullptr;
     if (ctx.backend_type != core::BackendType::Cpu || config_.stride != 1 || config_.bf16_compute)
         throw std::invalid_argument("Direct Conv1d requires CPU, stride one and F32 compute");
@@ -505,6 +505,8 @@ core::TensorValue Conv1dModule::build_direct(core::ModuleBuildContext & ctx, ggm
     params->pad_left = config_.padding + config_.direct_config.pad_left;
     params->pad_right = config_.padding + config_.direct_config.pad_right;
     params->isa = config_.direct_config.isa;
+    params->pre_slope = config_.direct_config.pre_slope;
+    params->post_slope = config_.direct_config.post_slope;
     // Only pointwise projections can concatenate sequences without crossing a boundary.
     const auto batches = x->ne[2];
     const auto frames = x->ne[0];
@@ -514,13 +516,27 @@ core::TensorValue Conv1dModule::build_direct(core::ModuleBuildContext & ctx, ggm
         x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
         x = ggml_reshape_2d(g, x, frames * batches, params->in_channels);
     }
-    auto * y = conv1d_direct::conv(ctx.ggml, x, nullptr, weights.weight.tensor, bias, nullptr, params);
+    auto * y = conv1d_direct::conv(ctx.ggml, x, history, weights.weight.tensor, bias, residual, params);
     if (ctx.module_instance_name) ggml_set_name(y, ctx.module_instance_name);
     if (batches > 1) {
         y = ggml_reshape_3d(ctx.ggml, y, frames, batches, params->out_channels);
         y = ggml_cont(ctx.ggml, ggml_permute(ctx.ggml, y, 0, 2, 1, 3));
     }
     return core::wrap_tensor(y, core::TensorShape::from_dims({batches, params->out_channels, y->ne[0]}));
+}
+
+core::TensorValue Conv1dModule::build_with_history(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+    const Conv1dWeights & weights, const std::optional<core::TensorValue> & history,
+    const std::optional<core::TensorValue> & residual) const {
+    if (!ctx.ggml || config_.impl != Conv1dImpl::Direct)
+        throw std::invalid_argument("History and residual inputs require direct Conv1d");
+    core::validate_shape(input, core::TensorShape::from_dims({1, config_.in_channels, input.shape.dims[2]}), "input");
+    if (history) core::validate_shape(*history,
+        core::TensorShape::from_dims({1, config_.in_channels, history->shape.dims[2]}), "history");
+    if (residual) core::validate_shape(*residual,
+        core::TensorShape::from_dims({1, config_.out_channels, residual->shape.dims[2]}), "residual");
+    return build_direct(ctx, input.tensor, weights, history ? history->tensor : nullptr,
+                        residual ? residual->tensor : nullptr);
 }
 
 core::TensorValue Conv1dModule::build(
@@ -536,7 +552,7 @@ core::TensorValue Conv1dModule::build(
         core::TensorShape::from_dims({input.shape.dims[0], config_.in_channels, input.shape.dims[2]}),
         "input");
     if (config_.impl == Conv1dImpl::Direct) {
-        return build_direct(ctx, input.tensor, weights);
+        return build_direct(ctx, input.tensor, weights, nullptr, nullptr);
     }
     core::validate_shape(
         weights.weight,
@@ -1379,6 +1395,63 @@ const core::ModuleSchema & ConvTranspose1dModule::schema() const noexcept {
     return static_schema();
 }
 
+core::TensorValue ConvTranspose1dModule::build_with_history(core::ModuleBuildContext & ctx,
+    const core::TensorValue & input, const ConvTranspose1dWeights & weights,
+    const std::optional<core::TensorValue> & history) const {
+    if (!ctx.ggml || ctx.backend_type != core::BackendType::Cpu || config_.dilation != 1 ||
+        config_.impl == ConvTranspose1dImpl::Default)
+        throw std::invalid_argument("Direct ConvTranspose1d requires CPU and dilation one");
+    core::validate_rank_between(input, 3, 3, "input");
+    core::validate_shape(input, core::TensorShape::from_dims({1, config_.in_channels, input.shape.dims[2]}), "input");
+    const auto & direct = config_.direct_config;
+    const auto stride = config_.stride;
+    const auto channels = config_.out_channels;
+    if (history) core::validate_shape(*history,
+        core::TensorShape::from_dims({1, config_.in_channels, history->shape.dims[2]}), "history");
+    auto * state = history ? history->tensor : nullptr;
+    const auto frames = input.shape.dims[2] + (state ? state->ne[0] : 0) + direct.pad_right;
+    const auto begin = config_.padding + direct.crop_left;
+    const auto end = config_.padding + direct.crop_right;
+    const auto length = (frames - 1) * stride + config_.kernel_size - begin - end;
+    if (direct.pad_right < 0 || begin < 0 || end < 0 || length <= 0)
+        throw std::invalid_argument("Invalid direct ConvTranspose1d output window");
+
+    auto * g = ctx.ggml;
+    auto * bias = config_.use_bias ? weights.bias.value().tensor : nullptr;
+    auto * params = new (ggml_new_buffer(g, sizeof(conv1d_direct::Params))) conv1d_direct::Params{};
+    params->isa = direct.isa;
+    params->in_channels = config_.in_channels;
+    params->pre_slope = direct.pre_slope;
+    ggml_tensor * y;
+    if (!conv1d_direct::uses_transposed_lanes(direct.isa, stride)) {
+        // Discard whole phases before computing them. Only sub-stride crops need a view.
+        if (config_.kernel_size % stride != 0)
+            throw std::invalid_argument("Direct polyphase convolution requires a kernel divisible by the stride");
+        params->kernel = config_.kernel_size / stride;
+        params->out_channels = channels * stride;
+        params->pad_left = params->kernel - 1 - begin / stride;
+        params->pad_right = params->kernel - 1 + direct.pad_right - end / stride;
+        auto * phases = conv1d_direct::conv(g, input.tensor, state, weights.weight.tensor, nullptr, nullptr, params);
+        auto * grouped = ggml_reshape_3d(g, phases, phases->ne[0], stride, channels);
+        y = ggml_cont(g, ggml_permute(g, grouped, 1, 0, 2, 3));
+        y = ggml_reshape_2d(g, y, stride * phases->ne[0], channels);
+        if (length != y->ne[0])
+            y = ggml_cont(g, ggml_view_2d(g, y, length, channels, y->nb[1], (begin % stride) * sizeof(float)));
+        if (bias) y = ggml_add(g, y, ggml_reshape_2d(g, bias, 1, channels));
+    } else {
+        params->transposed = true;
+        params->kernel = config_.kernel_size;
+        params->out_channels = channels;
+        params->stride = stride;
+        params->pad_right = direct.pad_right;
+        params->out_begin = begin;
+        params->out_length = length;
+        y = conv1d_direct::conv(g, input.tensor, state, weights.weight.tensor, bias, nullptr, params);
+    }
+    if (ctx.module_instance_name) ggml_set_name(y, ctx.module_instance_name);
+    return core::wrap_tensor(y, core::TensorShape::from_dims({1, channels, length}));
+}
+
 core::TensorValue ConvTranspose1dModule::build(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -1391,6 +1464,8 @@ core::TensorValue ConvTranspose1dModule::build(
         input,
         core::TensorShape::from_dims({input.shape.dims[0], config_.in_channels, input.shape.dims[2]}),
         "input");
+    if (config_.impl != ConvTranspose1dImpl::Default)
+        return build_with_history(ctx, input, weights, std::nullopt);
     core::validate_shape(
         weights.weight,
         core::TensorShape::from_dims({config_.in_channels, config_.out_channels, config_.kernel_size}),
@@ -1439,7 +1514,7 @@ core::TensorValue ConvTranspose1dModule::build(core::ModuleBuildContext & ctx,
     if (!ctx.ggml) throw std::runtime_error("ModuleBuildContext.ggml is null");
     core::validate_rank_between(input, 3, 3, "input");
     core::validate_last_dim(input, config_.in_channels, "input");
-    if (!is_conv_transpose1d_col2im_fast_path_eligible(ctx, config_)) {
+    if (config_.impl != ConvTranspose1dImpl::Default || !is_conv_transpose1d_col2im_fast_path_eligible(ctx, config_)) {
         return swap_conv1d_axes(ctx, build(ctx, swap_conv1d_axes(ctx, input), weights));
     }
     core::validate_shape(weights.weight, core::TensorShape::from_dims(
