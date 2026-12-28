@@ -156,6 +156,17 @@ bool mem_saver_from_options(const runtime::SessionOptions & options) {
     return false;
 }
 
+// Off by default: the direct kernels change the audio by float rounding.
+modules::conv1d_direct::Policy conv1d_direct_from_options(const runtime::SessionOptions & options) {
+    const auto value = runtime::find_option(options.options, {"qwen3_tts.conv1d_direct"});
+    if (!value || value->empty()) return modules::conv1d_direct::Policy::Off;
+    try {
+        return modules::conv1d_direct::parse_policy(*value);
+    } catch (const std::invalid_argument &) {
+        throw std::runtime_error("qwen3_tts.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" + *value + "')");
+    }
+}
+
 bool stitch_decode_from_options(const runtime::SessionOptions & options) {
     if (const auto value = runtime::find_option(options.options, {"qwen3_tts.stitch_decode"})) {
         return runtime::parse_bool_option(*value, "qwen3_tts.stitch_decode");
@@ -431,6 +442,7 @@ Qwen3TTSSession::Qwen3TTSSession(
             key != "qwen3_tts.lora" &&
             key != "qwen3_tts.lora_scale" &&
             key != "qwen3_tts.conv_weight_type" &&
+            key != "qwen3_tts.conv1d_direct" &&
             key != "qwen3_tts.talker_weight_type" &&
             key != "qwen3_tts.speech_encoder_weight_type" &&
             key != "qwen3_tts.speech_decoder_weight_type" &&
@@ -470,9 +482,13 @@ Qwen3TTSSession::Qwen3TTSSession(
     const auto tokenizer_config = assets_->resources.parse_json("speech_tokenizer_config");
     const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(tokenizer_config);
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
+    const auto conv1d_direct = conv1d_direct_from_options(options);
     if (decoder_plan.impl == "rknn") {
         if (perf.stateful_decoder) {
             throw std::runtime_error("qwen3_tts.stream_decoder=stateful requires the GGML speech decoder");
+        }
+        if (conv1d_direct != modules::conv1d_direct::Policy::Off && conv1d_direct != modules::conv1d_direct::Policy::Auto) {
+            throw std::runtime_error("a qwen3_tts.conv1d_direct kernel requires the GGML speech decoder");
         }
         rknn_decoder_ = std::make_unique<RknnSpeechDecoder>(
             rknn_model_path, rknn_first_path, rknn_window_path,
@@ -483,7 +499,7 @@ Qwen3TTSSession::Qwen3TTSSession(
             assets_->speech_tokenizer_weights, decoder_config, execution_context(),
             speech_decoder_graph_arena_bytes_, speech_decoder_constant_context_bytes_,
             speech_decoder_weight_storage_type_, conv_weight_storage_type_,
-            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder);
+            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder, conv1d_direct);
     }
     if (assets_->config.variant == Qwen3TTSVariant::Base &&
         task_.task != runtime::VoiceTaskKind::Tts &&

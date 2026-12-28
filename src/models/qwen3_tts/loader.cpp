@@ -87,6 +87,7 @@ runtime::ModelCliInterface cli(const Qwen3TTSAssets &) {
         {"qwen3_tts.talker_weight_type", "native|f32|f16|bf16|q8_0", "Talker weight storage type; defaults to weight_type when set, otherwise native.", false},
         {"qwen3_tts.speech_encoder_weight_type", "native|f32|f16|bf16|q8_0", "Reference speech encoder matmul weight storage type; default native.", false, "native"},
         {"qwen3_tts.speech_decoder_weight_type", "native|f32|f16|bf16|q8_0", "Speech decoder matmul weight storage type; default native.", false, "native"},
+        {"qwen3_tts.conv1d_direct", "auto|off|scalar|avx2|avx512", "Speech decoder convolutions through the direct CPU kernels (conv1d_direct) instead of the ggml graphs; default off. auto uses them on a CPU session when the CPU has AVX-512F or AVX2+FMA and keeps the ggml graphs otherwise (other backends, other CPUs); scalar, avx2 and avx512 force one kernel and are rejected on a non-CPU session or a CPU without it. Audio differs from off by float rounding. These convolutions keep F32 weights whatever conv_weight_type says.", false, "off"},
         {"qwen3_tts.conv_weight_type", "native|f32|f16", "Speech tokenizer and speaker-encoder convolution weight storage type; default f32.", false, "f32"},
         {"qwen3_tts.talker_graph_arena_mb", "int", "Talker graph arena size in MiB; default 32.", false, "32", "1"},
         {"qwen3_tts.speech_encoder_graph_arena_mb", "int", "Reference speech encoder graph arena size in MiB; default 32.", false, "32", "1"},
