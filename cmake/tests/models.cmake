@@ -1,6 +1,28 @@
 # Model-specific component tests, checkpoint tests and manual parity probes.
 # Included only when ENGINE_BUILD_MODEL_TESTS is enabled.
 
+# mesm-tts frontend checks run without a checkpoint or espeak-ng.
+add_engine_test(mesm_tts_frontend_test tests/unittests/test_mesm_tts_frontend.cpp)
+if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    target_sources(mesm_tts_frontend_test PRIVATE
+        src/community_models/mesm_tts/frontend.cpp
+        src/community_models/mesm_tts/assets.cpp)
+endif()
+
+# Manual parity checks require a GGUF and reference fixtures.
+foreach(component text_side decoder vocoder voice_decoder voice_vocoder)
+    add_engine_test_target(mesm_tts_${component}_parity tests/mesm_tts/${component}_parity.cpp)
+    if (NOT mesm_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+        string(REGEX REPLACE "^voice_" "" implementation "${component}")
+        target_sources(mesm_tts_${component}_parity PRIVATE
+            src/community_models/mesm_tts/assets.cpp
+            src/community_models/mesm_tts/${implementation}.cpp)
+        if (NOT implementation STREQUAL "vocoder")
+            target_sources(mesm_tts_${component}_parity PRIVATE src/community_models/mesm_tts/weights.cpp)
+        endif()
+    endif()
+endforeach()
+
 # Experimental native encoder/duration parity; no ONNX Runtime linkage.
 add_engine_test_target(chotu_encoder_parity tests/chotu_tts/encoder_parity.cpp)
 add_engine_test_target(chotu_decoder_parity tests/chotu_tts/encoder_parity.cpp)
