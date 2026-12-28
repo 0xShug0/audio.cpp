@@ -39,6 +39,7 @@ std::shared_ptr<const ModelAssets> load_assets(const std::filesystem::path & pat
     else if (name == "phonon") out.architecture = Architecture::Phonon;
     else throw std::runtime_error("unsupported mesm-tts architecture: " + name);
     out.head_blocks = runtime.require("head_blocks").as_i64();
+    out.gain_db = static_cast<float>(runtime.require("gain_db").as_number());
     if (out.head_blocks != 4 && !(out.architecture == Architecture::Phonon && out.head_blocks == 6))
         throw std::runtime_error("unsupported mesm-tts head depth");
     assets::require_tensor_shape(*out.weights, "ts.emb.weight", {178, 128});
