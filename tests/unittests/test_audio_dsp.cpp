@@ -1,6 +1,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/audio/probability_segmenter.h"
 #include "engine/framework/audio/resampling.h"
+#include "engine/framework/audio/waveform_ops.h"
 #include "engine/framework/debug/profiler.h"
 
 #include <algorithm>
@@ -20,6 +21,22 @@
 #include <vector>
 
 namespace {
+
+void test_finite_samples() {
+    using engine::audio::validate_finite_samples;
+    validate_finite_samples({}, "decoder");
+    validate_finite_samples({-2.0F, 0.0F, 2.0F}, "decoder");
+    const float inf = std::numeric_limits<float>::infinity();
+    for (float invalid : {inf, -inf, std::numeric_limits<float>::quiet_NaN()}) {
+        try {
+            validate_finite_samples({0.0F, 0.5F, invalid}, "decoder");
+        } catch (const std::runtime_error & error) {
+            if (std::string(error.what()) != "decoder produced a non-finite audio sample at index 2") throw;
+            continue;
+        }
+        throw std::runtime_error("non-finite final sample accepted");
+    }
+}
 
 constexpr double kPi = 3.14159265358979323846264338327950288;
 
@@ -623,6 +640,7 @@ int main(int argc, char ** argv) {
             std::cout << "audio_dsp_test: dense mel projection ok\n";
             return 0;
         }
+        test_finite_samples();
         test_probability_segments();
         test_log_mel_matches_reference_pipeline();
         test_hann_window_modes_and_cache();
