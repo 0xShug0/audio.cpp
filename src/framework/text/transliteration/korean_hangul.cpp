@@ -61,19 +61,16 @@ const std::array<std::array<bool, 19>, 28> & ambiguous_boundaries() {
     }();
     return table;
 }
-} // namespace
-
-std::string hangul_to_jamo(std::string_view text, HangulJamoForm form) {
-    if (form != HangulJamoForm::Conjoining && form != HangulJamoForm::Compatibility)
-        throw std::invalid_argument("Korean Hangul conversion: unknown Jamo form");
+template<class Codepoints>
+std::string decompose(const Codepoints & text, JamoOffsets offsets, HangulJamoForm form) {
     std::string out;
-    for (int cp : decode(text)) {
+    for (int cp : text) {
         if (syllable(cp)) {
             const int index = cp - 0xac00;
             const int l = index / 588, v = index % 588 / 28, t = index % 28;
             if (form == HangulJamoForm::Conjoining) {
-                append(out, 0x1100 + l); append(out, 0x1161 + v);
-                if (t) append(out, 0x11a7 + t);
+                append(out, offsets.initial + l); append(out, offsets.vowel + v);
+                if (t) append(out, offsets.final + t);
             } else {
                 append(out, compatibility_initials[l]); append(out, 0x314f + v);
                 if (t) append(out, compatibility_finals[t]);
@@ -88,6 +85,18 @@ std::string hangul_to_jamo(std::string_view text, HangulJamoForm form) {
         }
     }
     return out;
+}
+
+} // namespace
+
+std::string hangul_to_jamo(std::string_view text, HangulJamoForm form) {
+    if (form != HangulJamoForm::Conjoining && form != HangulJamoForm::Compatibility)
+        throw std::invalid_argument("Korean Hangul conversion: unknown Jamo form");
+    return decompose(decode(text), {0x1100, 0x1161, 0x11a7}, form);
+}
+
+std::string hangul_to_jamo(std::u32string_view text, JamoOffsets offsets) {
+    return decompose(text, offsets, HangulJamoForm::Conjoining);
 }
 
 std::string hangul_to_latin(std::string_view text) {

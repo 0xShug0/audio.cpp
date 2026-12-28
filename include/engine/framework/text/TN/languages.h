@@ -121,6 +121,7 @@ struct JapaneseOptions {
     PunctuationStyle punctuation = PunctuationStyle::Preserve;
     std::optional<std::vector<NumericClass>> numeric_classes;
     std::vector<RenderingAlternative> time_patterns = {};
+    std::map<std::string, UnitAffixes> units = {};
 };
 
 // Common entry point for built-in primary-language tags. It never substitutes
@@ -130,6 +131,9 @@ Language make_language(std::string_view tag);
 Language english(EnglishOptions options = {});
 Language japanese(JapaneseOptions options = {});
 enum class PinyinStyle { Preserve, CanonicalV };
+// Spoken uses 二百, 两千 and 兆, reads identifiers digit by digit,
+// and applies conversational classifier and signed quantity readings.
+enum class ChineseNumerals { Standard, Spoken };
 struct ChineseOptions {
     NumericCompounds compounds = NumericCompounds::Preserve;
     PunctuationStyle punctuation = PunctuationStyle::Preserve;
@@ -146,6 +150,7 @@ struct ChineseOptions {
     };
     std::optional<std::vector<NumericClass>> numeric_classes;
     std::vector<RenderingAlternative> time_patterns = {};
+    ChineseNumerals numerals = ChineseNumerals::Standard;
 };
 Language chinese(ChineseOptions options = {});
 Language danish();

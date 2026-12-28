@@ -190,6 +190,9 @@ std::string Frontend::process(std::string_view text, Result * analysis) const {
                 // A language/provider emitting invalid UTF-8 is a contract failure.
                 for (size_t i = 0; i < spoken.size();) i += width(spoken, i);
                 emit(pos, pos + match->match.length, match->rule->name, spoken);
+                if (analysis)
+                    analysis->spans.back().quantity = std::holds_alternative<Number>(match->match.value) ||
+                                                      std::holds_alternative<Measurement>(match->match.value);
                 pos += match->match.length;
                 plain = pos;
             } else pos += width(prepared, pos);

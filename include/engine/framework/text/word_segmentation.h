@@ -6,6 +6,15 @@
 
 namespace engine::text {
 
+struct SpeechWord {
+    std::string form;
+    char mark = 0; // trailing clause punctuation
+    std::vector<std::string> phones{}; // Empty when pronunciation is pending.
+    bool numeric_field = false; // a field in a clock time or range
+};
+
+std::vector<SpeechWord> split_speech_words(std::string_view input);
+
 enum class WordSplit {
     Whitespace,             // Python str.split(), retaining original spelling
     AsciiWhitespace,

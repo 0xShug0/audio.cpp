@@ -1,3 +1,4 @@
+#include "engine/framework/text/pronunciation/japanese.h"
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
@@ -5,13 +6,11 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include "engine/framework/text/pronunciation/jieba_segmenter.h"
-#include "engine/framework/text/pronunciation/mecab_reader.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <mutex>
-#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -165,8 +164,7 @@ std::string normalize_numbers(const std::string & text, bool ja) {
 struct MultilingualG2P::Impl {
     std::filesystem::path root;
     mutable std::once_flag ja_once, zh_once;
-    mutable std::unordered_map<U, U> kana;
-    mutable std::set<std::string> ja_words;
+    mutable text::JapaneseLexicon lexicon;
     mutable std::shared_ptr<const Value> zh;
     mutable std::unique_ptr<text::JiebaSegmenter> jieba;
     mutable std::unique_ptr<text::MandarinPinyinReader> pinyin;
@@ -189,68 +187,16 @@ struct MultilingualG2P::Impl {
             mecab = text::MecabReader::try_load(unidic_path, text::MecabReader::Dictionary::Unidic);
             if (!mecab) throw std::runtime_error("Missing Kokoro pronunciation library; set AUDIOCPP_MECAB_LIBRARY");
             auto value = engine::io::json::parse_file(g2p_path);
-            for (const auto & [k, v] : value.require("kana").as_object()) kana.emplace(engine::text::utf8_to_utf32(k), engine::text::utf8_to_utf32(v.as_string()));
-            for (const auto & v : value.require("words").as_array()) ja_words.insert(v.as_string());
+            lexicon.attach_left = U"]).,?!:";
+            lexicon.attach_right = U"([“";
+            for (const auto & [k, v] : value.require("kana").as_object()) lexicon.kana.emplace(engine::text::utf8_to_utf32(k), engine::text::utf8_to_utf32(v.as_string()));
+            for (const auto & v : value.require("words").as_array()) lexicon.compounds.insert(v.as_string());
         });
     }
     std::string japanese(const std::string & text) const {
         load_ja();
-        struct Word { std::string surface; U reading; int type; };
-        std::vector<Word> words;
-        for (auto & token : mecab->read(normalize_numbers(text, true))) {
-            if (token.reading.empty()) continue; // Misaki skips UniDic's no-pronunciation marker.
-            const int type = !token.unknown || token.character_type == 7 ? 6 : token.character_type;
-            words.push_back({std::move(token.surface), std::move(token.reading), type});
-        }
-        // Preserve Misaki's lexical grouping before inserting spaces.
-        for (size_t i = 0; i < words.size(); ++i) {
-            std::string combined; size_t last = i;
-            for (size_t j = i; j < words.size() && words[j].type == words[i].type; ++j) {
-                combined += words[j].surface;
-                if (ja_words.count(combined)) last = j;
-            }
-            while (last > i) {
-                words[i].surface += words[i + 1].surface;
-                words[i].reading += words[i + 1].reading;
-                words.erase(words.begin() + i + 1); --last;
-            }
-        }
-        auto mapping = [&](const U & key) { auto it = kana.find(key); return it == kana.end() ? U{} : it->second; };
-        U output;
-        for (const auto & w : words) {
-            U phonemes;
-            auto surface = engine::text::utf8_to_utf32(w.surface);
-            bool ascii = std::all_of(surface.begin(), surface.end(), [](char32_t c) { return c < 128; });
-            if (ascii) phonemes = surface;
-            else if (w.type != 6 && w.type != 3) continue;
-            else for (size_t i = 0; i < w.reading.size(); ++i) {
-                auto c = w.reading[i]; U key(1, c);
-                auto prev = i ? w.reading.substr(i - 1, 2) : U{};
-                auto next = w.reading.substr(i, 2);
-                if (prev.size() == 2 && kana.count(prev)) { phonemes += mapping(prev); continue; }
-                if (next.size() == 2 && kana.count(next)) continue;
-                if (c == U'ー') { phonemes += U"ː"; continue; }
-                if (c == U'っ') { phonemes += U"ʔ"; continue; }
-                if (c == U'ん') {
-                    auto after = i + 1 < w.reading.size() ? mapping(w.reading.substr(i + 1, 1)) : U{};
-                    phonemes += after.empty() ? U"ɴ" : U(U"mpb").find(after[0]) != U::npos ? U"m" :
-                        U(U"kɡ").find(after[0]) != U::npos ? U"ŋ" : U(U"ɲʨʥ").find(after[0]) != U::npos ? U"ɲ" :
-                        U(U"ntdɾz").find(after[0]) != U::npos ? U"n" : U"ɴ";
-                    continue;
-                }
-                if (U(U"ゃゅょぁぃぅぇぉ").find(c) != U::npos) continue;
-                auto ps = mapping(key);
-                if (ps.empty() && c != U' ' && c != 0x3099 && c != 0x309a)
-                    throw std::runtime_error("Japanese pronunciation missing for: " + engine::text::utf32_to_utf8(key));
-                phonemes += ps;
-            }
-            if (phonemes.empty()) continue;
-            if (phonemes.size() == 1 && U(U"]).,?!:").find(phonemes[0]) != U::npos)
-                while (!output.empty() && output.back() == U' ') output.pop_back();
-            output += phonemes;
-            if (!(phonemes.size() == 1 && U(U"([“").find(phonemes[0]) != U::npos)) output += U' ';
-        }
-        auto out = prep::prepare_text(engine::text::utf32_to_utf8(output), kPhonemeSpacing);
+        const auto phones = text::japanese_ipa_text(mecab->read(normalize_numbers(text, true)), lexicon);
+        auto out = prep::prepare_text(phones, kPhonemeSpacing);
         replace(out, "(", u8"«"); replace(out, ")", u8"»");
         return out;
     }
@@ -285,32 +231,11 @@ struct MultilingualG2P::Impl {
         return prep::prepare_text(mapped, {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
     }
 
-    std::string chinese_ipa(const std::vector<text::PinyinReading> & readings) const {
-        const auto & ipa = zh->require("ipa").as_object();
-        std::string out;
-        bool previous_syllable = false;
-        for (const auto & reading : readings) {
-            if (reading.kind == text::PinyinReading::Kind::Unresolved)
-                throw std::runtime_error("Missing Chinese pronunciation for " + reading.value);
-            if (reading.kind == text::PinyinReading::Kind::Literal) {
-                out += reading.value;
-            } else {
-                if (previous_syllable && reading.word_start) out += ' ';
-                const auto found = ipa.find(reading.value);
-                if (found == ipa.end()) throw std::runtime_error("Missing Chinese pinyin mapping: " + reading.value);
-                out += found->second.as_string();
-            }
-            previous_syllable = reading.kind == text::PinyinReading::Kind::Syllable;
-        }
-        return out;
-    }
-
     std::string chinese(const std::string & input) const {
         load_zh();
-        const auto prepared = prepare_chinese(input);
-        const auto normalized = normalize_numbers(prepared, false);
-        const auto readings = pinyin->pronounce(normalized, *jieba, text::HanCoverage::UnifiedIdeographs);
-        return chinese_ipa(readings);
+        const auto normalized = normalize_numbers(prepare_chinese(input), false);
+        return pinyin->ipa_text(normalized, *jieba, zh->require("ipa").as_object(),
+                                  text::HanCoverage::UnifiedIdeographs);
     }
 };
 MultilingualG2P::MultilingualG2P(const std::filesystem::path & root) : impl_(std::make_unique<Impl>(root)) {}

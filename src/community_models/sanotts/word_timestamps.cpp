@@ -1,3 +1,4 @@
+#include "engine/framework/text/pronunciation/phoneme_alignment.h"
 #include "engine/framework/text/word_segmentation.h"
 #include "engine/framework/text/codepoints.h"
 #include "word_timestamps.h"
@@ -20,13 +21,7 @@ bool is_word_end_mark(const std::string & symbol) {
            kWordEndMarks.find(cp) != kWordEndMarks.npos;
 }
 
-struct WordChar {
-    std::string ch;
-    size_t word;
-};
-
 struct StreamChar {
-    std::string ch;
     size_t group;
     size_t index;   // position within the group's code points
     size_t count;   // code points in the group
@@ -49,66 +44,19 @@ std::vector<std::pair<int64_t, int64_t>> align_words_to_stream(
     const std::vector<PhonemeGroup> & groups,
     const std::vector<std::string> & word_phonemes,
     std::vector<StreamChar> & stream_out) {
-    std::vector<WordChar> wchars;
-    for (size_t w = 0; w < word_phonemes.size(); ++w) {
-        for (auto & ch : text::split_codepoints(word_phonemes[w])) {
-            wchars.push_back({std::move(ch), w});
-        }
-    }
+    std::vector<std::vector<std::string>> words;
+    for (const auto & word : word_phonemes) words.push_back(text::split_codepoints(word));
+    std::vector<std::string> stream;
     for (size_t g = 0; g < groups.size(); ++g) {
-        const auto chars = text::split_codepoints(groups[g].phonemes);
+        auto chars = text::split_codepoints(groups[g].phonemes);
         for (size_t c = 0; c < chars.size(); ++c) {
-            stream_out.push_back({chars[c], g, c, chars.size()});
+            stream.push_back(std::move(chars[c]));
+            stream_out.push_back({g, c, chars.size()});
         }
     }
-    const size_t n = wchars.size();
-    const size_t m = stream_out.size();
-    // Unit-cost edit distance; dp[i][j] aligns the first i word chars with the first j stream chars.
-    std::vector<std::vector<size_t>> dp(n + 1, std::vector<size_t>(m + 1, 0));
-    for (size_t i = 0; i <= n; ++i) {
-        dp[i][0] = i;
-    }
-    for (size_t j = 0; j <= m; ++j) {
-        dp[0][j] = j;
-    }
-    for (size_t i = 1; i <= n; ++i) {
-        for (size_t j = 1; j <= m; ++j) {
-            const size_t sub = dp[i - 1][j - 1] +
-                (wchars[i - 1].ch == stream_out[j - 1].ch ? 0 : 1);
-            dp[i][j] = std::min({dp[i - 1][j] + 1, dp[i][j - 1] + 1, sub});
-        }
-    }
-    // Accept only if at most half the word phonemes disagree; otherwise the
-    // caller falls back to one span for the chunk.
-    if (n == 0 || dp[n][m] * 2 > n) {
-        return {};
-    }
-    std::vector<int64_t> stream_word(m, -1);
-    size_t i = n;
-    size_t j = m;
-    while (i > 0 && j > 0) {
-        if (dp[i][j] == dp[i - 1][j - 1] + (wchars[i - 1].ch == stream_out[j - 1].ch ? 0 : 1)) {
-            stream_word[j - 1] = static_cast<int64_t>(wchars[i - 1].word);
-            --i;
-            --j;
-        } else if (dp[i][j] == dp[i - 1][j] + 1) {
-            --i;
-        } else {
-            --j;
-        }
-    }
-    std::vector<std::pair<int64_t, int64_t>> extent(word_phonemes.size(), {-1, -1});
-    for (size_t k = 0; k < m; ++k) {
-        if (stream_word[k] < 0) {
-            continue;
-        }
-        auto & range = extent[static_cast<size_t>(stream_word[k])];
-        if (range.first < 0) {
-            range.first = static_cast<int64_t>(k);
-        }
-        range.second = static_cast<int64_t>(k);
-    }
-    return extent;
+    auto alignment = text::align_word_phonemes(stream, words);
+    if (!alignment.reference_size || alignment.edits * 2 > alignment.reference_size) return {};
+    return std::move(alignment.ranges);
 }
 
 }  // namespace

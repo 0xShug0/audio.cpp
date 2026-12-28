@@ -1,3 +1,4 @@
+#include "engine/framework/text/pronunciation/lexicon.h"
 #include "engine/models/magpie_tts/tokenizer_text.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/io/filesystem.h"
@@ -7,6 +8,7 @@
 #include "engine/framework/text/chunking.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/preparation.h"
+#include "engine/framework/text/word_segmentation.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include "engine/framework/text/pronunciation/jieba_segmenter.h"
 
@@ -14,12 +16,9 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
-#include <regex>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace engine::models::magpie_tts {
@@ -40,22 +39,6 @@ struct IpaConfig {
 
 namespace prep = text::normalization;
 const prep::PreparationOptions uppercase{prep::UnicodeForm::Preserve, prep::Whitespace::Preserve, prep::LetterCase::Upper};
-
-// IPA lookup has a restricted case map. Full Unicode uppercase changes
-// Spanish and Portuguese dictionary hits and can discard fallback graphemes.
-std::string ipa_dictionary_key(std::string word) {
-    bool ascii = true;
-    for (char & ch : word) {
-        if (text::ascii_lower.contains(static_cast<unsigned char>(ch))) ch -= 'a' - 'A';
-        else if (static_cast<unsigned char>(ch) >= 128) ascii = false;
-    }
-    if (ascii) return word;
-    static const std::vector<text::CodepointReplacement> accents = {
-        {{U'ä', U'ä'}, "Ä"}, {{U'ö', U'ö'}, "Ö"}, {{U'ü', U'ü'}, "Ü"}, {{U'ß', U'ß'}, "ẞ"},
-        {{U'é', U'é'}, "É"}, {{U'è', U'è'}, "È"}, {{U'ê', U'ê'}, "Ê"}, {{U'à', U'à'}, "À"}, {{U'á', U'á'}, "Á"},
-    };
-    return text::replace_codepoints(word, accents);
-}
 
 std::vector<std::string> exact_ipa_tokens(const std::string & tokenizer_name) {
     if (tokenizer_name == "english_phoneme") {
@@ -248,7 +231,10 @@ public:
     void append(const std::string & symbol) {
         const auto it = vocab_.find(symbol);
         if (it == vocab_.end()) return;
-        const auto id = offset_ + it->second;
+        append_id(offset_ + it->second);
+    }
+
+    void append_id(int32_t id) {
         if (id == space_ && spacing_ == Spacing::CollapseAndPad &&
             (ids_.empty() || ids_.back() == space_)) return;
         ids_.push_back(id);
@@ -270,16 +256,6 @@ private:
     int32_t space_;
     std::vector<int32_t> ids_;
 };
-
-std::vector<std::string> split_ascii_words(const std::string & text) {
-    std::vector<std::string> out;
-    std::istringstream in(text);
-    std::string value;
-    while (in >> value) {
-        out.push_back(value);
-    }
-    return out;
-}
 
 std::vector<std::string> exact_mandarin_tokens() {
     return {
@@ -318,19 +294,11 @@ public:
 
     std::vector<int32_t> encode(const std::string & raw_text) const {
         const auto prepared = prep::prepare_text(raw_text, uppercase);
-        const auto readings = pinyin_reader_->pronounce(prepared, *jieba_);
         SymbolEncoder symbols(token_to_id_, SymbolEncoder::Spacing::CollapseAndPad);
-        for (const auto & reading : readings) {
-            const auto & value = reading.value;
-            if (reading.kind != text::PinyinReading::Kind::Syllable) {
-                symbols.append(value);
-                continue;
-            }
-            const auto found = phonemes_.find(value.substr(0, value.size() - 1));
-            if (found == phonemes_.end()) continue;
-            for (const auto & phone : found->second) symbols.append(phone);
-            symbols.append("#" + value.substr(value.size() - 1));
-        }
+        pinyin_reader_->pronounce(prepared, *jieba_, phonemes_, [&](const auto & phone, char tone) {
+            symbols.append(phone);
+            if (tone) symbols.append(std::string("#") + tone);
+        });
         return symbols.finish();
     }
 
@@ -343,7 +311,7 @@ private:
     fs::path data_dir_;
     std::optional<text::JiebaSegmenter> jieba_;
     std::optional<engine::text::MandarinPinyinReader> pinyin_reader_;
-    std::unordered_map<std::string, std::vector<std::string>> phonemes_;
+    text::MandarinPinyinReader::PhoneInventory phonemes_;
     Vocabulary token_to_id_;
 
     void load() {
@@ -383,7 +351,7 @@ private:
             std::transform(pronunciation.begin(), pronunciation.end(), pronunciation.begin(), [](unsigned char c) {
                 return static_cast<char>(std::tolower(c));
             });
-            phonemes_[syllable] = split_ascii_words(pronunciation);
+            phonemes_[syllable] = text::split_words(pronunciation, text::WordSplit::AsciiWhitespace);
         }
     }
 
@@ -404,19 +372,6 @@ fs::path find_file_containing(const fs::path & root, const std::string & needle)
         }
     }
     return {};
-}
-
-bool is_space_char(const std::string & c) {
-    return c == " " || c == "\t" || c == "\n" || c == "\r";
-}
-
-std::string trim_ascii_space(const std::string & text) {
-    const auto first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) {
-        return {};
-    }
-    const auto last = text.find_last_not_of(" \t\r\n");
-    return text.substr(first, last - first + 1);
 }
 
 void pad_short_text_chunk_before_eos(std::vector<int32_t> & tokens, int32_t eos_id, int32_t pad_id) {
@@ -442,7 +397,14 @@ public:
     std::vector<int32_t> encode(const std::string & raw_text) const {
         SymbolEncoder symbols(token_to_id_, config_.pad_with_space ?
             SymbolEncoder::Spacing::PreserveAndPad : SymbolEncoder::Spacing::Preserve);
-        phonemize(raw_text, symbols);
+        for (const auto & span : lexicon_.resolve(raw_text)) {
+            const auto & table = span.kind == text::PronunciationSpan::Kind::Unresolved && !config_.grapheme_prefix.empty()
+                ? graphemes_ : phones_;
+            for (auto cp : text::decode_codepoints(span.value)) {
+                const auto it = table.find(cp);
+                if (it != table.end()) symbols.append_id(it->second);
+            }
+        }
         return symbols.finish();
     }
 
@@ -450,172 +412,34 @@ public:
     const std::string & tokenizer_name() const noexcept { return config_.tokenizer_name; }
 
 private:
-    void phonemize(const std::string & raw_text, SymbolEncoder & symbols) const {
-        const auto pieces = lexical_pieces(raw_text);
-        for (size_t i = 0; i < pieces.size(); ++i) {
-            const auto & piece = pieces[i];
-            if (!piece.word) {
-                symbols.append(piece.value);
-                continue;
-            }
-            const bool adjacent = (i >= 2 && pieces[i - 1].value == " " && pieces[i - 2].single) ||
-                (i + 2 < pieces.size() && pieces[i + 1].value == " " && pieces[i + 2].single);
-            const auto word = config_.grapheme_case == "upper" ? ipa_dictionary_key(piece.value) : piece.value;
-            emit_word(word, piece.single && !adjacent, symbols);
-        }
-    }
-
     fs::path root_;
     IpaConfig config_;
-    std::unordered_map<std::string, std::vector<std::string>> dict_;
-    std::unordered_set<std::string> heteronyms_;
+    text::PronunciationLexicon lexicon_;
     Vocabulary token_to_id_;
+    std::unordered_map<uint32_t, int32_t> phones_, graphemes_;
 
     void load() {
+        std::string heteronyms;
         const auto dict_path = find_file_containing(root_, config_.dict_hint);
         if (dict_path.empty()) {
             throw std::runtime_error("MagpieTTS tokenizer dictionary is missing: " + config_.dict_hint);
         }
         if (!config_.heteronym_hint.empty()) {
             const auto path = find_file_containing(root_, config_.heteronym_hint);
-            if (!path.empty()) {
-                std::istringstream in(io::read_text_file(path));
-                std::string line;
-                while (std::getline(in, line)) {
-                    if (!line.empty() && line.back() == '\r') {
-                        line.pop_back();
-                    }
-                    line = trim_ascii_space(line);
-                    if (!line.empty()) {
-                        heteronyms_.insert(config_.grapheme_case == "upper" ? ipa_dictionary_key(line) : line);
-                    }
-                }
-            }
+            if (!path.empty()) heteronyms = io::read_text_file(path);
         }
-        std::istringstream in(io::read_text_file(dict_path));
-        std::string line;
-        const std::regex alt_re("\\([0-9]+\\)");
-        while (std::getline(in, line)) {
-            if (line.empty()) {
-                continue;
-            }
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            const auto first = static_cast<unsigned char>(line[0]);
-            if (!(first == '\'' || first >= 0x80U || text::is_ascii_alnum(static_cast<char>(first)))) {
-                continue;
-            }
-            std::istringstream ls(line);
-            std::string word;
-            ls >> word;
-            std::string pron;
-            std::getline(ls, pron);
-            if (word.empty() || pron.empty()) {
-                continue;
-            }
-            word = std::regex_replace(word, alt_re, "");
-            if (config_.grapheme_case == "upper") word = ipa_dictionary_key(word);
-            pron.erase(
-                std::remove_if(pron.begin(), pron.end(), [](unsigned char c) { return c == ' ' || c == '\t'; }),
-                pron.end());
-            auto pron_chars = text::split_codepoints(pron);
-            // Inference always uses the first pronunciation in dictionary order.
-            if (config_.grapheme_case == "mixed") {
-                const auto upper = ipa_dictionary_key(word);
-                if (upper != word) dict_.try_emplace(upper, pron_chars);
-            }
-            dict_.try_emplace(std::move(word), std::move(pron_chars));
-        }
+        using Config = text::LexiconConfig;
+        lexicon_ = text::PronunciationLexicon({text::LexiconFormat::CmuIpa,
+            config_.locale == "en-US" ? Config::Inflection::EnglishBySpelling : Config::Inflection::None,
+            config_.grapheme_case == "upper" ? Config::Keys::LatinUpper : Config::Keys::ExactThenUpper},
+            {io::read_text_file(dict_path), {}, heteronyms});
         token_to_id_ = index_tokens(exact_ipa_tokens(config_.tokenizer_name), config_.offset);
-    }
-
-    static bool is_word_char(const std::string & c) {
-        if (c.size() == 1) {
-            const char ch = c[0];
-            return text::is_ascii_alnum(ch) || ch == '\'' || ch == '-';
+        for (const auto & [token, id] : token_to_id_) {
+            if (text::count_codepoints(token) == 1) phones_[text::first_codepoint(token)] = id;
+            else if (!config_.grapheme_prefix.empty() && token.rfind(config_.grapheme_prefix, 0) == 0 &&
+                     text::count_codepoints(token) == 2)
+                graphemes_[text::last_codepoint(token)] = id;
         }
-        static const std::unordered_set<std::string> utf8_punct = {
-            "¡", "«", "»", "¿", "‘", "’", "‚", "“", "”", "„", "‹", "›", "‒", "–", "—",
-        };
-        return utf8_punct.count(c) == 0;
-    }
-
-    struct Piece {
-        std::string value;
-        bool word = false;
-        bool single = false;
-    };
-
-    static std::vector<Piece> lexical_pieces(const std::string & input) {
-        auto chars = text::split_codepoints(input);
-        std::vector<Piece> pieces;
-        for (size_t i = 0; i < chars.size();) {
-            if (is_space_char(chars[i])) {
-                if (pieces.empty() || pieces.back().value != " ") pieces.push_back({" "});
-                ++i;
-                continue;
-            }
-            const size_t start = i;
-            bool word = false;
-            while (i < chars.size() && (chars[i] == "’" || is_word_char(chars[i]))) {
-                if (chars[i] == "’") chars[i] = "'";
-                if (chars[i] != "-") word = true;
-                ++i;
-            }
-            if (!word) {
-                // Punctuation and hyphen-only runs emit one symbol per character.
-                if (start == i) ++i;
-                for (size_t j = start; j < i; ++j) pieces.push_back({std::move(chars[j])});
-                continue;
-            }
-            std::string value;
-            for (size_t j = start; j < i; ++j) value += chars[j];
-            pieces.push_back({std::move(value), true, i == start + 1 && chars[start] != "'"});
-        }
-        return pieces;
-    }
-
-    void emit_word(const std::string & word, bool phonemize_single, SymbolEncoder & symbols) const {
-        // Apostrophe-only pieces are punctuation, even in prefixed vocabularies.
-        if (word.find_first_not_of("'-") == word.npos) {
-            for (char c : word) symbols.append(std::string(1, c));
-            return;
-        }
-        char32_t initial;
-        const bool single = word.size() == text::try_decode_first(word, initial);
-        if ((!single || phonemize_single) && !heteronyms_.count(word)) {
-            auto found = dict_.find(word);
-            if (found == dict_.end() && config_.grapheme_case == "mixed")
-                found = dict_.find(ipa_dictionary_key(word));
-            if (found != dict_.end()) {
-                for (const auto & phone : found->second) symbols.append(phone);
-                return;
-            }
-            if (config_.locale == "en-US" && word.back() == 'S') {
-                for (const std::string_view suffix : {"'S", "S"}) {
-                    if (word.size() <= suffix.size() || word.compare(word.size() - suffix.size(), suffix.size(), suffix)) continue;
-                    const auto base = dict_.find(word.substr(0, word.size() - suffix.size()));
-                    if (base == dict_.end()) continue;
-                    for (const auto & phone : base->second) symbols.append(phone);
-                    symbols.append("z");
-                    return;
-                }
-            }
-            // Only split unknown compounds. Each part is looked up independently.
-            if (word.find('-') != word.npos) {
-                bool first = true;
-                for (auto begin = word.find_first_not_of('-'); begin != word.npos;) {
-                    const auto end = word.find('-', begin);
-                    if (!first) symbols.append("-");
-                    emit_word(word.substr(begin, end - begin), false, symbols);
-                    first = false;
-                    begin = word.find_first_not_of('-', end);
-                }
-                return;
-            }
-        }
-        for (const auto & c : text::split_codepoints(word)) symbols.append(config_.grapheme_prefix + c);
     }
 };
 

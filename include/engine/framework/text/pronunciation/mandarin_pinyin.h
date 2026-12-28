@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/text/word_segmentation.h"
+
 #include "engine/framework/io/json.h"
 
 #include <cstddef>
@@ -12,6 +14,7 @@
 #include <vector>
 
 namespace engine::text {
+namespace normalization { struct Span; }
 
 enum class PinyinStyle {
     Normal, Tone, Tone2, Tone3, Initials, Finals, FinalsTone, FinalsTone2, FinalsTone3, FirstLetter,
@@ -105,6 +108,35 @@ public:
     // Restrict to the basic block for vocabularies without extension characters.
     std::vector<PinyinReading> pronounce(std::string_view text, const JiebaSegmenter & segmenter,
         HanCoverage coverage = HanCoverage::Pypinyin) const;
+
+    using PhoneInventory = std::unordered_map<std::string, std::vector<std::string>>;
+    // Emit directly from the inventory without copying a phone vector per syllable.
+    // Only the last phone of a syllable carries its tone. Literals have no tone.
+    template<class Emit>
+    void pronounce(std::string_view input, const JiebaSegmenter & segmenter,
+                   const PhoneInventory & inventory, Emit emit) const {
+        for (auto & reading : pronounce(input, segmenter)) {
+            if (reading.kind != PinyinReading::Kind::Syllable) {
+                emit(reading.value, char{});
+                continue;
+            }
+            const char tone = reading.value.back();
+            reading.value.pop_back();
+            const auto found = inventory.find(reading.value);
+            if (found == inventory.end()) continue;
+            const auto & phones = found->second;
+            for (size_t i = 0; i < phones.size(); ++i)
+                emit(phones[i], i + 1 == phones.size() ? tone : char{});
+        }
+    }
+
+    std::string pinyin_text(std::string_view input, const JiebaSegmenter & segmenter,
+        PinyinOptions options = {}) const;
+    // Map segmented syllables through a checkpoint inventory, retaining literal text.
+    std::string ipa_text(std::string_view input, const JiebaSegmenter & segmenter,
+        const io::json::Value::Object & inventory, HanCoverage coverage = HanCoverage::Pypinyin) const;
+    // Input must have verbalized numbers. Resolve phrases across word boundaries before clause sandhi and narrow IPA.
+    std::vector<SpeechWord> ipa_words(const std::vector<normalization::Span> & spans, const JiebaSegmenter & segmenter) const;
 
     // Split runs by pypinyin Han membership, without consulting a dictionary.
     static std::vector<std::string> split_runs(std::string_view text);

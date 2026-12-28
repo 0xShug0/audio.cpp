@@ -1,5 +1,6 @@
 #include "engine/framework/text/espeak_phonemizer.h"
 #include "test_assert.h"
+#include "engine/framework/text/pronunciation/phoneme_alignment.h"
 #include <future>
 #include <iostream>
 
@@ -25,6 +26,29 @@ int main(int argc, char ** argv) try {
     require(fails([&] { EspeakPhonemizer p(argv[1], {}, {""}); }), "empty voice");
     EspeakPhonemizer english(argv[1], {}, {"missing", "en-us"});
     EspeakPhonemizer french(argv[1], {}, {"fr"});
+    const std::vector<std::string> stream{"x", "a", "y", "b"};
+    const std::vector<std::vector<std::string>> words{{"a"}, {"b"}};
+    const auto timing = engine::text::align_word_phonemes(stream, words);
+    require(timing.edits == 2 && timing.ranges == std::vector<std::pair<int64_t, int64_t>>{{1, 1}, {3, 3}},
+            "keep gaps for timestamps");
+    const auto fields = engine::text::split_speech_words("don't 12:30, 3.14!");
+    require(fields.size() == 4 && fields[1].numeric_field && fields[2].numeric_field && fields[2].mark == ',' &&
+        fields.back().form == "3.14" && fields.back().mark == '!', "clock, apostrophe and decimal boundaries");
+    const auto clauses = english.phonemize_words(engine::text::split_speech_words("hello, world!"), 20);
+    require(clauses.size() == 2 && clauses[0].mark == ',' && clauses[1].mark == '!', "clause punctuation");
+    const auto foreign = english.phonemize_words({{"声", '!', {"a"}}, {"hello"}, {"world"}}, 20,
+        engine::audio::EspeakWordMode::Individual);
+    require(foreign.size() == 3 && foreign.front().mark == '!' &&
+        foreign.front().phones == std::vector<std::string>{"a"} &&
+        foreign[1].phones == clauses[0].phones && foreign[2].phones == clauses[1].phones,
+        "preserve dictionary phones and pronounce foreign words independently");
+    const auto mixed = english.phonemize_words({{"hello"}, {"声", 0, {"a"}}, {"world"}}, 20);
+    require(mixed.size() == 3 && mixed[0].phones == clauses[0].phones &&
+            mixed[1].phones == foreign[0].phones && mixed[2].phones == clauses[1].phones,
+            "resolved words separate contextual clauses");
+    require(english.phonemize_words({{"hello"}, {"world"}}, 20).size() == 2, "one group per source word");
+    require(english.phonemize_words({{"one hundred"}}, 20).size() == 1, "keep an expanded number together");
+    require(fails([&] { english.phonemize_words({{"hello"}, {"world"}}, 1); }), "reject an oversized clause");
     require(english.phonemize("", 2).empty(), "empty text");
     require(english.phonemize("hello|world", 7, "/") == "en-us:7:hello/en-us:7:world", "clauses and mode");
     const EspeakOptions plain{",!?"};

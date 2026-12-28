@@ -116,7 +116,7 @@ void test_korean_decomposition_preserves_tokenizer_behavior() {
     const auto path = write_tokenizer(pieces);
     const auto tokenizer = chatterbox::load_chatterbox_english_tokenizer(path);
     fs::remove(path);
-    for (const auto * input : {"한글", "  한글  ", "\u1112\u1161\u11ab\u1100\u1173\u11af"}) {
+    for (const auto * input : {"한글", "  한글  ", "\u1680한글\u2028", "\u1112\u1161\u11ab\u1100\u1173\u11af"}) {
         const auto actual = chatterbox::encode_chatterbox_multilingual_text(*tokenizer, input, "ko");
         engine::test::require(actual == ids_for_prepared(
             pieces, "\u1112\u1161\u11ab\u1100\u1173\u11af", "ko"), "Korean Jamo and trimming");

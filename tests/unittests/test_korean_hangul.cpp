@@ -28,8 +28,15 @@ int main(int argc, char **argv) {
         require_eq(hangul_to_latin("각"), std::string("gag"), "mixed LV plus trailing Jamo");
         require_eq(hangul_to_latin("ㄱᄀᅠힰ"), std::string("ㄱᄀᅠힰ"), "non-syllabic Jamo preserved");
         require_eq(hangul_to_jamo("\xED\x9E\xA4"), std::string("\xED\x9E\xA4"), "reserved code point preserved");
+        constexpr JamoOffsets offsets{0xe000, 0xe100, 0xe200};
+        require_eq(hangul_to_jamo(U"ᄀ 가각!", offsets), std::string("ᄀ \ue000\ue100\ue000\ue100\ue201!"),
+                   "custom vocabulary preserves isolated Jamo");
         for (int cp = 0xac00; cp <= 0xd7a3; ++cp) {
             const auto composed = encode(cp);
+            const auto index = cp - 0xac00;
+            const auto custom = encode(0xe000 + index / 588) + encode(0xe100 + index / 28 % 21)
+                + (index % 28 ? encode(0xe200 + index % 28) : "");
+            require_eq(hangul_to_jamo(std::u32string(1, cp), offsets), custom, "custom Jamo indices");
             utf8proc_int32_t decomposition[4];
             int boundary = 0;
             const auto n = utf8proc_decompose_char(cp, decomposition, 4, UTF8PROC_DECOMPOSE, &boundary);

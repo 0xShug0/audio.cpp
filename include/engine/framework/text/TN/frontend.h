@@ -145,6 +145,7 @@ struct Span {
     std::string rule;
     std::string text;
     RulePhase phase = RulePhase::Recognize;
+    bool quantity = false; // A verbalized number or measurement.
 };
 struct Result {
     // Exact input to TN. Span offsets refer to its UTF-8 bytes.

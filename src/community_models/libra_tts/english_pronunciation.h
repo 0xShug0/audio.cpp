@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/framework/text/pronunciation/lexicon.h"
+
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -12,13 +14,8 @@ public:
     std::string apply(std::string_view text) const;
 
 private:
-    struct Hint {
-        std::string normal;
-        std::string possessive;
-    };
-    std::unordered_map<std::string, Hint> entries_;
+    text::PronunciationLexicon lexicon_;
     std::unordered_map<std::string, bool> acronyms_;
-    size_t longest_ = 0;
 };
 
 }  // namespace engine::community_models::libra_tts

@@ -13,6 +13,9 @@ int main() try {
     using namespace engine::text;
 
     require_eq(transliterate_ascii("Café naïve 中文"), std::string("Cafe naive 中文"), "Latin decomposition preserves unmapped scripts");
+    constexpr AsciiMapping vocabulary[] = {{U'ß', "ss"}, {U'中', "zhong"}};
+    const AsciiTransliteration table{UnmappedCharacter::Remove, {}, vocabulary};
+    require_eq(transliterate_ascii("Aßé中", table), std::string("Asszhong"), "table takes precedence over decomposition");
     AsciiTransliteration strict;
     strict.unmapped = UnmappedCharacter::Error;
     bool rejected = false;
