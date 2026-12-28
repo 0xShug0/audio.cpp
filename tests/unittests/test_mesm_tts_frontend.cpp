@@ -1,8 +1,5 @@
-// Pure-frontend component test for mesm-tts: sentence splitting, the espeak-ng
-// to misaki-alphabet fold and the 510-codepoint chunking, checked against the
-// reference semantics of Paradee tts.py and the misaki espeak fallback. The
-// reference strings were produced with the same pipeline on the host; no
-// espeak-ng installation or model checkpoint is needed to run this test.
+#include "test_assert.h"
+
 #include "engine/community_models/mesm_tts/assets.h"
 #include "engine/community_models/mesm_tts/frontend.h"
 
@@ -15,9 +12,7 @@ using namespace engine::community_models::mesm_tts;
 
 namespace {
 
-void require(bool ok, const std::string & message) {
-    if (!ok) throw std::runtime_error(message);
-}
+using engine::test::require;
 
 void check_sentences() {
     struct Case { std::string text; std::vector<std::string> expected; };
