@@ -117,6 +117,38 @@ int main(int argc, char ** argv) try {
     std::filesystem::remove(root / "duplicates");
     require(copied.cut("长江大桥") == std::vector<std::string>{"长江大桥"},
         "Copied Jieba owns dictionary data and uses the last duplicate frequency");
+    const auto inventory = engine::io::json::parse(
+        R"({"zhang3":"ʈʂɑŋ³","da4":"ta⁴","yi1":"i¹","ni3":"ni³","hao3":"xau³"})");
+    const auto & ipa = inventory.as_object();
+    require(reader.ipa_text("长大衣，AI 𠀀!", jieba, ipa, HanCoverage::UnifiedIdeographs) ==
+        "ʈʂɑŋ³ta⁴ i¹，AI 𠀀!", "dictionary IPA respects word boundaries, coverage and literals");
+    require(mandarin.ipa_text("你!好", jieba, ipa) == "ni³!xau³", "no word space across punctuation");
+    rejects([&] { reader.ipa_text("兙", jieba, ipa); }, "unresolved Han character");
+    rejects([&] { reader.ipa_text("银行", jieba, ipa); }, "missing IPA mapping");
+    const MandarinPinyinReader::PhoneInventory phones{{"ni", {"n", "i"}}, {"hao", {"h", "ao"}}};
+    std::vector<std::pair<std::string, char>> toned;
+    mandarin.pronounce("你!好", jieba, phones, [&](const auto & phone, char tone) {
+        toned.emplace_back(phone, tone);
+    });
+    require(toned == std::vector<std::pair<std::string, char>>{
+        {"n", 0}, {"i", '3'}, {"!", 0}, {"h", 0}, {"ao", '3'}},
+        "separate tones and preserve literal symbols");
+    require(mandarin.pinyin_text("你好。", jieba) == "ni3 hao3.", "pinyin spacing and sentence ending");
+    const auto spoken = reader.ipa_words("长大衣 AI", jieba);
+    require(spoken.size() == 3 && spoken[0].form == "长大" && spoken[0].phones.front() == "ʈʂʰ" &&
+        spoken[1].form == "衣" && spoken[2].form == "AI" && spoken[2].phones.empty(),
+        "phrase lookup spans words and keeps the foreign run intact");
+    const auto foreign_words = mandarin.ipa_words("你好! AI+audio, world?", jieba);
+    require(foreign_words.size() == 5 && foreign_words[1].mark == '!' &&
+            foreign_words[2].form == "AI" && foreign_words[3].form == "audio" &&
+            foreign_words[3].mark == ',' && foreign_words[4].form == "world" &&
+            foreign_words[4].mark == '?', "separate foreign words and retain clause marks");
+    const auto greeting = mandarin.ipa_words("你好", jieba);
+    require(greeting.front().phones[1] == "i˧˥", "third-tone sandhi across a clause");
+    const auto negation = mandarin.ipa_words("不是", jieba);
+    require(negation.front().phones.back() == "u˧˥", "bu before fourth tone");
+    const auto repeated = mandarin.ipa_words("是不是", jieba);
+    require(repeated[1].phones.back() == "u", "neutral bu between repetitions");
     const auto mixed = reader.pronounce("银行家，AI😀", jieba);
     std::vector<std::string> values;
     for (const auto & reading : mixed) values.push_back(reading.value);

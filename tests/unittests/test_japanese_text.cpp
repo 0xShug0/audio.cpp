@@ -1,6 +1,6 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/pronunciation/mecab_reader.h"
+#include "engine/framework/text/pronunciation/japanese.h"
 #include "engine/framework/text/transliteration/japanese_kana.h"
 #include "test_assert.h"
 
@@ -61,6 +61,39 @@ int main(int argc, char ** argv) try {
     if (argc == 5 && std::string(argv[2]) == "--reference") {
         reference(argv[3], std::filesystem::u8path(argv[4]));
     } else {
+        std::vector<JapaneseToken> words(2);
+        words[0].inflection_form = "未然ウ接続";
+        words[0].surface = "しょ";
+        words[0].pronunciation = "ショ";
+        words[1].surface = "う";
+        words[1].pronunciation = "*";
+        require(japanese_spoken_kana(words) == "しょー", "volitional lengthening");
+        require(japanese_ipa_words(words).front().phones == std::vector<std::string>{"ɕ", "oː"}, "spoken long vowel");
+        words[0].inflection_form.clear();
+        require(japanese_spoken_kana(words) == "しょ う", "literal unknown");
+        words[0].surface = "行っ";
+        words[1].surface = "た";
+        words[0].pronunciation = "イッ";
+        words[1].pronunciation = "タ";
+        const auto geminate = japanese_ipa_words(words);
+        require(geminate[1].phones == std::vector<std::string>{"tː", "a"}, "cross-word gemination");
+        std::vector<JapaneseToken> mixed(5);
+        mixed[0].surface = "声";
+        mixed[0].pronunciation = "コエ";
+        mixed[1].surface = "!";
+        mixed[2].surface = "hello";
+        mixed[3].surface = "★";
+        mixed[4].surface = "AI";
+        mixed[4].pronunciation = "エーアイ";
+        const auto foreign = japanese_ipa_words(mixed);
+        require(foreign.size() == 3 && !foreign[0].phones.empty() && foreign[0].mark == '!' &&
+                foreign[1].form == "hello" && foreign[1].phones.empty() && !foreign[2].phones.empty(),
+                "only unresolved Latin words need fallback, retain acronym readings");
+        JapaneseLexicon lexicon{{"新聞"}, {{U"し", U"ɕi"}, {U"ぶ", U"bɯ"}, {U"しょ", U"ɕo"}}};
+        require(japanese_ipa_text({{"新", U"しん", 0, 6, false}, {"聞", U"ぶん", 3, 6, false}}, lexicon)
+                == "ɕimbɯɴ", "lexical grouping before nasal assimilation");
+        require(japanese_ipa_text({{"書", U"しょっ", 0, 6, false}}, lexicon) == "ɕoʔ", "lexical digraph and glottal stop");
+        require(japanese_ipa_text({{"新", U"しん", 0, 6, false}}, lexicon) == "ɕiɴ", "word-final nasal");
         require(to_hiragana("スーパー") == "すうぱあ", "long vowels");
         require(to_katakana("がっこう") == "ガッコウ", "katakana");
         require(romaji_to_kana("onaji BUTTSUUJI") == "おなじ ブッツウジ", "case by mora");

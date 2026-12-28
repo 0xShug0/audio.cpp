@@ -5,7 +5,7 @@
 //   U+2100-U+214F (letterlike symbols).
 // Codepoints outside these ranges (CJK, Cyrillic, ...) are stripped by the
 // character whitelist instead of being romanized - see convert_to_ascii().
-constexpr struct { uint32_t codepoint; const char * ascii; } kUnidecodeTable[] = {
+constexpr text::AsciiMapping kUnidecodeTable[] = {
     {0x00A0, " "},
     {0x00A1, "!"},
     {0x00A2, "C/"},

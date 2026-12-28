@@ -4,6 +4,8 @@
 #include "engine/community_models/kale_tts/ettin_tokenizer.h"
 #include "engine/framework/text/espeak_phonemizer.h"
 
+#include "engine/framework/text/pronunciation/lexicon.h"
+
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -35,9 +37,11 @@ public:
 
 private:
     std::vector<int32_t> ids(const std::string & ipa, bool british) const;
-    std::string word_ipa(const std::string & word, bool british) const;
+    std::string fallback_ipa(const std::string & word, bool british) const;
     const KaleAssets & assets_;
-    std::unordered_map<std::string, std::string> words_us_, words_gb_, terms_;
+    text::PronunciationLexicon words_us_;
+    std::optional<text::PronunciationLexicon> words_gb_;
+    std::unordered_map<std::string, std::string> terms_;
     std::filesystem::path espeak_library_, espeak_data_;
     mutable std::unique_ptr<engine::audio::EspeakPhonemizer> espeak_us_, espeak_gb_;
     std::unique_ptr<EttinTokenizer> ettin_;
