@@ -65,10 +65,16 @@ LinearWeights PackedLinearWeightsBuilder::build(
         return weights;
     }
 
+    const auto & first = config_.sources.front().weight;
+    const auto source_type = assets::resolve_tensor_storage_type(source, first, storage_type);
+    const auto resolved_type = store.backend_safe_loaded_storage_type(source, first, storage_type);
     for (const auto & item : config_.sources) {
+        if (assets::resolve_tensor_storage_type(source, item.weight, storage_type) != source_type) {
+            throw std::runtime_error("Packed linear sources resolved to different tensor types");
+        }
         const auto tensor = source.require_tensor(
             item.weight,
-            storage_type,
+            resolved_type,
             {item.out_features, in_features});
         if (packed_type == GGML_TYPE_COUNT) {
             packed_type = tensor.type;
