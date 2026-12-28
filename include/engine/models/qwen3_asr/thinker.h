@@ -18,6 +18,7 @@ struct Qwen3ASRPerfSettings {
     ggml_type kv_cache_type = GGML_TYPE_F32;
     int64_t kv_cache_alignment = 1;
     int64_t offline_batch_size = 1;
+    bool cpu_repack = false;
 };
 
 class Qwen3ASRThinkerRuntime {

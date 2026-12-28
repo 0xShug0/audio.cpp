@@ -140,6 +140,13 @@
         "required": false
       },
       {
+        "name": "cpu_repack",
+        "type": "bool",
+        "description": "Repack eligible text decoder projections for CPU inference. Rounding can change the transcript.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "packed_projections",
         "type": "bool",
         "description": "Pack decoder QKV and gate/up projections without changing weight dtype. Default false, true with cuda_perf. Explicit values override the preset.",

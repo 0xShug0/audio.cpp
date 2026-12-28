@@ -46,6 +46,7 @@ runtime::ModelCliInterface cli() {
         {"qwen3_asr.kv_cache_type", "f32|f16", "KV storage; default f32, f16 with cuda_perf. Explicit values override the preset."},
         {"qwen3_asr.kv_cache_alignment", "int", "Attention prefix alignment; default 1 (full capacity), 256 with cuda_perf. Explicit values override the preset.", false, std::nullopt, "1"},
         {"qwen3_asr.offline_batch_size", "int", "Independent offline chunks decoded together: default 1, 2 with cuda_perf. Explicit values override the preset.", false, std::nullopt, "1", "2"},
+        {"qwen3_asr.cpu_repack", "bool", "Repack eligible text decoder projections for CPU inference. Rounding can change the transcript.", false, "false"},
         {"qwen3_asr.lora", "path", "PEFT LoRA adapter directory or checkpoint file; merged into matching encoder/decoder weights at session creation.", false},
         {"qwen3_asr.lora_scale", "float", "Multiplier for the adapter's alpha/r scaling; default 1.", false, "1"},
         {"qwen3_asr.forced_aligner_path", "path", "Optional Qwen3 ForcedAligner model path required for return_timestamps.", false},
