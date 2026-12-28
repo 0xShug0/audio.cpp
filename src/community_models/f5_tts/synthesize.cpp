@@ -193,6 +193,10 @@ std::unordered_map<std::string, int32_t> load_vocab(const std::string & dir) {
     }
     if (!cur.empty()) lines.push_back(cur);
     for (size_t i = 0; i < lines.size(); ++i) {
+        // The vocab.txt of F5-TTS itself has CRLF line ends. Python reads it in text
+        // mode and never sees the '\r'; left in the key, no character is found and
+        // every token becomes id 0.
+        if (!lines[i].empty() && lines[i].back() == '\r') lines[i].pop_back();
         if (!lines[i].empty()) map.emplace(lines[i], static_cast<int32_t>(i));
     }
     return map;
@@ -236,10 +240,21 @@ std::string apply_ref_trailing_space(std::string ref_text) {
     return ref_text;
 }
 
-// Habibi prompt assembly: dialect token + 〈ref_text + gen_chunk〉.
+// Prompt assembly. Habibi Unified: dialect token + 〈ref_text + gen_chunk〉. It is trained
+// with these tokens and has all of them in its vocabulary. F5-TTS, its finetunes and
+// Habibi Specialized take plain text (Python: dialect_id=None).
 std::string assemble_chunk_text(
+    const std::unordered_map<std::string, int32_t> & vocab,
     const std::string & dialect, const std::string & ref_text, const std::string & chunk) {
-    return std::string(dialect_token(dialect)) + "\xE3\x80\x88" + ref_text + chunk + "\xE3\x80\x89";
+    const std::string token = dialect_token(dialect);
+    const std::string open = "\xE3\x80\x88";
+    const std::string close = "\xE3\x80\x89";
+    // All of them, for every dialect: the brackets and single circled digits are ordinary
+    // CJK characters that another vocabulary may contain.
+    for (const std::string & mark : {std::string(dialect_token("UNK")), token, open, close}) {
+        if (vocab.count(mark) == 0) return ref_text + chunk;
+    }
+    return token + open + ref_text + chunk + close;
 }
 
 std::vector<int32_t> tokenize_text(
@@ -1164,7 +1179,7 @@ F5SynthesisResult f5_synthesize(
     // chunking semantics): chained references drift the voice and decay
     // the energy chunk over chunk (observed: two voices + fade to silence).
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
-        const std::string full = assemble_chunk_text(request.dialect, ref_text, chunks[ci]);
+        const std::string full = assemble_chunk_text(vocab, request.dialect, ref_text, chunks[ci]);
         const auto chunk_ids = tokenize_text(vocab, full);
         auto out = synthesize_chunk(
             model_path, request, ref_mel, ref_frames, ref_voiced_frames, chunk_ids,
@@ -1204,6 +1219,7 @@ F5SynthesisResult f5_synthesize(
 std::vector<float> f5_test_mel(const std::vector<float> & wav) { return compute_mel(wav); }
 std::vector<float> f5_test_vocos(const std::string & vp, const std::vector<float> & mel) { return vocos_decode(vp, mel); }
 std::vector<float> f5_test_vocos_gpu(const std::string & vp, const std::vector<float> & mel, const F5ComputeDevice & dev) { return vocos_decode_gpu(vp, mel, dev); }
+#endif
 std::vector<int32_t> f5_test_token_ids(
     const std::string & model_path,
     const std::string & dialect,
@@ -1212,9 +1228,8 @@ std::vector<int32_t> f5_test_token_ids(
     const std::string dir = std::filesystem::path(model_path).parent_path().string();
     const auto vocab = load_vocab(dir);
     const std::string full = assemble_chunk_text(
-        dialect, apply_ref_trailing_space(ref_text), gen_text);
+        vocab, dialect, apply_ref_trailing_space(ref_text), gen_text);
     return tokenize_text(vocab, full);
 }
-#endif
 
 }  // namespace engine::models::f5_tts
