@@ -155,6 +155,28 @@ Measured with the Q8_0 GGUF, voice cloning from `assets/resources/b.wav`, seed 1
 | Intel Xeon Gold 5412U (AVX-512) | 16 | 7.0 s -> 1.6 s | 39.6 s -> 33.9 s |
 | Intel Xeon Gold 5412U (AVX-512) | 24 | 7.8 s -> 1.8 s | 36.9 s -> 31.9 s |
 
+## Troubleshooting background hiss on Vulkan
+
+If speech is clear on CPU but has persistent background hiss on Vulkan, try
+disabling Vulkan async execution. A user reported that this reduced or removed
+the hiss with CosyVoice3 Q8_0 on Windows 10 and a Radeon RX 6600
+([#1953](https://github.com/0xShug0/audio.cpp/issues/1953)).
+
+In PowerShell, run this before starting the CLI or server from the same window.
+Restart any running server for the change to take effect.
+
+```powershell
+$env:GGML_VK_DISABLE_ASYNC = "1"
+```
+
+This affects all models using Vulkan in that process and may reduce performance.
+To restore the default, remove the variable and restart the application. Setting
+it to `0` still disables async execution.
+
+```powershell
+Remove-Item Env:GGML_VK_DISABLE_ASYNC
+```
+
 ## Rockchip NPU (RKNN) estimator
 
 The flow decoder is the expensive half of this family: the DiT estimator runs once per Euler step
