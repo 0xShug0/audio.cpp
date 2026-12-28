@@ -466,6 +466,21 @@ void test_languages() {
         {"$1000000", "一百万美元"}, {"12345.06", "一万两千三百四十五点零六"}
     };
     for (const auto & entry : chinese_cardinals) require_eq(chinese.normalize(entry.first), entry.second, "pure Chinese cardinal " + entry.first);
+    const std::vector<std::pair<std::string, std::string>> chinese_ratios = {
+        {"糖和水按3:20配", "糖和水按三比二十配"}, {"糖和水的比例是3:20。", "糖和水的比例是三比二十。"},
+        {"配比为 1:10", "配比为 一比十"}, {"比例：2:15", "比例：二比十五"}, {"比分3:20落后", "比分三比二十落后"},
+        {"以3:20的比例混合", "以三比二十的比例混合"}, {"按照1:10稀释", "按照一比十稀释"},
+        // Other ratio spellings are not clocks and stay written.
+        {"比例是16:9", "比例是16:9"},
+        // Clocks without an adjacent ratio word keep their reading.
+        {"比赛20:45才结束", "比赛二十点四十五分才结束"}, {"闹钟改成6:50吧", "闹钟改成六点五十分吧"},
+        {"按20:45配送", "按二十点四十五分配送"}, {"按3:20的时间出发", "按三点二十分的时间出发"},
+        {"比分在20:45更新", "比分在二十点四十五分更新"}, {"比例会议3:20开始", "比例会议三点二十分开始"},
+        // Leading zeros, seconds and meridiems are clock notation.
+        {"比分：09:30", "比分：九点三十分"}, {"比例是1:05", "比例是一点五分"},
+        {"比分：3:20:15", "比分：三点二十分十五秒"}, {"比分：3:20 pm", "比分：三点二十分 pm"}
+    };
+    for (const auto & entry : chinese_ratios) require_eq(chinese.normalize(entry.first), entry.second, "Chinese ratio or clock " + entry.first);
     const auto chinese_language = n::chinese();
     require_eq(chinese_language.verbalize(n::Number{"1000000", "", false, n::NumberReading::Digits}, {"", 0}),
         std::string("一零零零零零零"), "Chinese digit reading remains explicit");

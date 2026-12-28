@@ -160,6 +160,14 @@ protected:
         }
         return read_scalar(number);
     }
+    std::string read_time(const Time & value, const Context & context) const override {
+        // H:MM is also ratio notation. Read it as a ratio only when written exactly
+        // that way (no seconds, meridiem or leading zero) next to a ratio word.
+        const auto first = std::to_string(value.hour), second = std::to_string(value.minute);
+        if (context.text.substr(context.offset, context.length) == first + ":" + second && ratio_context(context))
+            return read_scalar({first, ""}) + "比" + read_scalar({second, ""});
+        return CjkPack::read_time(value, context);
+    }
     std::optional<std::vector<NumericClass>> numeric_classes() const override { return options_.numeric_classes.value_or(default_classes()); }
     std::optional<TimeVocabulary> times() const override { return TimeVocabulary{"点", "分", "秒", options_.time_patterns}; }
     std::optional<TelephoneVocabulary> telephones() const override { return TelephoneVocabulary{"", "加"}; }
@@ -209,6 +217,29 @@ protected:
         }
     }
 private:
+    static bool ratio_context(const Context & context) {
+        auto before = context.text.substr(0, context.offset);
+        auto after = context.text.substr(context.offset + context.length);
+        const auto trim = [&] { while (!before.empty() && before.back() == ' ') before.remove_suffix(1); };
+        const auto ends_with = [&](std::string_view word) {
+            return before.size() >= word.size() && before.substr(before.size() - word.size()) == word;
+        };
+        trim();
+        while (!after.empty() && after.front() == ' ') after.remove_prefix(1);
+        // 按3:20配, 以3:20的比例: both sides are required, since 按20:45配送 is a clock.
+        if (ends_with("按") || ends_with("按照") || ends_with("以")) {
+            for (const std::string_view word : {"的比例", "的配比", "比例", "配比", "配制", "调配", "混合", "稀释"})
+                if (after.substr(0, word.size()) == word) return true;
+            constexpr std::string_view mix = "配";
+            return after.substr(0, mix.size()) == mix && word_boundary_after(after, mix.size());
+        }
+        for (const std::string_view link : {"是", "为", "：", ":"}) if (ends_with(link)) {
+            before.remove_suffix(link.size());
+            trim();
+            break;
+        }
+        return ends_with("比例") || ends_with("配比") || ends_with("比分");
+    }
     static std::string chinese_integer(uint64_t value, bool initial = true) {
         if (value == 0) return "零";
         if (value >= 10000) {
