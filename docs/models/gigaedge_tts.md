@@ -97,8 +97,9 @@ The output is 24 kHz mono.
 
 A `+` right before a vowel in the input sets the stress of that word and wins over the dictionaries and the models
 (as in RUAccent and Silero): `Я открыл гитх+аб.` and `Я открыл г+итхаб.` read with the stress where the `+` is.
-`ё` written in the text is kept. A Latin word is read by `english.dict` (letter and stress rules learned from CMUdict):
-write it in Cyrillic with a `+` to change its reading.
+`ё` written in the text is kept. The text is composed to NFC first, so `й` and `ё` written as a letter and a combining
+mark, as in macOS file names, read as one letter. A Latin word is read by `english.dict` (letter and stress rules
+learned from CMUdict): write it in Cyrillic with a `+` to change its reading.
 
 With `--log`, the session prints what the text stage made of every sentence: `gigaedge_tts.normalized` (numbers and
 abbreviations read out), `gigaedge_tts.stressed` (`+` before the stressed vowels), `gigaedge_tts.marked` (the input of
