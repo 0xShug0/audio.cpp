@@ -4,7 +4,7 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (73)
+- [Text-to-speech](#text-to-speech) (74)
 - [Voice cloning](#voice-cloning) (49)
 - [Singing voice conversion](#singing-voice-conversion) (3)
 - [Speech recognition (ASR)](#speech-recognition-asr) (46)
@@ -923,6 +923,12 @@ Multilingual autoregressive speech synthesis and reference-audio voice cloning w
 - **M5-TTS 50M CustomVoice Q8_0**: [`M5-TTS-GGUF/m5-tts-50m-customvoice-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/M5-TTS-GGUF/m5-tts-50m-customvoice-q8_0.gguf)
 
 </details>
+
+### mesm-tts (`mesm_tts`) - experimental
+
+mesm-tts: tiny English TTS voices distilled from Kokoro-82M (the Heart variants v2f / v2f_lite / v2g) and gradium/phonon-31m-en (the nine Phonon voices), each packaged as a standalone GGUF. See docs/models/mesm_tts.md.
+
+No downloadable packages in the spec.
 
 ### Ming 3.0 Audio Tiny (`ming3_audio`) - experimental
 
