@@ -154,18 +154,34 @@ tn::Language english_rules() {
     return pack;
 }
 
-std::string prepare_input(const std::string & input, bool dictionary) {
+std::string prepare_input(const std::string & input, std::string_view language, std::string * history) {
     auto chars = text::utf8_to_utf32(tn::prepare_text(input, {tn::UnicodeForm::NFKC, tn::Whitespace::Collapse,
                                                               tn::LetterCase::Preserve, tn::Quotes::Ascii}));
-    // VoXtream multilingual TN separates formatting marks before G2P.
-    constexpr std::u32string_view separators =
-        U"\"“”„‟«»‹›「」『』《》〈〉⟨⟩【】〔〕〖〗（）［］｛｝()[]{}<>*#•†‡‖§¶©®™|~^_\\/@¡¿〜～・‧";
     for (auto & cp : chars) {
-        if (dictionary && separators.find(cp) != separators.npos) cp = U' ';
         if (cp == U'।' || cp == U'॥' || cp == U'。') cp = '.';
         if (cp == U'、') cp = ',';
         if (cp == U'ʼ') cp = U'\'';
         if (cp == U'–' || cp == U'—' || cp == U'−') cp = '-';
+    }
+    if (history) {
+        const auto last = chars.find_last_of(U' ') + 1;
+        *history = text::utf32_to_utf8(std::u32string_view(chars).substr(last));
+    }
+    // VoXtream multilingual TN separates formatting marks before G2P.
+    constexpr std::u32string_view separators =
+        U"\"“”„‟«»‹›「」『』《》〈〉⟨⟩【】〔〕〖〗（）［］｛｝()[]{}<>*#•†‡‖§¶©®™|~^_\\/@¡¿〜～・‧";
+    if (language == "cmn") {
+        // Resolve dates, clocks and ratios before the numeric fallback splits punctuation.
+        static const tn::Frontend structured([] {
+            tn::ChineseOptions options;
+            options.numeric_classes = {tn::NumericClass::Date, tn::NumericClass::Time};
+            return tn::chinese(std::move(options));
+        }());
+        chars = text::utf8_to_utf32(structured.normalize(text::utf32_to_utf8(chars)));
+    }
+    if (language == "cmn" || language == "ja") {
+        for (auto & cp : chars)
+            if (separators.find(cp) != separators.npos) cp = U' ';
     }
     return text::utf32_to_utf8(chars);
 }
@@ -234,16 +250,62 @@ std::vector<Reading> japanese_words(const std::string & value, const text::Ipadi
     return words;
 }
 
+tn::Language mandarin_rules() {
+    tn::ChineseOptions options;
+    options.numerals = tn::ChineseNumerals::Spoken;
+    // Read numeric runs even inside identifiers and compound expressions.
+    // The Chinese verbalizer still sees the entire clause for counter readings.
+    tn::NumericSyntax syntax;
+    syntax.compounds = tn::NumericCompounds::SplitPunctuation;
+    syntax.groupings = {",", " "};
+    tn::Rule number{"number", 0, [syntax](const tn::Context & context) -> std::optional<tn::Match> {
+        const auto input = context.text.substr(context.offset);
+        // A sign attached to Han text starts a quantity. Elsewhere retain
+        // the normal boundary check for ranges and identifier separators.
+        auto start = context;
+        if (input.front() == '-' && context.offset) {
+            const auto before = context.text.substr(0, context.offset);
+            const auto end = tn::trimmed_end(before);
+            const auto previous = end ? text::last_codepoint(before.substr(0, end)) : 0;
+            if (text::is_unicode_number(previous)) return std::nullopt;
+            if (text::is_cjk_unified_ideograph(previous)) start = {input, 0};
+        } else if (input.front() != '-' && !text::is_unicode_number(text::first_codepoint(input))) {
+            return std::nullopt;
+        }
+        auto match = tn::recognize_number(start, syntax);
+        if (match && match->length < input.size() && input[match->length] == '%') {
+            return tn::Match{match->length + 1, tn::Measurement{std::get<tn::Number>(std::move(match->value)), "%"}};
+        }
+        return match;
+    }};
+    // VoXtream's multilingual normalization keeps the first pause of a
+    // cluster. Internal separators split runs without closing the clause.
+    tn::Rule pause{"pause", 0, [](const tn::Context & context) -> std::optional<tn::Match> {
+        constexpr std::string_view marks = ".,?!:;";
+        const auto input = context.text.substr(context.offset);
+        const auto mark = input.front();
+        if (marks.find(mark) == marks.npos) return std::nullopt;
+        const auto before = context.text.substr(0, context.offset);
+        if (!before.empty() && input.size() > 1) {
+            if ((mark == '.' || mark == ',' || mark == ':') && text::is_ascii_digit(before.back()) &&
+                text::is_ascii_digit(input[1])) return tn::Match{1, tn::Expansion{" "}};
+            if (mark == '.' && before.size() >= 2 && input.size() >= 3 &&
+                text::is_ascii_alpha(before.back()) && text::is_ascii_alpha(before[before.size() - 2]) &&
+                text::ascii_lower.contains(input[1]) && text::ascii_lower.contains(input[2]))
+                return tn::Match{1, tn::Expansion{" "}};
+        }
+        size_t end = 1;
+        while (end < input.size() && (input[end] == ' ' || marks.find(input[end]) != marks.npos)) ++end;
+        const bool comma = mark == ':' || mark == ';' || input.substr(0, 2) == "..";
+        return tn::Match{end, tn::Expansion{std::string(1, comma ? ',' : mark)}};
+    }};
+    return {"zh", {std::move(number), std::move(pause)}, tn::chinese(std::move(options)).verbalize};
+}
+
 struct Mandarin {
     text::MandarinPinyinReader pinyin;
     text::JiebaSegmenter jieba;
-    tn::Frontend normalizer{[] {
-        tn::ChineseOptions options;
-        options.numerals = tn::ChineseNumerals::Spoken;
-        options.numeric_classes = {tn::NumericClass::Number, tn::NumericClass::Measurement};
-        options.units = {{"%", {"百分之", ""}}};
-        return tn::chinese(std::move(options));
-    }()};
+    tn::Frontend normalizer{mandarin_rules()};
 
     explicit Mandarin(const assets::ResourceBundle & resources)
         : pinyin(resources.require_file("pinyin_characters"), resources.require_file("pinyin_phrases")),
@@ -329,7 +391,8 @@ TextRows TextFrontend::encode(const std::string & input, const std::string & lan
     const auto voice = voices.find(dictionary ? "en" : code);
     if (!ipa && voice == voices.end())
         throw runtime::InvalidRequestError("VoXtream3 requires IPA using the phonemes option for " + language + ".");
-    auto value = ipa ? input : prepare_input(input, dictionary);
+    std::string history;
+    auto value = ipa ? input : prepare_input(input, code, streaming && dictionary ? &history : nullptr);
     if (value.empty()) return {};
     std::vector<Reading> words;
     TextRows result;
@@ -347,16 +410,10 @@ TextRows TextFrontend::encode(const std::string & input, const std::string & lan
             reader = std::make_unique<audio::EspeakPhonemizer>(
                 std::filesystem::path{}, impl_->resources.require_file("espeak_phontab").parent_path(), std::vector<std::string>{voice->second});
         if (contextual) {
-            if (streaming) result.last_word = value.substr(value.find_last_of(' ') + 1);
+            if (streaming) result.last_word = dictionary ? std::move(history) : value.substr(value.find_last_of(' ') + 1);
             const auto & resources = impl_->resources;
             if (code == "cmn") {
                 if (!impl_->mandarin) impl_->mandarin = std::make_unique<Mandarin>(resources);
-                // Split numeric ranges and identifier suffixes before TN. Leave
-                // unary signs intact, including those immediately after Han text.
-                for (auto i = value.find('-'); i != value.npos; i = value.find('-', i + 1)) {
-                    if (i && i + 1 < value.size() && text::is_ascii_alnum(value[i - 1]) && text::is_ascii_digit(value[i + 1]))
-                        value[i] = ' ';
-                }
                 const auto & zh = *impl_->mandarin;
                 words = reader->phonemize_words(zh.pinyin.ipa_words(zh.normalizer.analyze(value).spans, zh.jieba),
                     kMaxPhones, audio::EspeakWordMode::Individual);
