@@ -1,8 +1,11 @@
 #include "engine/models/nemotron_3_diar/assets.h"
 #include "engine/models/nemotron_3_diar/frontend.h"
 
+#include "engine/framework/core/backend.h"
 #include "engine/framework/model_spec/package.h"
 
+#include <algorithm>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -88,39 +91,74 @@ std::shared_ptr<ModelWeights> load_weights(
     ggml_backend_t backend,
     core::BackendType backend_type,
     assets::TensorStorageType storage_type,
-    size_t context_bytes) {
+    size_t context_bytes,
+    bool cpu_repack) {
     const auto & source = *assets.model_weights;
     const auto & config = assets.model_config;
     auto result = std::make_shared<ModelWeights>();
     result->store = std::make_shared<core::BackendWeightStore>(
         backend, backend_type, "Nemotron 3 Diarization weights", context_bytes);
     auto & store = *result->store;
+    const auto extra_bufts = cpu_repack ? core::cpu_extra_buffer_types(backend)
+                                        : std::vector<ggml_backend_buffer_type_t>{};
+    std::vector<std::pair<ggml_backend_buffer_type_t, std::shared_ptr<core::BackendWeightStore>>> extra;
+    const auto load_linear = [&](const std::string & prefix, int64_t out_features, int64_t in_features, bool use_bias) {
+        modules::LinearWeights weights;
+        const std::string weight_name = prefix + ".weight";
+        core::BackendWeightStore * target = &store;
+        ggml_backend_buffer_type_t target_buft = nullptr;
+        ggml_type expected_type = GGML_TYPE_F32;
+        if (!extra_bufts.empty()) {
+            const auto resolved = store.backend_safe_loaded_storage_type(source, weight_name, storage_type);
+            expected_type = assets::ggml_type_for_tensor_storage(resolved);
+            for (auto * buft : extra_bufts) {
+                if (core::buffer_type_supports_matmul_weight(backend, buft, expected_type, in_features, out_features)) {
+                    auto it = std::find_if(extra.begin(), extra.end(),
+                        [buft](const auto & kv) { return kv.first == buft; });
+                    if (it == extra.end()) {
+                        extra.emplace_back(buft, std::make_shared<core::BackendWeightStore>(
+                            backend, backend_type,
+                            std::string("Nemotron 3 Diarization weights.") + ggml_backend_buft_name(buft),
+                            context_bytes, buft));
+                        it = std::prev(extra.end());
+                    }
+                    target = it->second.get();
+                    target_buft = buft;
+                    break;
+                }
+            }
+        }
+        weights.weight = target->load_tensor(source, weight_name, storage_type, {out_features, in_features});
+        if (target != &store) {
+            if (weights.weight.tensor->type != expected_type) {
+                throw std::logic_error(
+                    "Nemotron 3 Diarization weight '" + weight_name +
+                    "' changed type while loading into " + ggml_backend_buft_name(target_buft));
+            }
+            ggml_set_name(weights.weight.tensor, weight_name.c_str());
+        }
+        if (use_bias) weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});
+        return weights;
+    };
     const auto hidden = config.encoder.hidden_size;
     const auto intermediate = config.encoder.intermediate_size;
     const auto stacked = config.encoder.feature_size * config.encoder.subsampling_factor;
-    result->pre_encode = modules::binding::linear_from_source(
-        store, source, "encoder.pre_encode.proj", storage_type, hidden, stacked, false);
+    result->pre_encode = load_linear("encoder.pre_encode.proj", hidden, stacked, false);
     result->encoder.input_norm = modules::binding::norm_from_source(store, source, "encoder.embed_norm", hidden);
     result->encoder.layers.reserve(static_cast<size_t>(config.encoder.layers));
     for (int64_t index = 0; index < config.encoder.layers; ++index) {
         const std::string prefix = "encoder.layers." + std::to_string(index);
         modules::RopeTransformerEncoderLayerWeights layer;
         layer.norm1 = modules::binding::norm_from_source(store, source, prefix + ".norm1", hidden);
-        layer.qkv = modules::binding::linear_from_source(
-            store, source, prefix + ".attn.w_qkv", storage_type, 3 * hidden, hidden, false);
-        layer.attention_output = modules::binding::linear_from_source(
-            store, source, prefix + ".attn.out_proj", storage_type, hidden, hidden, true);
+        layer.qkv = load_linear(prefix + ".attn.w_qkv", 3 * hidden, hidden, false);
+        layer.attention_output = load_linear(prefix + ".attn.out_proj", hidden, hidden, true);
         layer.norm2 = modules::binding::norm_from_source(store, source, prefix + ".norm2", hidden);
-        layer.ffn_in = modules::binding::linear_from_source(
-            store, source, prefix + ".ffn.net.0", storage_type, intermediate, hidden, true);
-        layer.ffn_out = modules::binding::linear_from_source(
-            store, source, prefix + ".ffn.net.3", storage_type, hidden, intermediate, true);
+        layer.ffn_in = load_linear(prefix + ".ffn.net.0", intermediate, hidden, true);
+        layer.ffn_out = load_linear(prefix + ".ffn.net.3", hidden, intermediate, true);
         result->encoder.layers.push_back(std::move(layer));
     }
     result->encoder.final_norm = modules::binding::norm_from_source(store, source, "encoder.final_norm", hidden);
-    result->encoder_projection = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.encoder_proj", storage_type,
-        config.head.hidden_size, hidden, true);
+    result->encoder_projection = load_linear("sortformer_modules.encoder_proj", config.head.hidden_size, hidden, true);
     result->subpixel_upsample.weight = store.load_tensor(
         source, "sortformer_modules.subpixel_upsample.weight", storage_type,
         {config.head.hidden_size * config.head.upsample_factor,
@@ -128,13 +166,15 @@ std::shared_ptr<ModelWeights> load_weights(
     result->subpixel_upsample.bias = store.load_f32_tensor(
         source, "sortformer_modules.subpixel_upsample.bias",
         {config.head.hidden_size * config.head.upsample_factor});
-    result->head_hidden = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.first_hidden_to_hidden", storage_type,
-        config.head.hidden_size, config.head.hidden_size, true);
-    result->speaker_head = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.single_hidden_to_spks", storage_type,
-        config.num_speakers, config.head.hidden_size, true);
+    result->head_hidden = load_linear(
+        "sortformer_modules.first_hidden_to_hidden", config.head.hidden_size, config.head.hidden_size, true);
+    result->speaker_head = load_linear(
+        "sortformer_modules.single_hidden_to_spks", config.num_speakers, config.head.hidden_size, true);
     store.upload();
+    for (auto & kv : extra) {
+        kv.second->upload();
+        result->extra_stores.push_back(std::move(kv.second));
+    }
     return result;
 }
 

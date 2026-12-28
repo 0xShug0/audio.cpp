@@ -79,6 +79,7 @@ struct ModelWeights {
     modules::Conv1dWeights subpixel_upsample;
     modules::LinearWeights head_hidden;
     modules::LinearWeights speaker_head;
+    std::vector<std::shared_ptr<core::BackendWeightStore>> extra_stores;
 };
 
 struct Assets {
@@ -100,6 +101,7 @@ std::shared_ptr<ModelWeights> load_weights(
     ggml_backend_t backend,
     core::BackendType backend_type,
     assets::TensorStorageType storage_type,
-    size_t context_bytes);
+    size_t context_bytes,
+    bool cpu_repack = false);
 
 }  // namespace engine::models::nemotron_3_diar
