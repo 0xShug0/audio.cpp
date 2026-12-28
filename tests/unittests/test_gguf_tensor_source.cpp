@@ -912,6 +912,53 @@ void test_deferred_packed_weights() {
     std::filesystem::remove_all(root);
 }
 
+void test_packed_bf16_backend_fallback() {
+    using namespace engine;
+    using Storage = assets::TensorStorageType;
+    const auto path = std::filesystem::temp_directory_path() / "audiocpp_packed_bf16.safetensors";
+    const std::vector<ggml_bf16_t> bf16{ggml_fp32_to_bf16(1.5f), ggml_fp32_to_bf16(-2.0f)};
+    const std::vector<ggml_fp16_t> f16{ggml_fp32_to_fp16(1.5f), ggml_fp32_to_fp16(-2.0f)};
+    io::write_safetensors_file(path, {
+        {"a", "BF16", {1, 2}, bytes_for(bf16)},
+        {"b", "BF16", {1, 2}, bytes_for(bf16)},
+        {"c", "F16", {1, 2}, bytes_for(f16)},
+    });
+    const auto source = assets::open_tensor_source(path);
+    core::BackendConfig cpu;
+    cpu.type = core::BackendType::Cpu;
+    core::ExecutionContext execution(cpu);
+    for (const auto policy : {core::BackendType::Cpu, core::BackendType::Metal, core::BackendType::Vulkan}) {
+        for (bool deferred : {false, true}) {
+            modules::PackedLinearWeightsConfig config{2,
+                {{"a", std::nullopt, 1}, {"b", std::nullopt, 1}}, false, deferred};
+            for (const auto type : {Storage::Native, Storage::BF16}) {
+                core::BackendWeightStore store(execution.backend(), policy, "test.packed", 1024 * 1024);
+                const auto packed = modules::PackedLinearWeightsBuilder(config).build(store, *source, type);
+                store.upload();
+                const bool convert = type == Storage::Native && policy != core::BackendType::Cpu;
+                test::require(packed.weight.type == (convert ? GGML_TYPE_F16 : GGML_TYPE_BF16),
+                    "packed BF16 storage policy mismatch");
+                const auto row = convert ? bytes_for(f16) : bytes_for(bf16);
+                auto expected = row;
+                expected.insert(expected.end(), row.begin(), row.end());
+                std::vector<unsigned char> actual(ggml_nbytes(packed.weight.tensor));
+                ggml_backend_tensor_get(packed.weight.tensor, actual.data(), 0, actual.size());
+                test::require(actual == expected, "packed BF16 upload must use the resolved type");
+            }
+            config.sources.back().weight = "c";
+            core::BackendWeightStore mixed(execution.backend(), policy, "test.mixed", 1024 * 1024);
+            bool rejected = false;
+            try {
+                modules::PackedLinearWeightsBuilder(config).build(mixed, *source, Storage::Native);
+            } catch (const std::runtime_error &) {
+                rejected = true;
+            }
+            test::require(rejected, "native BF16 and F16 sources must remain incompatible");
+        }
+    }
+    std::filesystem::remove(path);
+}
+
 class CountingTensorSource final : public engine::assets::TensorSource {
 public:
     std::filesystem::path path{"counting://weight_norm"};
@@ -1024,6 +1071,7 @@ int main() {
         test_scoped_gguf_metadata_cache();
         test_weight_adapter_conversion();
         test_deferred_packed_weights();
+        test_packed_bf16_backend_fallback();
         test_weight_norm_folded_source_uses_direct_backend_upload();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
