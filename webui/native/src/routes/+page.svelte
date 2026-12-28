@@ -34,7 +34,7 @@
     type ModelPackageSize,
     type DirectoryBrowserResponse
   } from '$lib/api';
-  import { catalog, configuredModelVariants, parameterCatalog, requirePackageLoadTarget, taskLabels, streamingFamilies, withPackageLoadTarget } from '$lib/catalog';
+  import { catalog, configuredModelVariants, tinyAsrPack, parameterCatalog, requirePackageLoadTarget, taskLabels, streamingFamilies, withPackageLoadTarget } from '$lib/catalog';
   import { createTranslator, resolveUiLanguage, uiLanguages } from '$lib/i18n';
   import { StreamPlayback } from '$lib/media/stream_playback';
   import { base64Bytes } from '$lib/media/pcm_wav';
@@ -272,7 +272,7 @@
     demo_4_woman: 'demo_4_woman'
   };
   const exposeAllStudioPackageFamilies = new Set([
-    'longcat_audiodit2', 'magenta_realtime_3', 'haru',
+    'tinyasr', 'voxtream3', 'longcat_audiodit2', 'magenta_realtime_3', 'haru',
     'ace_music',
     'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev', 'lfm_d1_omni', 'libra_tts',
     'talkinghead',
@@ -626,6 +626,9 @@
   $: selected = activeCatalog.find((entry) => entry.id === selectedId) || activeCatalog[0] || catalog[0];
   $: selectedLoadChoice = selected?.install_packages?.find(choice => choice.id === selectedPackageIds[selected.id]) ||
     selected?.install_packages?.[0];
+  $: activePack = selected?.family === 'tinyasr' ? tinyAsrPack(modelPath) : '';
+  $: languageChoices = activePack ? activePack.split('-') : selected?.languages ?? asrLanguages[selected?.family];
+  $: if (activePack && !languageChoices.includes(language)) language = languageChoices[0];
   $: packageLoadReady = directModelPath || isConfiguredEntry(selected) || !selectedLoadChoice || Boolean(selectedLoadChoice.load_target);
   $: activeWorkflowSpec = workflowTabs.find((workflow) => workflow.id === activeWorkflow) || workflowTabs[0];
   $: workflowModels = activeCatalog
@@ -678,13 +681,16 @@
   $: usesBuiltInVoiceSelector = Boolean(selected?.builtin_voices?.length);
   $: isQwenBase = selected?.task === 'tts' && selected?.family === 'qwen3_tts' &&
     !selected?.id.includes('custom');
-  $: allowsQuickStartVoice = ['tts', 'clon'].includes(selected?.task) && !['auk', 'maya1', 'moss_ttsd', 'voxtral_tts'].includes(selected?.family);
+  $: allowsQuickStartVoice = ['tts', 'clon'].includes(selected?.task) &&
+    !(selected.family === 'neutts_mini' && selected.task === 'clon') && !['auk', 'maya1', 'moss_ttsd', 'voxtral_tts'].includes(selected?.family);
   $: referenceVoiceRequired = !(allowsQuickStartVoice && quickStartVoice) && (
     (['clon', 'vc', 'svc'].includes(selected?.task) && selected?.family !== 'rvc') || isQwenBase);
   $: lyricsRequired = requiresRequestOption(selected, 'lyrics');
   $: referenceTextRequired = (requiresRequestOption(selected, 'reference_text') &&
     !(allowsQuickStartVoice && quickStartVoice)) ||
-    (Boolean(voiceFile) && isQwenBase) || (['m5_tts', 'voxmel_tts', 'reverb', 'longcat_audiodit2'].includes(selected?.family) && selected?.task === 'clon');
+    (Boolean(voiceFile) && isQwenBase) ||
+    (selected?.family === 'neutts_mini' && (selected.task === 'clon' || Boolean(voiceFile))) ||
+    (['m5_tts', 'voxmel_tts', 'reverb', 'longcat_audiodit2'].includes(selected?.family) && selected?.task === 'clon');
   // A model with built-in voices also lists the server's voices (presets), but
   // not the embedded demo wavs, which such a model cannot clone.
   $: quickStartVoices = usesBuiltInVoiceSelector
@@ -1428,6 +1434,7 @@
     else if (['nemotron_transcribe', 'cohere_asr2'].includes(selected?.family)) language = 'auto';
     else if (selected?.family === 'confucius4_r2t2') language = 'Auto';
     else if (['owsm', 'owsm_ctc', 'index_echo', 'audio_flamingo', 'kugelaudio', 'smart_turn', 'reuse', 'sidon', 'hviske_asr_v6', 'voxtral_tts'].includes(selected?.family)) language = '';
+    else if (selected?.languages?.length) language = selected.languages[0];
     else if (selected?.family in asrLanguages) language = 'en';
     else language = '';
     if (selected?.family === 'minimax_h3') {
@@ -2597,7 +2604,7 @@
           text: context,
           options
         };
-        const detail = ['owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe', 'cohere_asr2'].includes(selected.family) &&
+        const detail = ['tinyasr', 'owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe', 'cohere_asr2'].includes(selected.family) &&
           (options.return_timestamps === true || options.diarization === true);
         const streamBody = { model: selected.id, request: { text: context, audio, language, options } };
         submittedRequests.push({
@@ -3267,8 +3274,22 @@
         {/if}
 
         {#if selectedId && (selected.install_packages || []).length && !replacesGenericControls.packageButtons}
+          {#if activePack}
+            <select aria-label="Language pack" value={activePack} disabled={loadingModel || running}
+              on:change={(event) => {
+                const pack = event.currentTarget.value;
+                const choice = selected.install_packages?.find(p => tinyAsrPack(p.path) === pack && packageIsAvailable(selected, p));
+                if (choice) void toggleStudioPackage(choice);
+              }}>
+              {#each [...new Set(selected.install_packages?.map(p => tinyAsrPack(p.path)))] as pack}
+                <option value={pack} disabled={!selected.install_packages?.some(p => tinyAsrPack(p.path) === pack && packageIsAvailable(selected, p, loadedModels, packageSizes))}>
+                  {pack.toUpperCase()}
+                </option>
+              {/each}
+            </select>
+          {/if}
           <div class="studio-package-buttons" aria-label={tr('studio.format')}>
-            {#each studioPackageSlots(selected) as slot}
+            {#each studioPackageSlots(selected).filter(slot => !activePack || (slot.choice && tinyAsrPack(slot.choice.path) === activePack)) as slot}
               {@const choice = slot.choice}
               {@const available = Boolean(choice && packageIsAvailable(selected, choice, loadedModels, packageSizes))}
               {@const resident = Boolean(choice && packageIsResident(selected, choice, loadedModels))}
@@ -3278,7 +3299,7 @@
                 title={choice?.load_target_error || (!resident && !choice?.load_target ? 'Package load target is not ready' : tr(resident ? 'studio.unloadPackage' : available ? 'studio.loadPackage' :
                   'studio.packageNotDownloaded', { package: choice?.label || slot.label }))}
                 on:click={() => choice && toggleStudioPackage(choice)}>
-                {choice?.label || slot.label}
+                {activePack && choice ? choice.precision.toUpperCase() : choice?.label || slot.label}
               </button>
             {/each}
           </div>
@@ -3408,12 +3429,12 @@
         <div class="field-grid">
           {#if ['tts', 'clon', 'asr', 'gen', 's2s', 'align', 'vdes'].includes(selected.task) && !replacesGenericControls.language && !['apollo', 'overtone', 'universr', 'moss_transcribe_diarize', 'builtin_audio_utils', 'sam_audio', 'samsone', 'gigaam_asr', 'maya1', 'owsm', 'owsm_ctc', 'index_echo', 'audio_flamingo', 'kugelaudio', 'reuse', 'realtime_reuse', 'voice_isolator', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'sidon', 'hviske_asr_v6', 'voxtral_tts', 'zonos2', 'zonos3', 'zonos3_small', 'longcat_audiodit2', 'haru', 'magenta_realtime_3'].includes(selected.family)}
             <div>
-              <label for="language">{tr('request.language')} {#if !asrLanguages[selected.family]}<span>{tr('request.autoLanguage')}</span>{/if}</label>
+              <label for="language">{tr('request.language')} {#if !languageChoices}<span>{tr('request.autoLanguage')}</span>{/if}</label>
               {#if ['moss_ttsd', 'moss_voicegen'].includes(selected.family)}
                 <input id="language" bind:value={mossLanguage} placeholder="English" />
-              {:else if asrLanguages[selected.family]}
+              {:else if languageChoices}
                 <select id="language" bind:value={language}>
-                  {#each asrLanguages[selected.family] as code}<option value={code}>{code}</option>{/each}
+                  {#each languageChoices as code}<option value={code}>{code}</option>{/each}
                 </select>
               {:else}
                 <input id="language" bind:value={language} placeholder="auto" />
@@ -3529,7 +3550,7 @@
                   on:change={(event) => chooseVoiceReference(event.currentTarget.files?.[0] || null)} />
                 <label class="file-picker" for="voice"><FolderOpen size={16} /><strong>{tr('file.choose')}</strong><span>{voiceFile?.name || tr('file.none')}</span></label>
               </div>
-              {#if !['auk', 'haru'].includes(selected.family)}
+              {#if !['auk', 'haru', 'voxtream3'].includes(selected.family)}
                 <div>
                   <label for="reference-file">{tr('voice.referenceText')} <span>.txt</span></label>
                   <input id="reference-file" class="file file-native" type="file" accept=".txt,text/plain"
@@ -3557,7 +3578,7 @@
           {/if}
           {#if !usesBuiltInVoiceSelector || !quickStartVoice}
             <MediaPreview file={voiceFile} kind="audio" label={tr('file.preview')} />
-            {#if !['auk', 'haru'].includes(selected.family)}
+            {#if !['auk', 'haru', 'voxtream3'].includes(selected.family)}
               <label for="reference">{tr('voice.transcript')}
                 <span>{referenceTextRequired ? tr('voice.requiredClone') : tr('voice.recommendedClone')}</span>
               </label>

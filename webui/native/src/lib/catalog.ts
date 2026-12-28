@@ -81,7 +81,7 @@ const historyByFamily = new Map(
 export const modelCapabilities = Object.fromEntries(Object.values(specModules).map(spec =>
   [spec.family, [...new Set(Object.values(spec.capabilities || {}).flat())]])) as Record<string, string[]>;
 const exposeAllGgufPackageFamilies = new Set([
-  'longcat_audiodit2', 'magenta_realtime_3',
+  'tinyasr', 'voxtream3', 'longcat_audiodit2', 'magenta_realtime_3',
   'ace_music', 'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev',
   'zonos2', 'zonos3', 'zonos3_small',
   'fluid_speech', 'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
@@ -199,7 +199,13 @@ function exposedPackageRank(entry: PackageEntry, selectedId?: string): number {
   return 6;
 }
 
+// TinyASR filenames encode the pack before the precision, e.g. tinyasr-en-ru-uk-q4_0.gguf.
+export function tinyAsrPack(path: string): string {
+  return path.match(/(?:^|[/\\])tinyasr-([a-z-]+)-[a-z0-9_]+\.gguf$/i)?.[1].toLowerCase() ?? '';
+}
+
 function packageLabel(entry: PackageEntry): string {
+  if (entry.family === 'tinyasr') return entry.display_name!.replace('TinyASR ', '');
   if (['fish_realtime', 'irodori_tts_v5', 'overtone', 'deformer'].includes(entry.family)) return entry.display_name || entry.id;
   if (entry.family === 'zonos3' || entry.family === 'zonos3_small' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
   if (entry.family === 'pocket_tts_small') {
