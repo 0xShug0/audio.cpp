@@ -1575,6 +1575,17 @@ if (MSVC)
     target_compile_options(engine_model_gigaedge_tts PRIVATE /utf-8)
 endif()
 
+audiocpp_add_model(gigaedge_enhance
+    SOURCES
+        src/community_models/gigaedge_enhance/assets.cpp
+        src/community_models/gigaedge_enhance/network.cpp
+        src/community_models/gigaedge_enhance/session.cpp
+    INCLUDES
+        engine/community_models/gigaedge_enhance/session.h
+    LOADERS
+        engine::community_models::gigaedge_enhance::make_gigaedge_enhance_loader
+)
+
 audiocpp_add_model(kitten_tts2
     SOURCES
         src/community_models/kitten_tts2/session.cpp

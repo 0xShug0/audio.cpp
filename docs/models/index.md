@@ -13,7 +13,7 @@ Auto-generated from `model_specs/*.json`.
 - [Voice activity detection (VAD)](#voice-activity-detection-vad) (3)
 - [Wake word](#wake-word) (3)
 - [Turn detection](#turn-detection) (2)
-- [Speech-to-speech](#speech-to-speech) (18)
+- [Speech-to-speech](#speech-to-speech) (19)
 - [Voice conversion](#voice-conversion) (8)
 - [Music generation](#music-generation) (16)
 - [Sound effects](#sound-effects) (9)
@@ -2707,6 +2707,12 @@ AudioSR performs latent-diffusion audio super-resolution from an input waveform.
 ### Built-in Audio Utilities (`builtin_audio_utils`) - experimental
 
 Built-in denoise, enhancement, and audio super-resolution utilities with separately downloaded weights.
+
+No downloadable packages in the spec.
+
+### GigaEdge Enhance (`gigaedge_enhance`) - experimental
+
+GigaEdge Enhance speech denoising: 48 kHz discriminator quality48 and hybrid48 checkpoints, plus the 8 kHz fast8 narrowband checkpoint.
 
 No downloadable packages in the spec.
 

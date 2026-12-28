@@ -2103,6 +2103,70 @@ if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(gigaedge_tts_frontend_probe tests/gigaedge_tts/frontend_probe.cpp)
 endif()
 
+# gigaedge_enhance
+if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
+    add_engine_test_target(gigaedge_enhance_concurrent_sessions_test
+        tests/gigaedge_enhance/test_concurrent_sessions.cpp)
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE "" CACHE PATH
+        "Local ai-sage/GigaEdge-Enhance checkout with quality48, hybrid48 and fast8 ONNX directories for parity tests")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF "" CACHE FILEPATH
+        "quality48 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF "" CACHE FILEPATH
+        "hybrid48 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF "" CACHE FILEPATH
+        "fast8 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON "" CACHE FILEPATH
+        "Python with numpy, onnx, onnxruntime and PyYAML for the GigaEdge Enhance parity tests")
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
+        add_test(NAME gigaedge_enhance_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}")
+        set_tests_properties(gigaedge_enhance_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF)
+        add_test(NAME gigaedge_enhance_fast8_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF}" 8000 1600)
+        set_tests_properties(gigaedge_enhance_fast8_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
+    set(gigaedge_enhance_test_python "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON}")
+    if (NOT gigaedge_enhance_test_python)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        set(gigaedge_enhance_test_python "${Python3_EXECUTABLE}")
+    endif()
+    if (gigaedge_enhance_test_python AND AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE)
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
+            add_test(NAME gigaedge_enhance_quality48_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 4800 --mode both)
+            set_tests_properties(gigaedge_enhance_quality48_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF)
+            add_test(NAME gigaedge_enhance_hybrid48_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/hybrid48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 4800 --mode both)
+            set_tests_properties(gigaedge_enhance_hybrid48_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF)
+            add_test(NAME gigaedge_enhance_fast8_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/fast8/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 8000 --mode both --zero-gap-hops 2 --tolerance 0.02)
+            set_tests_properties(gigaedge_enhance_fast8_parity PROPERTIES TIMEOUT 600)
+        endif()
+    endif()
+endif()
+
 # yingmusic_singer_plus
 if (yingmusic_singer_plus IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(yingmusic_singer_plus_components
