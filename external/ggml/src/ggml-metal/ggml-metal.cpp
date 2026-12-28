@@ -633,6 +633,41 @@ bool ggml_backend_metal_supports_family(ggml_backend_t backend, int family) {
     return ggml_metal_supports_family(ctx, family);
 }
 
+void * ggml_backend_metal_get_device(ggml_backend_t backend) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+
+    ggml_metal_device_t dev = (ggml_metal_device_t)backend->device->context;
+
+    return ggml_metal_device_get_obj(dev);
+}
+
+void * ggml_backend_metal_get_queue(ggml_backend_t backend) {
+    GGML_ASSERT(ggml_backend_is_metal(backend));
+
+    ggml_metal_device_t dev = (ggml_metal_device_t)backend->device->context;
+
+    return ggml_metal_device_get_queue(dev);
+}
+
+bool ggml_backend_metal_get_tensor_buffer(const struct ggml_tensor * tensor, void ** mtl_buffer, size_t * offset) {
+    if (tensor == NULL || mtl_buffer == NULL || offset == NULL) {
+        return false;
+    }
+
+    ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+
+    if (buf == NULL || !ggml_backend_buffer_is_metal(buf)) {
+        return false;
+    }
+
+    const struct ggml_metal_buffer_id bid = ggml_metal_buffer_get_id((ggml_metal_buffer_t) buf->context, tensor);
+
+    *mtl_buffer = bid.metal;
+    *offset = bid.offs;
+
+    return bid.metal != NULL;
+}
+
 void ggml_backend_metal_capture_next_compute(ggml_backend_t backend) {
     GGML_ASSERT(ggml_backend_is_metal(backend));
 

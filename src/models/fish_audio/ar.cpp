@@ -17,6 +17,9 @@
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
 #include "hip_fast_sampler.h"
 #endif
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+#include "metal_fast_sampler.h"
+#endif
 
 #include "engine/framework/core/constant_tensor_cache.h"
 
@@ -24,6 +27,9 @@
 #include <ggml-backend.h>
 #include <ggml-cpp.h>
 #include <ggml.h>
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+#include <ggml-metal.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -371,6 +377,27 @@ std::vector<float> build_fast_embedding(
     int32_t code) {
     return lookup_row(weights.fast_embedding_host, code, config.fast.dim);
 }
+
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+struct MetalTensorBufferView {
+    void * buffer = nullptr;
+    size_t offset = 0;
+};
+
+MetalTensorBufferView metal_tensor_buffer_view(const ggml_tensor * tensor) {
+    MetalTensorBufferView view;
+    if (tensor == nullptr ||
+        !ggml_backend_metal_get_tensor_buffer(tensor, &view.buffer, &view.offset)) {
+        view.buffer = nullptr;
+        view.offset = 0;
+    }
+    return view;
+}
+
+struct MetalFastSamplerDeleter {
+    void operator()(void * workspace) const noexcept { detail::metal_fast_sampler_destroy(workspace); }
+};
+#endif
 
 FishLayerWeights load_layer(
     core::BackendWeightStore & store,
@@ -1969,6 +1996,42 @@ private:
                 upload_fast_embeddings(hip_sampler_, *runtime_);
             }
 #endif
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+            if (runtime_->backend_type() == core::BackendType::Metal &&
+                config.vocab_size > 0 &&
+                config.vocab_size <= detail::kMetalFastSamplerMaxVocab &&
+                config.num_codebooks >= 2 && init_graph_ != nullptr) {
+                metal_sampler_.reset(detail::metal_fast_sampler_create(
+                    ggml_backend_metal_get_device(runtime_->backend()),
+                    ggml_backend_metal_get_queue(runtime_->backend()),
+                    static_cast<int32_t>(config.vocab_size),
+                    static_cast<int32_t>(config.dim),
+                    static_cast<int32_t>(config.num_codebooks - 1)));
+                if (metal_sampler_ != nullptr) {
+                    std::vector<float> embedding_table(static_cast<size_t>(config.vocab_size * config.dim));
+                    for (int64_t row = 0; row < config.vocab_size; ++row) {
+                        copy_tensor_row_to_f32(
+                            weights.fast_embedding_host,
+                            row,
+                            config.dim,
+                            embedding_table.data() + static_cast<size_t>(row * config.dim));
+                    }
+                    detail::metal_fast_sampler_upload_embeddings(metal_sampler_.get(), embedding_table.data());
+                    metal_logits_ = metal_tensor_buffer_view(logits_);
+                    metal_input_ = metal_tensor_buffer_view(input_);
+                    metal_position_ = metal_tensor_buffer_view(position_);
+                    metal_mask_ = metal_tensor_buffer_view(mask_);
+                    if (pair_logits_ != nullptr) {
+                        metal_pair_logits_ = metal_tensor_buffer_view(pair_logits_);
+                    }
+                    if (metal_logits_.buffer == nullptr || metal_input_.buffer == nullptr ||
+                        metal_position_.buffer == nullptr || metal_mask_.buffer == nullptr ||
+                        (pair_logits_ != nullptr && metal_pair_logits_.buffer == nullptr)) {
+                        metal_sampler_.reset();
+                    }
+                }
+            }
+#endif
             guard.dismiss();
         }
 
@@ -2120,6 +2183,157 @@ private:
             return logits;
         }
 
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+        bool has_metal_sampler() const noexcept { return metal_sampler_ != nullptr; }
+
+        // Runs the whole fast-AR frame with one wait on the Metal backend queue.
+        // When paired Q8_0 lowering is available, init_graph_ runs positions 0+1
+        // together and the sampler reads pair_logits_ directly for step 0;
+        // otherwise init_graph_ fills position 0's KV cache and a GPU prepare
+        // gathers semantic_code's embedding for step 1. The final sampler wait
+        // plus synchronize bounds the frame so the next frame's host writes
+        // happen while the GPU is idle.
+        void run_metal_frame(
+            const std::vector<float> & slow_hidden,
+            int32_t semantic_code,
+            int top_k,
+            float temperature,
+            float top_p,
+            const std::vector<double> & uniforms,
+            int64_t steps,
+            std::vector<int32_t> & codes,
+            FishARProfile & profile) {
+            const auto & config = runtime_->assets().config.fast;
+            if (metal_sampler_ == nullptr || init_graph_ == nullptr || graph_ == nullptr ||
+                steps <= 0 || steps != config.num_codebooks - 1 ||
+                static_cast<int64_t>(uniforms.size()) != steps ||
+                static_cast<int64_t>(slow_hidden.size()) != config.dim ||
+                semantic_code < 0 || semantic_code >= config.vocab_size) {
+                throw std::runtime_error("Fish Audio Metal fast sampler path is unavailable");
+            }
+            ggml_backend_t backend = runtime_->backend();
+            profile.fast_runs += config.num_codebooks;
+            auto timing_start = Clock::now();
+            int64_t first_single_step = 0;
+            if (pair_logits_ != nullptr) {
+                const auto semantic_embedding =
+                    build_fast_embedding(runtime_->assets().config, runtime_->weights(), semantic_code);
+                profile.fast_embedding_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+                timing_start = Clock::now();
+                ggml_backend_tensor_set(pair_input_, slow_hidden.data(), 0, slow_hidden.size() * sizeof(float));
+                ggml_backend_tensor_set(
+                    pair_input_,
+                    semantic_embedding.data(),
+                    slow_hidden.size() * sizeof(float),
+                    semantic_embedding.size() * sizeof(float));
+                profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+                core::set_backend_threads(backend, runtime_->threads());
+                timing_start = Clock::now();
+                const ggml_status status = core::compute_backend_graph_async(backend, init_graph_, "fish_audio.ar.fast");
+                if (status != GGML_STATUS_SUCCESS) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast AR pair graph compute failed");
+                }
+                if (!detail::metal_fast_sampler_enqueue_step(
+                        metal_sampler_.get(),
+                        metal_pair_logits_.buffer,
+                        metal_pair_logits_.offset,
+                        top_k,
+                        temperature,
+                        top_p,
+                        uniforms[0],
+                        0,
+                        steps > 1,
+                        metal_input_.buffer,
+                        metal_input_.offset,
+                        metal_position_.buffer,
+                        metal_position_.offset,
+                        2,
+                        metal_mask_.buffer,
+                        metal_mask_.offset,
+                        static_cast<int32_t>(config.num_codebooks))) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast sampler pair step enqueue failed");
+                }
+                first_single_step = 1;
+            } else {
+                const int32_t pos = 0;
+                ggml_backend_tensor_set(position_, &pos, 0, sizeof(pos));
+                const auto visible = ggml_fp32_to_fp16(0.0F);
+                std::fill(mask_scratch_.begin(), mask_scratch_.end(), ggml_fp32_to_fp16(-INFINITY));
+                mask_scratch_[0] = visible;
+                ggml_backend_tensor_set(mask_, mask_scratch_.data(), 0, mask_scratch_.size() * sizeof(ggml_fp16_t));
+                profile.fast_mask_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+                timing_start = Clock::now();
+                ggml_backend_tensor_set(input_, slow_hidden.data(), 0, slow_hidden.size() * sizeof(float));
+                profile.fast_input_upload_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+                core::set_backend_threads(backend, runtime_->threads());
+                timing_start = Clock::now();
+                const ggml_status status = core::compute_backend_graph_async(backend, init_graph_, "fish_audio.ar.fast");
+                if (status != GGML_STATUS_SUCCESS) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast AR init graph compute failed");
+                }
+                if (!detail::metal_fast_sampler_enqueue_prepare_from_code(
+                        metal_sampler_.get(),
+                        semantic_code,
+                        metal_input_.buffer,
+                        metal_input_.offset,
+                        metal_position_.buffer,
+                        metal_position_.offset,
+                        1,
+                        metal_mask_.buffer,
+                        metal_mask_.offset,
+                        static_cast<int32_t>(config.num_codebooks))) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast sampler prepare enqueue failed");
+                }
+            }
+            for (int64_t k = first_single_step; k < steps; ++k) {
+                const ggml_status status = core::compute_backend_graph_async(backend, graph_, "fish_audio.ar.fast");
+                if (status != GGML_STATUS_SUCCESS) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast AR step graph compute failed");
+                }
+                if (!detail::metal_fast_sampler_enqueue_step(
+                        metal_sampler_.get(),
+                        metal_logits_.buffer,
+                        metal_logits_.offset,
+                        top_k,
+                        temperature,
+                        top_p,
+                        uniforms[static_cast<size_t>(k)],
+                        static_cast<int32_t>(k),
+                        k + 1 < steps,
+                        metal_input_.buffer,
+                        metal_input_.offset,
+                        metal_position_.buffer,
+                        metal_position_.offset,
+                        static_cast<int32_t>(k + 2),
+                        metal_mask_.buffer,
+                        metal_mask_.offset,
+                        static_cast<int32_t>(config.num_codebooks))) {
+                    detail::metal_fast_sampler_wait(metal_sampler_.get());
+                    ggml_backend_synchronize(backend);
+                    throw std::runtime_error("Fish Audio Metal fast sampler enqueue failed");
+                }
+            }
+            codes.resize(static_cast<size_t>(steps));
+            const bool finished = detail::metal_fast_sampler_finish(
+                metal_sampler_.get(), static_cast<int32_t>(steps), codes.data());
+            ggml_backend_synchronize(backend);
+            profile.fast_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            if (!finished) {
+                throw std::runtime_error("Fish Audio Metal fast sampler failed");
+            }
+        }
+#endif
+
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         bool has_device_sampler() const noexcept { return hip_sampler_ != nullptr; }
 
@@ -2194,6 +2408,14 @@ private:
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         void * hip_sampler_ = nullptr;
 #endif
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+        std::unique_ptr<void, MetalFastSamplerDeleter> metal_sampler_;
+        MetalTensorBufferView metal_logits_;
+        MetalTensorBufferView metal_pair_logits_;
+        MetalTensorBufferView metal_input_;
+        MetalTensorBufferView metal_position_;
+        MetalTensorBufferView metal_mask_;
+#endif
 
         struct ReleaseGuard {
             explicit ReleaseGuard(FastGraph * graph) noexcept : graph_(graph) {}
@@ -2213,6 +2435,9 @@ private:
                 detail::hip_fast_sampler_destroy(hip_sampler_);
                 hip_sampler_ = nullptr;
             }
+#endif
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+            metal_sampler_.reset();
 #endif
             core::release_backend_graph_resources(runtime_->backend(), graph_);
             core::release_backend_graph_resources(runtime_->backend(), init_graph_);
@@ -2891,6 +3116,41 @@ private:
         if (!is_semantic_token(config, main_token)) {
             return frame;
         }
+        int32_t code = std::clamp<int32_t>(
+            main_token - static_cast<int32_t>(config.semantic_start_token_id),
+            0,
+            static_cast<int32_t>(config.fast.vocab_size - 1));
+        frame[1] = code;
+#if defined(ENGINE_HAS_METAL_FISH_FAST_SAMPLER)
+        const int64_t metal_fast_steps = config.fast.num_codebooks - 1;
+        const bool metal_sampler_path =
+            fast_graph_->has_metal_sampler() && !sampling_policy_.cuda_fast_path &&
+            options.top_k >= 1 && options.top_k <= detail::kMetalFastSamplerMaxTopK &&
+            std::isfinite(options.temperature) && options.temperature > 0.0F &&
+            std::isfinite(options.top_p) && options.top_p < 1.0F;
+        if (metal_sampler_path) {
+            timing_start = Clock::now();
+            std::vector<double> uniforms(static_cast<size_t>(metal_fast_steps));
+            for (int64_t k = 0; k < metal_fast_steps; ++k) {
+                uniforms[static_cast<size_t>(k)] = sampling::mt19937_canonical_uniform(sample.rng);
+            }
+            sample.call_index += static_cast<uint64_t>(metal_fast_steps);
+            profile.sample_fast_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+            std::vector<int32_t> codes;
+            fast_graph_->run_metal_frame(
+                slow_hidden,
+                code,
+                options.top_k,
+                options.temperature,
+                options.top_p,
+                uniforms,
+                metal_fast_steps,
+                codes,
+                profile);
+            std::copy(codes.begin(), codes.end(), frame.begin() + 2);
+            return frame;
+        }
+#endif
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
         const bool hip_resident_fast_path =
             fast_graph_->has_device_sampler() &&
@@ -2907,11 +3167,6 @@ private:
                 (void) fast_graph_->run(slow_hidden, 0, profile);
             }
         }
-        int32_t code = std::clamp<int32_t>(
-            main_token - static_cast<int32_t>(config.semantic_start_token_id),
-            0,
-            static_cast<int32_t>(config.fast.vocab_size - 1));
-        frame[1] = code;
         for (int64_t codebook = 1; codebook < config.fast.num_codebooks; ++codebook) {
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
             if (hip_resident_fast_path) {

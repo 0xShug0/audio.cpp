@@ -120,6 +120,14 @@ if (ENGINE_ENABLE_METAL)
     set_tests_properties(metal_q8_pair_matvec_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# fish_fast_sample_metal (Metal only): Fish Audio model-local fast-AR Metal sampler
+if (ENGINE_ENABLE_METAL AND APPLE AND TARGET engine_fish_audio_metal_sampler)
+    add_engine_test(fish_fast_sample_metal_test tests/unittests/test_fish_fast_sample_metal.cpp)
+    target_include_directories(fish_fast_sample_metal_test PRIVATE "${CMAKE_SOURCE_DIR}/src/models/fish_audio")
+    target_link_libraries(fish_fast_sample_metal_test PRIVATE engine_fish_audio_metal_sampler)
+    set_tests_properties(fish_fast_sample_metal_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # convnext_modules
 add_engine_test(convnext_modules_test
     tests/unittests/test_convnext_modules.cpp

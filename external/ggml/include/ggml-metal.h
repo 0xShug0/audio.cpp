@@ -51,6 +51,13 @@ GGML_BACKEND_API void ggml_backend_metal_set_abort_callback(ggml_backend_t backe
 // ref: https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
 GGML_BACKEND_API bool ggml_backend_metal_supports_family(ggml_backend_t backend, int family);
 
+// raw Metal device and command queue objects (id<MTLDevice>, id<MTLCommandQueue>)
+GGML_BACKEND_API void * ggml_backend_metal_get_device(ggml_backend_t backend);
+GGML_BACKEND_API void * ggml_backend_metal_get_queue(ggml_backend_t backend);
+
+// Metal buffer (id<MTLBuffer>) and byte offset backing a tensor; views resolve to their base buffer
+GGML_BACKEND_API bool ggml_backend_metal_get_tensor_buffer(const struct ggml_tensor * tensor, void ** mtl_buffer, size_t * offset);
+
 // capture all command buffers committed the next time `ggml_backend_graph_compute` is called
 GGML_BACKEND_API void ggml_backend_metal_capture_next_compute(ggml_backend_t backend);
 
