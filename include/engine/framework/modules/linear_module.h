@@ -16,6 +16,7 @@ struct LinearConfig {
     bool vulkan_f32_activation_lowering = false;
     bool cuda_f16_output = false;
     bool metal_f32_activation_lowering = false;
+    bool metal_q8_0_pair_lowering = false;
     bool vulkan_q4_0_f32_activation_lowering = false;
     // Project each matrix in a rank-3/4 input with the same weights instead of flattening its rows.
     bool preserve_batch_dims = false;

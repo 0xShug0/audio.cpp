@@ -103,10 +103,18 @@ struct DecoderMLPPolicy {
     bool vulkan_q4_0_down_f32_input = false;
 };
 
+struct DecoderProjectionPolicy {
+    // Apply GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR to QKV, attention output,
+    // and MLP projections during graph construction. Callers own the per-backend
+    // eligibility probe and shape policy.
+    bool metal_q8_0_pair_lowering = false;
+};
+
 struct DecoderRuntimePolicy {
     DecoderAttentionPolicy attention;
     DecoderStaticCachePolicy static_cache;
     DecoderMLPPolicy mlp;
+    DecoderProjectionPolicy projection;
 };
 
 struct DecoderLayerConfig {

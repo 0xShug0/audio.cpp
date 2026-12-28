@@ -133,6 +133,21 @@ struct EmbeddingProbeConfig {
 // with the same weight. Supply the actual shape to check backend size limits.
 bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config = {});
 
+struct MulMatLoweringProbeConfig {
+    int64_t in_features = 0;  // Zero selects one block of the weight type.
+    int64_t out_features = 1;
+    int64_t rows = 1;
+};
+
+// Metadata-only GGML_OP_MUL_MAT check for a backend-specific lowering. The
+// backend family owning the lowering must match, and the synthetic op must be
+// accepted by ggml_backend_supports_op() with the requested weight shape.
+bool supports_mul_mat_lowering(
+    ggml_backend_t backend,
+    ggml_mul_mat_lowering lowering,
+    ggml_type weight_type,
+    MulMatLoweringProbeConfig config = {});
+
 BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.
 bool is_hip_buffer(ggml_backend_buffer_t buffer);

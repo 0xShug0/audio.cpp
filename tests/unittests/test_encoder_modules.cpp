@@ -328,6 +328,63 @@ void test_linear_vulkan_q4_0_f32_lowering_opt_in() {
     }
 }
 
+void test_linear_metal_q8_0_pair_lowering_opt_in() {
+    using namespace engine;
+    using core::TensorShape;
+    require(!modules::LinearConfig{}.metal_q8_0_pair_lowering,
+            "Metal Q8_0 pair lowering must be opt-in");
+
+    const auto find_mul_mat = [](ggml_tensor * node) -> ggml_tensor * {
+        while (node != nullptr && node->op != GGML_OP_MUL_MAT) {
+            node = node->src[0];
+        }
+        return node;
+    };
+
+    CpuModuleRunner runner;
+    auto ctx = runner.ctx;
+    ctx.backend_type = core::BackendType::Metal;
+    const auto input = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({2, 32}));
+    const auto weight = core::make_tensor(ctx, GGML_TYPE_Q8_0, TensorShape::from_dims({10, 32}));
+
+    {
+        modules::LinearConfig config{32, 10, false};
+        const auto out = modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        ggml_tensor * mm = find_mul_mat(out.tensor);
+        require(mm != nullptr && mm->op_params[1] == GGML_MUL_MAT_LOWERING_DEFAULT,
+                "default LinearConfig must keep default matmul lowering");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.metal_q8_0_pair_lowering = true;
+        const auto out = modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        ggml_tensor * mm = find_mul_mat(out.tensor);
+        require(mm != nullptr && mm->op_params[1] == GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR,
+                "metal_q8_0_pair_lowering must set METAL_Q8_0_PAIR lowering");
+    }
+    const auto expect_throws = [&](modules::LinearConfig config, const char * label) {
+        bool threw = false;
+        try {
+            (void) modules::LinearModule(config).build(ctx, input, {weight, std::nullopt});
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        require(threw, label);
+    };
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.metal_q8_0_pair_lowering = true;
+        config.metal_f32_activation_lowering = true;
+        expect_throws(config, "combining Metal Q8_0 pair and Metal F32 activation lowerings must throw");
+    }
+    {
+        modules::LinearConfig config{32, 10, false};
+        config.metal_q8_0_pair_lowering = true;
+        config.vulkan_q4_0_f32_activation_lowering = true;
+        expect_throws(config, "combining Metal Q8_0 pair and Vulkan Q4_0 F32 activation lowerings must throw");
+    }
+}
+
 void test_vulkan_q4_0_f32_tile_configurations() {
     std::string error;
     require(check_vulkan_q4_0_f32_tile_configurations(error), error);
@@ -2092,6 +2149,7 @@ int main(int argc, char ** argv) {
         test_factorized_linear_projection();
         test_factorized_linear_cuda_f16_graph();
         test_linear_vulkan_q4_0_f32_lowering_opt_in();
+        test_linear_metal_q8_0_pair_lowering_opt_in();
         test_vulkan_q4_0_f32_tile_configurations();
         test_batched_rope_matches_independent_rows();
         test_cuda_f16_lowerings_default_off();

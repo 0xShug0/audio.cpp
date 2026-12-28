@@ -746,6 +746,55 @@ bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeCo
     return ggml_backend_supports_op(backend, ggml_get_rows(ctx.get(), table, ids));
 }
 
+namespace {
+
+// ggml_backend_supports_op() does not filter lowering tags by backend family:
+// CPU and Vulkan ignore unknown tags on GGML_OP_MUL_MAT, so the probe must
+// reject a lowering requested on a backend that cannot execute it.
+bool lowering_matches_backend(ggml_mul_mat_lowering lowering, BackendType type) {
+    switch (lowering) {
+        case GGML_MUL_MAT_LOWERING_DEFAULT:
+            return true;
+        case GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS:
+        case GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR:
+            return type == BackendType::Metal;
+        case GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS:
+        case GGML_MUL_MAT_LOWERING_VULKAN_Q4_0_F32_INPUTS:
+            return type == BackendType::Vulkan;
+        case GGML_MUL_MAT_LOWERING_CUDA_NVFP4_F16_ACTIVATION:
+        case GGML_MUL_MAT_LOWERING_CUDA_TILE_F16_ACCUM_OUTPUT:
+            return uses_ggml_cuda_or_hip_backend(type);
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+bool supports_mul_mat_lowering(
+    ggml_backend_t backend,
+    ggml_mul_mat_lowering lowering,
+    ggml_type weight_type,
+    MulMatLoweringProbeConfig config) {
+    if (!backend || config.in_features < 0 || config.out_features <= 0 || config.rows <= 0) {
+        return false;
+    }
+    const auto block = ggml_blck_size(weight_type);
+    const auto in_features = config.in_features == 0 ? block : config.in_features;
+    if (in_features <= 0 || in_features % block != 0 ||
+        !lowering_matches_backend(lowering, backend_type(backend))) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the matmul lowering probe context");
+
+    auto * weight = ggml_new_tensor_2d(ctx.get(), weight_type, in_features, config.out_features);
+    auto * input = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, in_features, config.rows);
+    auto * op = ggml_mul_mat(ctx.get(), weight, input);
+    ggml_mul_mat_set_lowering(op, lowering);
+    return ggml_backend_supports_op(backend, op);
+}
+
 bool is_hip_buffer(ggml_backend_buffer_t buffer) {
     if (buffer == nullptr) return false;
     ggml_backend_buffer_type_t buffer_type = ggml_backend_buffer_get_type(buffer);

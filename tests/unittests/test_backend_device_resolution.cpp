@@ -414,6 +414,61 @@ void test_embedding_support() {
             "unaligned quantized embedding");
 }
 
+void test_mul_mat_lowering_support() {
+    using engine::core::supports_mul_mat_lowering;
+    ensure_backends_loaded();
+    BackendHandle cpu(engine::core::init_backend({BackendType::Cpu, 0, 1}));
+
+    require(!supports_mul_mat_lowering(
+                nullptr, GGML_MUL_MAT_LOWERING_DEFAULT, GGML_TYPE_Q8_0, {32, 64, 1}),
+            "null backend must reject matmul lowering probe");
+    require(!supports_mul_mat_lowering(
+                cpu.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_Q8_0, {32, 64, 2}),
+            "CPU must reject Metal Q8_0 pair lowering");
+    require(supports_mul_mat_lowering(
+                cpu.handle, GGML_MUL_MAT_LOWERING_DEFAULT, GGML_TYPE_Q8_0, {32, 64, 1}),
+            "CPU supports the default Q8_0 matmul lowering");
+    require(!supports_mul_mat_lowering(
+                cpu.handle, GGML_MUL_MAT_LOWERING_DEFAULT, GGML_TYPE_Q8_0, {33, 64, 1}),
+            "unaligned in_features must reject matmul lowering probe");
+    require(!supports_mul_mat_lowering(
+                cpu.handle, GGML_MUL_MAT_LOWERING_DEFAULT, GGML_TYPE_Q8_0, {32, 0, 1}),
+            "non-positive out_features must reject matmul lowering probe");
+    require(!supports_mul_mat_lowering(
+                cpu.handle, GGML_MUL_MAT_LOWERING_DEFAULT, GGML_TYPE_Q8_0, {32, 64, 0}),
+            "non-positive rows must reject matmul lowering probe");
+
+    ggml_backend_t metal_handle = nullptr;
+    try {
+        metal_handle = engine::core::init_backend({BackendType::Metal, 0, 1});
+    } catch (const std::exception &) {
+        metal_handle = nullptr;
+    }
+    if (metal_handle == nullptr) {
+        std::cout << "  skipping Metal matmul lowering probe checks (Metal backend unavailable)\n";
+        return;
+    }
+    BackendHandle metal(metal_handle);
+    require(supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_Q8_0, {64, 128, 2}),
+            "Metal supports valid Q8_0 two-row pair lowering");
+    require(!supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_Q8_0, {64, 128, 1}),
+            "Metal pair lowering requires two activation rows");
+    require(!supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_Q8_0, {64, 127, 2}),
+            "Metal pair lowering requires an even output size");
+    require(!supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_Q8_0, {48, 128, 2}),
+            "Metal pair lowering requires block-aligned input features");
+    require(!supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR, GGML_TYPE_F32, {64, 128, 2}),
+            "Metal pair lowering requires Q8_0 weights");
+    require(!supports_mul_mat_lowering(
+                metal.handle, GGML_MUL_MAT_LOWERING_VULKAN_F32_INPUTS, GGML_TYPE_F32, {64, 128, 2}),
+            "Metal must reject a Vulkan lowering");
+}
+
 void test_host_and_best_backends_still_resolve() {
     BackendConfig cpu;
     cpu.type = BackendType::Cpu;
@@ -803,6 +858,7 @@ int main() {
         test_unregistered_backends_are_rejected();
         test_host_and_best_backends_still_resolve();
         test_embedding_support();
+        test_mul_mat_lowering_support();
         test_device_name_resolution_synthetic_cases();
         test_best_and_effective_backend_resolution_synthetic_cases();
         test_device_name_resolution_live_round_trip();
