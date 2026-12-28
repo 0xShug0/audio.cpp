@@ -17,6 +17,10 @@ struct JapaneseToken {
     size_t offset = 0;
     bool unknown = false, user_dictionary = false;
 
+    enum class WordClass { Other, Numeral, Counter, Verb, Auxiliary, Interjection, Filler };
+    WordClass word_class() const noexcept;
+    bool takes_volitional_suffix() const noexcept { return inflection_form == "未然ウ接続"; }
+
     static JapaneseToken from_ipadic(std::string_view surface, size_t offset, std::string_view features,
                                      bool unknown, bool user_dictionary, bool unknown_base_form, char separator = ',');
 };
@@ -41,11 +45,14 @@ public:
     std::vector<Segment> resolve_readings(const std::string & text) const;
 
     // Requires a dictionary prepared with --analysis.
-    std::vector<JapaneseToken> analyze(const std::string & text, bool unknown_base_form = true) const;
+    // Speech resolves dictionary-width symbols and splits compound particles.
+    enum class Segmentation { Dictionary, Speech };
+    std::vector<JapaneseToken> analyze(const std::string & text, bool unknown_base_form = true,
+                                       Segmentation mode = Segmentation::Dictionary) const;
 
 private:
     std::vector<Segment> resolve(const std::string & text, std::vector<JapaneseToken> * tokens,
-                                 bool unknown_base_form) const;
+                                 bool unknown_base_form, Segmentation mode = Segmentation::Dictionary) const;
     bool full_ = false;
     std::vector<std::string> unknown_pos_;
     struct Category {

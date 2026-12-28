@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace engine::text {
+namespace normalization { struct Span; }
 
 enum class PinyinStyle {
     Normal, Tone, Tone2, Tone3, Initials, Finals, FinalsTone, FinalsTone2, FinalsTone3, FirstLetter,
@@ -134,8 +135,8 @@ public:
     // Map segmented syllables through a checkpoint inventory, retaining literal text.
     std::string ipa_text(std::string_view input, const JiebaSegmenter & segmenter,
         const io::json::Value::Object & inventory, HanCoverage coverage = HanCoverage::Pypinyin) const;
-    // Resolve phrases across word boundaries before clause sandhi and narrow IPA.
-    std::vector<SpeechWord> ipa_words(std::string_view input, const JiebaSegmenter & segmenter) const;
+    // Input must have verbalized numbers. Resolve phrases across word boundaries before clause sandhi and narrow IPA.
+    std::vector<SpeechWord> ipa_words(const std::vector<normalization::Span> & spans, const JiebaSegmenter & segmenter) const;
 
     // Split runs by pypinyin Han membership, without consulting a dictionary.
     static std::vector<std::string> split_runs(std::string_view text);

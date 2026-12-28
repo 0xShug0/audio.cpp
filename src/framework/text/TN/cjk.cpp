@@ -1,6 +1,7 @@
 #include "engine/framework/text/TN/rule_builders_internal.h"
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/io/text.h"
+#include "engine/framework/text/codepoints.h"
 
 #include <utf8proc.h>
 
@@ -63,6 +64,7 @@ public:
     explicit JapanesePack(JapaneseOptions options) : CjkPack("マイナス", "分の", NumberReading::Cardinal), options_(std::move(options)) {}
 protected:
     std::string_view tag() const override { return "ja"; }
+    std::map<std::string, UnitAffixes> units() const override { return options_.units; }
     std::string read_scalar(const Number & number) const override { return ja_number(number); }
     NumericSyntax numeric_syntax() const override {
         NumericSyntax syntax;
@@ -140,22 +142,59 @@ private:
     JapaneseOptions options_;
 };
 
+// Chinese TN and spoken Mandarin use different classifier vocabularies.
+constexpr std::u32string_view standard_classifiers = U"个位只条张本件次台辆块颗杯瓶碗套把支根座间群双对种类项层栋扇面盏袋箱包桶";
+// MandarinG2P _ChineseNumbers.counters
+constexpr std::u32string_view spoken_classifiers =
+    U"个位次天种名只条张件岁人倍年家周秒分点块本支辆架艘座所间场项类国口头匹颗"
+    U"套把台部份对双道门片篇首幅栋枚层吨米克升";
+
+bool use_liang(const Number & number, std::string_view suffix, std::u32string_view classifiers) {
+    return number.integer == "2" && number.fraction.empty() && !suffix.empty() &&
+        classifiers.find(first_codepoint(suffix)) != classifiers.npos;
+}
+
 class ChinesePack final : public CjkPack {
 public:
     explicit ChinesePack(ChineseOptions options) : CjkPack("负", "分之", NumberReading::Digits), options_(std::move(options)) {}
 protected:
     std::string_view tag() const override { return "zh"; }
-    std::string read_scalar(const Number & number) const override { return zh_number(number); }
+    std::string read_scalar(const Number & number) const override {
+        if (!number.inflection.empty()) throw std::invalid_argument("Chinese number grammar has no inflected reading");
+        const bool identifier = options_.numerals == ChineseNumerals::Spoken && number.reading == NumberReading::Cardinal &&
+            (number.integer.size() > 16 || (number.integer.size() > 1 && number.integer.front() == '0'));
+        if (identifier || number.reading == NumberReading::Digits) return (number.negative ? "负" : "") + digit_reading(number.integer) +
+            (number.fraction.empty() ? "" : "点" + digit_reading(number.fraction));
+        const auto value = parse_integer_digits(number.integer);
+        if (!value || *value >= 10000000000000000ULL)
+            throw std::out_of_range("Chinese cardinal exceeds the supported range below 10^16; select digit reading");
+        return std::string(number.negative ? "负" : "") + (number.reading == NumberReading::Ordinal ? "第" : "") + chinese_integer(*value) +
+            (number.fraction.empty() ? "" : "点" + digit_reading(number.fraction));
+    }
+    std::string read_measurement(const Measurement & value, const Context & context) const override {
+        if (options_.numerals == ChineseNumerals::Spoken && value.amount.negative) {
+            auto positive = value;
+            positive.amount.negative = false;
+            return "负" + LanguagePack::read_measurement(positive, context);
+        }
+        return LanguagePack::read_measurement(value, context);
+    }
     std::string read_number(const Number & value, const Context & context) const override {
         auto number = value;
         if (!number.inflection.empty()) throw std::invalid_argument("CJK number grammar has no inflected reading");
-        const auto following = context.text.substr(context.offset + context.length);
         if (number.reading == NumberReading::Cardinal && number.fraction.empty()) {
-            if (number.integer.size() == 4 && following.substr(0, 3) == "年") number.reading = NumberReading::Digits;
-            if (number.integer == "2") {
-                static const std::vector<std::string> classifiers = {"个","位","只","条","张","本","件","次","台","辆","块","颗","杯","瓶","碗","套","把","支","根","座","间","群","双","对","种","类","项","层","栋","扇","面","盏","袋","箱","包","桶"};
-                for (const auto & classifier : classifiers)
-                    if (following.substr(0, classifier.size()) == classifier) return number.negative ? "负两" : "两";
+            auto suffix = context.text.substr(context.offset + context.length);
+            const bool spoken = options_.numerals == ChineseNumerals::Spoken;
+            if (spoken) {
+                while (!suffix.empty() && suffix.front() == ' ') suffix.remove_prefix(1);
+            }
+            if (number.integer.size() == 4 && !suffix.empty() && first_codepoint(suffix) == U'年' &&
+                (!spoken || number.integer.front() == '1' || number.integer.front() == '2'))
+                number.reading = NumberReading::Digits;
+            if (use_liang(number, suffix, spoken ? spoken_classifiers : standard_classifiers)) {
+                const bool grade = spoken && (suffix.substr(0, sizeof("年级") - 1) == "年级" ||
+                                              suffix.substr(0, sizeof("年級") - 1) == "年級");
+                if (!grade) return number.negative ? "负两" : "两";
             }
         }
         return read_scalar(number);
@@ -240,12 +279,14 @@ private:
         }
         return ends_with("比例") || ends_with("配比") || ends_with("比分");
     }
-    static std::string chinese_integer(uint64_t value, bool initial = true) {
+    std::string chinese_integer(uint64_t value, bool initial = true) const {
         if (value == 0) return "零";
         if (value >= 10000) {
-            const uint64_t scale = value >= 100000000 ? 100000000 : 10000;
+            const uint64_t scale = options_.numerals == ChineseNumerals::Spoken && value >= 1000000000000ULL ? 1000000000000ULL :
+                                   value >= 100000000 ? 100000000 : 10000;
             const auto head = value / scale;
-            auto out = (head == 2 ? std::string("两") : chinese_integer(head, initial)) + (scale == 10000 ? "万" : "亿");
+            auto out = (head == 2 ? std::string("两") : chinese_integer(head, initial)) +
+                (scale == 10000 ? "万" : scale == 100000000 ? "亿" : "兆");
             const auto remainder = value % scale;
             if (remainder) out += (remainder < scale / 10 ? std::string("零") : "") + chinese_integer(remainder, false);
             return out;
@@ -263,20 +304,11 @@ private:
             }
             if (zero) out += "零";
             zero = false;
-            if (!(initial && out.empty() && place == 1 && digit == 1)) out += digit == 2 && place >= 2 ? "两" : digits[digit];
+            const bool liang = digit == 2 && (place == 3 || (place == 2 && options_.numerals == ChineseNumerals::Standard));
+            if (!(initial && out.empty() && place == 1 && digit == 1)) out += liang ? "两" : digits[digit];
             out += units[place];
         }
         return out;
-    }
-    static std::string zh_number(const Number & number) {
-        if (!number.inflection.empty()) throw std::invalid_argument("Chinese number grammar has no inflected reading");
-        if (number.reading == NumberReading::Digits) return (number.negative ? "负" : "") + digit_reading(number.integer) +
-            (number.fraction.empty() ? "" : "点" + digit_reading(number.fraction));
-        const auto value = parse_integer_digits(number.integer);
-        if (!value || *value >= 10000000000000000ULL)
-            throw std::out_of_range("Chinese cardinal exceeds the supported range below 10^16; select digit reading");
-        return std::string(number.negative ? "负" : "") + (number.reading == NumberReading::Ordinal ? "第" : "") + chinese_integer(*value) +
-            (number.fraction.empty() ? "" : "点" + digit_reading(number.fraction));
     }
 
     ChineseOptions options_;

@@ -187,6 +187,8 @@ struct MultilingualG2P::Impl {
             mecab = text::MecabReader::try_load(unidic_path, text::MecabReader::Dictionary::Unidic);
             if (!mecab) throw std::runtime_error("Missing Kokoro pronunciation library; set AUDIOCPP_MECAB_LIBRARY");
             auto value = engine::io::json::parse_file(g2p_path);
+            lexicon.attach_left = U"]).,?!:";
+            lexicon.attach_right = U"([“";
             for (const auto & [k, v] : value.require("kana").as_object()) lexicon.kana.emplace(engine::text::utf8_to_utf32(k), engine::text::utf8_to_utf32(v.as_string()));
             for (const auto & v : value.require("words").as_array()) lexicon.compounds.insert(v.as_string());
         });

@@ -12,34 +12,113 @@
 namespace engine::text {
 
 namespace {
+using WordClass = JapaneseToken::WordClass;
+
 struct JapaneseWord {
     std::string surface;
     std::u32string reading;
+    WordClass category;
+    size_t offset;
 };
 
 enum class Script { Katakana, Hiragana };
+
+// Open JTalk njd_set_digit classes 1b–1e, 1k and irregular day counters.
+namespace counters {
+struct Counter {
+    std::string_view surface, four, seven, nine;
+};
+static constexpr Counter forms[] = {
+    {"年", "ヨ", {}, {}}, {"円", "ヨ", {}, {}}, {"年間", "ヨ", {}, {}},
+    {"年生", "ヨ", {}, {}}, {"年代", "ヨ", {}, {}}, {"年度", "ヨ", {}, {}},
+    {"年版", "ヨ", {}, {}}, {"年余", "ヨ", {}, {}}, {"年来", "ヨ", {}, {}}, {"えん", "ヨ", {}, {}},
+    {"人", "ヨ", "シチ", {}}, {"人月", "ヨ", "シチ", {}},
+    {"人前", "ヨ", "シチ", {}}, {"人組", "ヨ", "シチ", {}},
+    {"時", "ヨ", "シチ", "ク"}, {"時間", "ヨ", "シチ", "ク"},
+    {"時限", "ヨ", "シチ", "ク"}, {"時半", "ヨ", "シチ", "ク"},
+    {"日", {}, "シチ", "ク"}, {"日間", {}, "シチ", "ク"}, {"月", "シ", "シチ", "ク"},
+};
+// Class 1k changes 十 on lexical membership, regardless of onset.
+static constexpr std::string_view geminating_ten[] = {
+    "房", "柱", "％", "%", "ポンド", "ｐａ", "ｐｐｍ", "パーセント", "パーミル",
+    "パスカル", "パック", "パット", "ピーピーエム", "ピコ", "ページ", "頁", "ペア",
+    "ペセタ", "ペソ", "ペニー", "ペニヒ", "ペンス", "ポイント", "振り", "針", "袋",
+    "張り", "平米", "平方キロ", "平方キロメートル", "平方センチメートル", "平方メートル",
+};
+static constexpr std::pair<std::string_view, std::string_view> days[] = {
+    {"一", "イチニチ"}, {"二", "フツカ"}, {"三", "ミッカ"}, {"四", "ヨッカ"},
+    {"五", "イツカ"}, {"六", "ムイカ"}, {"七", "ナノカ"}, {"八", "ヨーカ"},
+    {"九", "ココノカ"}, {"十", "トーカ"}, {"十四", "ジューヨッカ"},
+    {"二十", "ハツカ"}, {"二十四", "ニジューヨッカ"},
+};
+} // namespace counters
+
+std::string_view counter_reading(std::string_view digit, std::string_view counter) {
+    if (digit == "十") {
+        for (const auto unit : counters::geminating_ten)
+            if (counter == unit) return "ジュッ";
+        return {};
+    }
+    for (const auto & entry : counters::forms) {
+        if (counter != entry.surface) continue;
+        if (digit == "四") return entry.four;
+        if (digit == "七") return entry.seven;
+        if (digit == "九") return entry.nine;
+    }
+    return {};
+}
+
+// Irregular day counters from njd_set_digit. Match the complete numeral
+// so the last digit of e.g. 十七日 cannot select the reading for 七日.
+std::string_view day_reading(std::string_view number, bool after_month) {
+    if (number == "一" && after_month) return "ツイタチ";
+    for (const auto & [surface, reading] : counters::days)
+        if (surface == number) return reading;
+    return {};
+}
 
 std::vector<JapaneseWord> japanese_readings(const std::vector<JapaneseToken> & tokens, Script script) {
     std::vector<JapaneseWord> words;
     words.reserve(tokens.size());
     for (size_t i = 0; i < tokens.size(); ++i) {
         const auto & token = tokens[i];
-        if (i && token.surface == "う" && tokens[i - 1].inflection_form == "未然ウ接続") {
+        if (i && token.surface == "う" && tokens[i - 1].takes_volitional_suffix()) {
             words.back().reading += U'ー';
             words.back().surface += token.surface;
             continue;
         }
-        const auto & unit = token.pronunciation.empty() || token.pronunciation == "*"
+        const auto category = token.word_class();
+        std::string_view unit = token.pronunciation.empty() || token.pronunciation == "*"
             ? token.surface : token.pronunciation;
-        const bool hira = script == Script::Hiragana;
-        auto kana = utf8_to_utf32(hira ? to_hiragana(unit, {true, false, false})
-                                      : to_katakana(unit, {true, false, false}));
-        if (token.surface == "七" && i + 1 < tokens.size() && tokens[i + 1].surface == "時")
-            kana = hira ? U"しち" : U"シチ";
-        constexpr std::u32string_view e_row = U"えけげせぜてでねへべぺめれぇエケゲセゼテデネヘベペメレェ";
-        for (size_t j = 1; j < kana.size(); ++j)
-            if ((kana[j] == U'い' || kana[j] == U'イ') && e_row.find(kana[j - 1]) != e_row.npos) kana[j] = U'ー';
-        words.push_back({token.surface, std::move(kana)});
+        if (category == WordClass::Numeral && i + 1 < tokens.size()) {
+            const auto & next = tokens[i + 1];
+            if (next.surface == "日" || next.surface == "日間") {
+                size_t start = i;
+                while (start && tokens[start - 1].word_class() == WordClass::Numeral) --start;
+                std::string number;
+                for (size_t j = start; j <= i; ++j) number += tokens[j].surface;
+                const bool calendar = start && next.surface == "日" && last_codepoint(tokens[start - 1].surface) == U'月';
+                const auto day = day_reading(number, calendar);
+                if (!day.empty()) {
+                    words.resize(words.size() - (i - start));
+                    auto reading = std::string(day);
+                    if (next.surface == "日間") reading += "カン";
+                    if (script == Script::Hiragana) reading = to_hiragana(reading, {true, false, false});
+                    words.push_back({number + next.surface, utf8_to_utf32(reading), WordClass::Counter, tokens[start].offset});
+                    ++i;
+                    continue;
+                }
+            }
+            if (next.word_class() == WordClass::Counter) {
+                const auto reading = counter_reading(token.surface, next.surface);
+                if (!reading.empty()) unit = reading;
+            }
+        }
+        // IPAdic pronunciation (unlike orthographic reading) marks vowel
+        // length explicitly. Do not collapse adjacent vowels across morae.
+        const auto kana = script == Script::Hiragana ? to_hiragana(unit, {true, false, false})
+                                                    : to_katakana(unit, {true, false, false});
+        words.push_back({token.surface, utf8_to_utf32(kana), category, token.offset});
     }
     return words;
 }
@@ -49,7 +128,7 @@ std::string japanese_spoken_kana(const std::vector<JapaneseToken> & tokens) {
     std::string result;
     for (const auto & word : japanese_readings(tokens, Script::Hiragana)) {
         if (!result.empty() && word.reading != U"ー") result += ' ';
-        result += word.surface == "という" ? "と いう" : utf32_to_utf8(word.reading);
+        result += utf32_to_utf8(word.reading);
     }
     return result;
 }
@@ -58,6 +137,7 @@ namespace {
 using Phones = std::vector<std::string>;
 using Inventory = std::unordered_map<std::u32string, Phones>;
 
+// Narrow segment inventory from VoXtream JapaneseG2P._kana_table.
 Inventory narrow_ipa() {
     Inventory kana{
         {U"シ", {"ɕ", "i"}},
@@ -160,8 +240,8 @@ Inventory narrow_ipa() {
     return kana;
 }
 
-// IPAdic has no pitch accent or Open JTalk devoicing annotations. Apply
-// the context rules inferable from the mora sequence, including across words.
+// Open JTalk njd_set_unvoiced_vowel candidate groups 1–3. IPAdic
+// does not expose accent position, so only segmental constraints apply.
 bool devoice(std::u32string_view mora, char32_t next) {
     static const std::unordered_set<std::u32string_view> candidates{
         U"キュ", U"シュ", U"チュ", U"ツィ", U"ヒュ", U"ピュ", U"テュ", U"トゥ", U"ティ",
@@ -189,17 +269,25 @@ void render_morae(const Inventory & inventory, const std::u32string & chars, Ren
 }
 } // namespace
 
-std::vector<SpeechWord> japanese_ipa_words(const std::vector<JapaneseToken> & tokens) {
+std::vector<SpeechWord> japanese_ipa_words(const std::vector<JapaneseToken> & tokens,
+    const std::vector<normalization::Span> & spans) {
     static const auto kana = narrow_ipa();
     auto words = japanese_readings(tokens, Script::Katakana);
     std::vector<SpeechWord> output;
     output.reserve(words.size());
+    size_t span = 0, begin = 0;
     bool geminate = false;
     bool previous_devoiced = false;
     for (size_t n = 0; n < words.size(); ++n) {
         const auto & chars = words[n].reading;
-        auto & word = output.emplace_back();
-        word.form = std::move(words[n].surface);
+        // Dictionary offsets refer to the spoken text, not the original spelling.
+        while (span < spans.size() && begin + spans[span].text.size() <= words[n].offset)
+            begin += spans[span++].text.size();
+        const bool continuation = span < spans.size() && spans[span].quantity && n && !output.empty() &&
+            begin <= words[n - 1].offset && words[n].offset + words[n].surface.size() <= begin + spans[span].text.size();
+        auto & word = continuation ? output.back() : output.emplace_back();
+        if (continuation) word.form += words[n].surface;
+        else word.form = std::move(words[n].surface);
         if (!word.form.empty() && word.form.find_first_not_of(".,?!") == std::string::npos) {
             const char mark = word.form.front();
             output.pop_back();
@@ -219,16 +307,13 @@ std::vector<SpeechWord> japanese_ipa_words(const std::vector<JapaneseToken> & to
                     else mora[0] += "ː";
                     geminate = false;
                 }
+                const auto category = words[n].category;
                 const bool polite = i == chars.size() && (chars == U"デス" || chars == U"マス") &&
-                    following != U'?' && following != U'ー';
-                previous_devoiced = polite || (!previous_devoiced && devoice(syllable, following));
+                    (category == WordClass::Auxiliary || category == WordClass::Verb || category == WordClass::Interjection);
+                previous_devoiced = polite ? following != U'?' && following != U'ー' :
+                    category != WordClass::Filler && !previous_devoiced && devoice(syllable, following);
                 if (previous_devoiced) mora.back() += "̥";
-                // IPAdic stores orthographic おう/えい where Open JTalk's NJD
-                // pronunciation stage emits a long vowel.
-                if (mora.size() == 1 && !word.phones.empty() &&
-                    ((mora[0] == "ɯ" && word.phones.back() == "o") ||
-                     (mora[0] == "i" && word.phones.back() == "e"))) word.phones.back() += "ː";
-                else word.phones.insert(word.phones.end(), mora.begin(), mora.end());
+                word.phones.insert(word.phones.end(), mora.begin(), mora.end());
             } else if (is_cjk_unified_ideograph(current)) {
                 throw runtime::InvalidRequestError("Japanese dictionary has no reading for " + utf32_to_utf8(syllable));
             } else if (current == U'ッ') geminate = true;
@@ -244,9 +329,12 @@ std::vector<SpeechWord> japanese_ipa_words(const std::vector<JapaneseToken> & to
             word.phones.push_back("ʔ");
             geminate = false;
         }
-        // Silent kana and symbols must not be read by the foreign voice.
+        // Only unresolved alphanumeric runs need the fallback voice.
         if (word.phones.empty() && (word.form.empty() ||
-            !std::all_of(word.form.begin(), word.form.end(), is_ascii_alpha)))
+            !std::all_of(chars.begin(), chars.end(), [](char32_t cp) {
+                return ((is_unicode_letter(cp) || is_unicode_mark(cp)) && !engine::text::kana.contains(cp)) ||
+                       is_unicode_number(cp);
+            })))
             output.pop_back();
     }
     return output;
@@ -258,16 +346,13 @@ std::string japanese_ipa_text(std::vector<MecabReader::Token> tokens, const Japa
     tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [](const auto & token) {
         return token.reading.empty();
     }), tokens.end());
-    const auto type = [](const auto & token) {
-        return !token.unknown || token.character_type == 7 ? 6 : token.character_type;
-    };
     std::u32string output;
     for (size_t start = 0; start < tokens.size();) {
         auto & w = tokens[start];
-        const auto kind = type(w);
+        const auto kind = w.reading_class();
         size_t end = start + 1;
         std::string combined = w.surface;
-        for (size_t j = end; j < tokens.size() && type(tokens[j]) == kind; ++j) {
+        for (size_t j = end; j < tokens.size() && tokens[j].reading_class() == kind; ++j) {
             combined += tokens[j].surface;
             const auto at = lexicon.compounds.lower_bound(combined);
             if (at == lexicon.compounds.end() || at->compare(0, combined.size(), combined)) break;
@@ -280,7 +365,7 @@ std::string japanese_ipa_text(std::vector<MecabReader::Token> tokens, const Japa
         std::u32string phonemes;
         if (std::all_of(w.surface.begin(), w.surface.end(), [](unsigned char c) { return c < 128; }))
             phonemes = utf8_to_utf32(w.surface);
-        else if (kind != 6 && kind != 3) continue;
+        else if (kind == MecabReader::Token::ReadingClass::Other) continue;
         else render_morae(kana, w.reading, [&](std::u32string_view mora, auto found, size_t i) {
             const auto c = mora.front();
             if (mora.size() == 2) {
@@ -300,6 +385,8 @@ std::string japanese_ipa_text(std::vector<MecabReader::Token> tokens, const Japa
             }
             if (c == U'ー') { phonemes += U"ː"; return; }
             if (c == U'っ') { phonemes += U"ʔ"; return; }
+            // Broad lexical IPA assimilates to the next onset in this word.
+            // The narrow inventory instead keeps the moraic nasal invariant.
             if (c == U'ん') {
                 const auto following = kana.find(w.reading.substr(i, 1));
                 const auto onset = following == kana.end() || following->second.empty() ? U'\0' : following->second.front();
@@ -314,18 +401,17 @@ std::string japanese_ipa_text(std::vector<MecabReader::Token> tokens, const Japa
             }
             if (small.find(c) != small.npos) return;
             const auto ps = found == kana.end() ? std::u32string_view{} : std::u32string_view(found->second);
-            if (ps.empty() && c != U' ' && c != 0x3099 && c != 0x309a)
+            if (ps.empty() && c != U' ' && c != U'\u3099' && c != U'\u309a')
                 throw std::runtime_error("Japanese pronunciation missing for: " + utf32_to_utf8(mora));
             phonemes += ps;
         });
         if (phonemes.empty()) continue;
-        if (phonemes.size() == 1 && std::u32string_view(U"]).,?!:").find(phonemes[0]) != std::u32string_view::npos)
-            while (!output.empty() && output.back() == U' ') output.pop_back();
-        output += phonemes;
-        if (phonemes.size() != 1 || std::u32string_view(U"([“").find(phonemes[0]) == std::u32string_view::npos)
+        const bool single = phonemes.size() == 1;
+        const bool attach_left = single && lexicon.attach_left.find(phonemes.front()) != std::u32string::npos;
+        if (!output.empty() && !attach_left && lexicon.attach_right.find(output.back()) == std::u32string::npos)
             output += U' ';
+        output += phonemes;
     }
-    if (!output.empty() && output.back() == U' ') output.pop_back();
     return utf32_to_utf8(output);
 }
 

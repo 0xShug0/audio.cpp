@@ -52,7 +52,8 @@ std::string Pronunciation::normalize(const assets::ResourceBundle & resources, c
             japanese_.emplace(resources.require_file("ipadic_analysis"));
         static const tn::Frontend normalizer(tn::japanese());
         const auto written = tn::prepare_text(normalizer.normalize(input), {tn::UnicodeForm::NFKC, tn::Whitespace::Collapse});
-        result = text::japanese_spoken_kana(japanese_->analyze(written));
+        result = text::japanese_spoken_kana(japanese_->analyze(
+            written, true, text::IpadicKanjiReader::Segmentation::Speech));
         if (!result.empty() && std::u32string_view(U"。!?").find(text::last_codepoint(result)) == std::u32string_view::npos)
             result += " 。";
     } else {

@@ -1,5 +1,6 @@
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 
+#include "engine/framework/text/TN/frontend.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/pronunciation/jieba_segmenter.h"
 #include "engine/framework/text/preparation.h"
@@ -215,6 +216,13 @@ size_t run_end(const std::vector<CodepointSpan> & spans, size_t i) {
     return i;
 }
 
+constexpr std::u32string_view mandarin_digits = U"零〇一二三四五六七八九十";
+
+void resolve_third_tone(char & tone, char next) {
+    if (tone == '3' && next == '3') tone = '2';
+}
+
+// pypinyin's trailing-run policy differs from prosodic foot and group sandhi.
 void pypinyin_sandhi(const CodepointSpan * word, std::string * readings, size_t size) {
     // ToneSandhiMixin counts the trailing third tones, then changes that
     // many minus one from the left. It does not change every adjacent pair.
@@ -602,7 +610,7 @@ void clause_tones(std::u32string_view chars, const std::vector<size_t> & ends,
                   const JiebaSegmenter & segmenter, std::vector<std::string> & syllables) {
     std::vector<size_t> internal;
     constexpr std::u32string_view numbers = U"零〇一二三四五六七八九十百千万亿两第";
-    constexpr std::u32string_view digits = U"零〇一二三四五六七八九十";
+    // VoXtream MandarinG2P: these suffixes preserve the citation tone of 一.
     constexpr std::u32string_view fixed = U"月号楼级等流";
     size_t begin = 0;
     for (auto end : ends) {
@@ -614,7 +622,7 @@ void clause_tones(std::u32string_view chars, const std::vector<size_t> & ends,
             else if (chars[i] == U'不') {
                 if (next == '4') tone = '2';
             } else if ((i && numbers.find(chars[i - 1]) != numbers.npos) ||
-                       digits.find(chars[i + 1]) != digits.npos || fixed.find(chars[i + 1]) != fixed.npos ||
+                       mandarin_digits.find(chars[i + 1]) != mandarin_digits.npos || fixed.find(chars[i + 1]) != fixed.npos ||
                        (i > begin && i + 1 == end)) tone = '1';
             else if (next == '4' || (next == '5' && (chars[i + 1] == U'个' || chars[i + 1] == U'個'))) tone = '2';
             else tone = '4';
@@ -624,16 +632,14 @@ void clause_tones(std::u32string_view chars, const std::vector<size_t> & ends,
             !segmenter.contains_word(utf32_to_utf8(chars.substr(begin, 2)))) ++foot;
         for (; foot < end; foot += 2) {
             if (foot != begin) internal.push_back(foot);
-            if (foot + 1 < end && syllables[foot].back() == '3' && syllables[foot + 1].back() == '3')
-                syllables[foot].back() = '2';
+            if (foot + 1 < end) resolve_third_tone(syllables[foot].back(), syllables[foot + 1].back());
         }
         begin = end;
     }
     const auto resolve = [&](const std::vector<size_t> & boundaries) {
         for (auto it = boundaries.rbegin(); it != boundaries.rend(); ++it) {
             const auto i = *it;
-            if (i < chars.size() && syllables[i - 1].back() == '3' && syllables[i].back() == '3')
-                syllables[i - 1].back() = '2';
+            if (i < chars.size()) resolve_third_tone(syllables[i - 1].back(), syllables[i].back());
         }
     };
     resolve(internal);
@@ -658,35 +664,24 @@ std::string MandarinPinyinReader::pinyin_text(std::string_view input, const Jieb
     return result;
 }
 
-std::vector<SpeechWord> MandarinPinyinReader::ipa_words(std::string_view input,
+std::vector<SpeechWord> MandarinPinyinReader::ipa_words(const std::vector<normalization::Span> & spans,
     const JiebaSegmenter & segmenter) const {
-    constexpr std::u32string_view separate_er = U"女婴幼胎孤男健少小生血宠弃患妻产能运侄孙病";
+    // Lexical 儿 (child), as distinguished from a rhotic suffix by MandarinG2P.
+    static constexpr std::u32string_view lexical_er[] = {
+        U"女儿", U"婴儿", U"幼儿", U"胎儿", U"孤儿", U"男儿", U"健儿", U"少儿", U"小儿", U"生儿", U"血儿",
+        U"宠儿", U"弃儿", U"患儿", U"妻儿", U"产儿", U"能儿", U"运儿", U"侄儿", U"孙儿", U"病儿"};
     std::vector<SpeechWord> result;
     PinyinOptions options;
     options.v_to_u = true;
-    for (auto & run : MandarinPinyinReader::split_runs(input)) {
-        if (!is_han(first_codepoint(run))) {
-            // A foreign word is a run of letters and combining marks. Symbols
-            // and spaces separate words without being sent to the fallback voice.
-            std::u32string foreign;
-            for (auto cp : utf8_to_utf32(run)) {
-                if (is_unicode_letter(cp) || is_unicode_mark(cp)) {
-                    foreign += cp;
-                    continue;
-                }
-                if (!foreign.empty()) {
-                    result.push_back({utf32_to_utf8(foreign)});
-                    foreign.clear();
-                }
-                if (!result.empty() && std::u32string_view(U".,?!").find(cp) != std::u32string_view::npos)
-                    result.back().mark = static_cast<char>(cp);
-            }
-            if (!foreign.empty()) result.push_back({utf32_to_utf8(foreign)});
-            continue;
-        }
+    std::vector<std::string> words;
+    // Phrase lookup spans word boundaries, while sandhi and IPA emission
+    // retain the segmentation of each lexical word and TN expansion.
+    const auto flush = [&] {
+        if (words.empty()) return;
+        std::string run;
+        for (const auto & word : words) run += word;
         auto syllables = lazy_pinyin(run, options);
         const auto chars = utf8_to_utf32(run);
-        auto words = segmenter.cut(run);
         std::vector<size_t> ends;
         size_t count = 0;
         for (const auto & word : words) {
@@ -700,7 +695,9 @@ std::vector<SpeechWord> MandarinPinyinReader::ipa_words(std::string_view input,
         for (size_t w = 0; w < words.size(); ++w) {
             const auto end = ends[w];
             const bool erhua = end - begin > 1 && chars[end - 1] == U'儿' &&
-                syllables[end - 1].compare(0, 2, "er") == 0 && separate_er.find(chars[end - 2]) == separate_er.npos;
+                syllables[end - 1].size() == 3 && syllables[end - 1].compare(0, 2, "er") == 0 &&
+                std::find(std::begin(lexical_er),
+                    std::end(lexical_er), std::u32string_view(chars).substr(end - 2, 2)) == std::end(lexical_er);
             SpeechWord word{std::move(words[w])};
             const auto limit = end - erhua;
             word.phones.reserve(4 * (limit - begin)); // initial, medial, nucleus and coda
@@ -709,7 +706,41 @@ std::vector<SpeechWord> MandarinPinyinReader::ipa_words(std::string_view input,
             result.push_back(std::move(word));
             begin = end;
         }
+        words.clear();
+    };
+    const auto segment = [&](std::string_view text) {
+        for (const auto & run : split_runs(text)) {
+            if (is_han(first_codepoint(run))) {
+                for (auto & word : segmenter.cut(run)) words.push_back(std::move(word));
+                continue;
+            }
+            const auto chars = utf8_to_utf32(run);
+            for (size_t i = 0; i < chars.size();) {
+                const auto start = i;
+                const auto cp = chars[i++];
+                if (is_unicode_letter(cp)) {
+                    flush();
+                    while (i < chars.size() && (is_unicode_letter(chars[i]) || is_unicode_mark(chars[i]))) ++i;
+                    result.push_back({utf32_to_utf8(std::u32string_view(chars).substr(start, i - start))});
+                } else if (is_unicode_number(cp)) {
+                    throw runtime::InvalidRequestError("Mandarin IPA requires verbalized numbers");
+                } else if (std::u32string_view(U".,?!").find(cp) != std::u32string_view::npos) {
+                    flush();
+                    if (!result.empty()) result.back().mark = static_cast<char>(cp);
+                } else if (!is_unicode_whitespace(cp)) {
+                    // Punctuation joins a clause. Symbols interrupt sandhi.
+                    const auto category = utf8proc_category(cp);
+                    if (category < UTF8PROC_CATEGORY_PC || category > UTF8PROC_CATEGORY_PO) flush();
+                }
+            }
+        }
+    };
+    for (const auto & span : spans) {
+        if (span.text.empty()) continue;
+        if (span.quantity) words.push_back(span.text);
+        else segment(span.text);
     }
+    flush();
     return result;
 }
 
@@ -753,23 +784,22 @@ void apply_mandarin_tone_sandhi(std::u32string_view word, std::vector<std::strin
 
     // The caller supplies the prosodic group. Scan left to right so the
     // following syllable still carries its underlying tone.
-    constexpr std::u32string_view digits = U"零〇一二三四五六七八九十";
     const bool numeric = word.find(U'一') != word.npos &&
         std::any_of(word.begin(), word.end(), [&](char32_t cp) {
-            return cp != U'一' && (is_unicode_number(cp) || digits.find(cp) != digits.npos ||
+            return cp != U'一' && (is_unicode_number(cp) || mandarin_digits.find(cp) != mandarin_digits.npos ||
                 numeric_characters.find(cp) != word.npos);
         });
     for (size_t i = 0; i < word.size(); ++i) {
         auto & tone = readings[i].back();
         if (tone < '0' || tone > '5') continue;
-        if (word[i] == U'一' && numeric && (i != 0 || digits.find(word[1]) != digits.npos)) {
+        if (word[i] == U'一' && numeric && (i != 0 || mandarin_digits.find(word[1]) != mandarin_digits.npos)) {
             tone = '1';
             continue;
         }
         if (i + 1 == word.size()) break;
         const auto next = readings[i + 1].back();
         if (next < '0' || next > '5') continue;
-        if (tone == '3' && next == '3') tone = '2';
+        resolve_third_tone(tone, next);
         if (word[i] != U'一' && word[i] != U'不') continue;
         if (i && word[i - 1] == word[i + 1] && word[i] != word[i - 1] && !numeric) {
             tone = '5';

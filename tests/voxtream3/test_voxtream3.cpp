@@ -116,6 +116,42 @@ int test_frontend(int argc, char ** argv) {
             throw std::runtime_error("unsupported language was accepted without IPA mode");
         } catch (const runtime::InvalidRequestError &) {}
     }
+    for (bool streaming : {false, true}) {
+        const auto mandarin = [&](const char * input) { return frontend.encode(input, "cmn", false, streaming).phones; };
+        for (const auto & [input, reference] : std::initializer_list<std::pair<const char *, const char *>>{
+                 {"温度是-3度", "温度是 -3度"}, {"最低−12.5度", "最低 -12.5度"},
+                 {"还有1-2天就到。", "还有1 2天就到。"}, {"3-5%", "3 5%"}, {"GPT-5", "GPT 5"}})
+            if (mandarin(input) != mandarin(reference))
+                throw std::runtime_error(std::string("Mandarin numeric boundary mismatch: ") + input);
+        if (mandarin("温度是-3度") == mandarin("温度是3度"))
+            throw std::runtime_error("Mandarin dropped the negative sign");
+    }
+    if (frontend.encode("还有1-2天就到。", "cmn", false, true).last_word != "还有1-2天就到.")
+        throw std::runtime_error("Mandarin range changed streaming history");
+    // Open JTalk dictionary pronunciations distinguish long vowels from hiatus.
+    for (const auto & [word, ipa] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"映画", "eː|ɡ|a"}, {"時計", "t|o|k|eː"}, {"先生", "s|e|ɴ|s|eː"},
+             {"エイ", "e|i"}, {"メイン", "m|e|i|ɴ"}, {"追う", "o|ɯ"}}) {
+        const auto expected = frontend.encode(ipa, "ja", true).phones;
+        for (bool streaming : {false, true})
+            if (frontend.encode(word, "ja", false, streaming).phones != expected)
+                throw std::runtime_error(std::string("Japanese vowel length mismatch: ") + word);
+    }
+    // Compare complete phone rows after upstream TN and Open JTalk, including
+    // symbols folded to ASCII before IPAdic lookup.
+    for (const auto & [expression, reading] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"3+5", "3タス5"}, {"3＋5", "3タス5"}, {"3×5", "3カケル5"}, {"3÷5", "3ワル5"},
+             {"3&5", "3アンド5"}, {"3@5", "3 5"}}) {
+        const auto actual = frontend.encode(expression, "ja");
+        if (actual.phones != frontend.encode(reading, "ja").phones)
+            throw std::runtime_error(std::string("Japanese symbol reading mismatch: ") + expression);
+    }
+    const auto percentage = frontend.encode("20%", "ja").phones;
+    auto spoken = frontend.encode("20パーセント", "ja").phones;
+    if (spoken.empty()) throw std::runtime_error("missing spoken percentage");
+    for (auto & phone : spoken) phone[4] = 0;
+    spoken.back()[4] = 1;
+    if (percentage != spoken) throw std::runtime_error("Japanese percentage must be one word");
     const auto fixtures = io::json::parse_file(argv[2]);
     size_t failed = 0;
     for (const auto & item : fixtures.as_array()) {

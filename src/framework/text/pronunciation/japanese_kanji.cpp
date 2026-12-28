@@ -80,6 +80,18 @@ bool take(const std::string & blob, size_t & pos, size_t count, std::vector<T> &
 
 }  // namespace
 
+JapaneseToken::WordClass JapaneseToken::word_class() const noexcept {
+    const std::string_view pos = part_of_speech;
+    if (pos == "名詞,数,*,*") return WordClass::Numeral;
+    if (pos == "名詞,接尾,助数詞,*") return WordClass::Counter;
+    const auto category = pos.substr(0, pos.find(','));
+    if (category == "動詞") return WordClass::Verb;
+    if (category == "助動詞") return WordClass::Auxiliary;
+    if (category == "感動詞") return WordClass::Interjection;
+    if (category == "フィラー") return WordClass::Filler;
+    return WordClass::Other;
+}
+
 JapaneseToken JapaneseToken::from_ipadic(std::string_view surface, size_t offset, std::string_view features,
                                           bool unknown, bool user_dictionary, bool unknown_base_form, char separator) {
     JapaneseToken token{};
@@ -284,15 +296,16 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve_readings(cons
     return resolve(text, nullptr, true);
 }
 
-std::vector<JapaneseToken> IpadicKanjiReader::analyze(const std::string & text, bool unknown_base_form) const {
+std::vector<JapaneseToken> IpadicKanjiReader::analyze(
+    const std::string & text, bool unknown_base_form, Segmentation mode) const {
     if (!full_) throw std::logic_error("IPADIC analysis requires a dictionary prepared with --analysis");
     std::vector<JapaneseToken> tokens;
-    resolve(text, &tokens, unknown_base_form);
+    resolve(text, &tokens, unknown_base_form, mode);
     return tokens;
 }
 
 std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve(
-    const std::string & text, std::vector<JapaneseToken> * tokens, bool unknown_base_form) const {
+    const std::string & text, std::vector<JapaneseToken> * tokens, bool unknown_base_form, Segmentation mode) const {
     if (n_ids_ == 0 || text.empty()) {
         return {{text, text}};
     }
@@ -380,13 +393,30 @@ std::vector<IpadicKanjiReader::Segment> IpadicKanjiReader::resolve(
                 break;
             }
             bool has_longer = false;
-            const int64_t s = find_surface(text.data() + off[begin], len, has_longer);
+            int64_t s = find_surface(text.data() + off[begin], len, has_longer);
+            // NFKC folds IPAdic symbols into ASCII. Look up their dictionary
+            // spellings without changing source offsets or sentence marks.
+            const auto cp = cps[begin];
+            if (mode == Segmentation::Speech && len == 1 && cp >= '!' && cp <= '~' &&
+                !is_ascii_alnum(cp) && std::string_view(".,?!").find(cp) == std::string_view::npos) {
+                const char32_t wide = U'！' + (cp - '!');
+                const auto symbol = utf32_to_utf8({&wide, 1});
+                bool unused = false;
+                const auto entry = find_surface(symbol.data(), symbol.size(), unused);
+                if (entry >= 0) s = entry;
+            }
             if (s >= 0) {
                 for (uint32_t e = first_entry_[s]; e < first_entry_[s + 1]; ++e) {
+                    // IPAdic bundles multiword case particles. Let the lattice
+                    // choose their constituent readings for speech.
+                    if (mode == Segmentation::Speech && reading_offset_[e] != kNoReading &&
+                        std::strncmp(readings_.data() + reading_offset_[e], "S助詞,格助詞,連語,",
+                                     sizeof("S助詞,格助詞,連語,") - 1) == 0)
+                        continue;
+                    found = true;
                     connect(from, begin, end, left_id_[e], right_id_[e],
                             full_ ? analysis_cost_[e] : cost_[e], reading_offset_[e]);
                 }
-                found = true;
             }
             if (!has_longer) {
                 break;

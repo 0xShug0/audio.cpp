@@ -154,10 +154,14 @@ tn::Language english_rules() {
     return pack;
 }
 
-std::string prepare_input(const std::string & input) {
+std::string prepare_input(const std::string & input, bool dictionary) {
     auto chars = text::utf8_to_utf32(tn::prepare_text(input, {tn::UnicodeForm::NFKC, tn::Whitespace::Collapse,
                                                               tn::LetterCase::Preserve, tn::Quotes::Ascii}));
+    // VoXtream multilingual TN separates formatting marks before G2P.
+    constexpr std::u32string_view separators =
+        U"\"“”„‟«»‹›「」『』《》〈〉⟨⟩【】〔〕〖〗（）［］｛｝()[]{}<>*#•†‡‖§¶©®™|~^_\\/@¡¿〜～・‧";
     for (auto & cp : chars) {
+        if (dictionary && separators.find(cp) != separators.npos) cp = U' ';
         if (cp == U'।' || cp == U'॥' || cp == U'。') cp = '.';
         if (cp == U'、') cp = ',';
         if (cp == U'ʼ') cp = U'\'';
@@ -199,10 +203,47 @@ std::vector<text::SpeechWord> normalize_words(const std::string & value, const s
 
 constexpr size_t kMaxPhones = 6000;
 
+std::vector<Reading> japanese_words(const std::string & value, const text::IpadicKanjiReader & dictionary) {
+    static const tn::Frontend normalizer([] {
+        tn::JapaneseOptions options;
+        options.units = {{"%", {"", "パーセント"}}};
+        return tn::japanese(std::move(options));
+    }());
+    // This profile rewrites numbers and addresses. Plain Japanese needs
+    // neither a second normalization pass nor a trace of numeric spans.
+    const auto chars = text::utf8_to_utf32(value);
+    const bool normalize = std::any_of(chars.begin(), chars.end(), [](char32_t cp) {
+        return text::is_unicode_number(cp) || text::is_ascii_alpha(cp);
+    });
+    const auto normalized = normalize ? normalizer.analyze(value) : tn::Result{};
+    const auto tokens = dictionary.analyze(normalize ? normalized.output : value, true,
+                                           text::IpadicKanjiReader::Segmentation::Speech);
+    auto words = text::japanese_ipa_words(tokens, normalized.spans);
+    // IPAdic retains /ei/ in Sino-Japanese compounds where Open JTalk
+    // typically supplies /eː/. Keep kana spellings and word boundaries intact.
+    static const text::CodepointMatchOptions kanji{{text::cjk_unified_ideographs_block}, text::CodepointMatch::SingleRange};
+    for (auto & word : words) {
+        auto & phones = word.phones;
+        for (size_t i = 1; i < phones.size(); ++i) {
+            if (phones[i - 1] != "e" || phones[i] != "i") continue;
+            if (!text::process_codepoints(word.form, kanji)) break;
+            phones[i - 1] = "eː";
+            phones.erase(phones.begin() + i);
+        }
+    }
+    return words;
+}
+
 struct Mandarin {
     text::MandarinPinyinReader pinyin;
     text::JiebaSegmenter jieba;
-    tn::Frontend normalizer{tn::chinese()};
+    tn::Frontend normalizer{[] {
+        tn::ChineseOptions options;
+        options.numerals = tn::ChineseNumerals::Spoken;
+        options.numeric_classes = {tn::NumericClass::Number, tn::NumericClass::Measurement};
+        options.units = {{"%", {"百分之", ""}}};
+        return tn::chinese(std::move(options));
+    }()};
 
     explicit Mandarin(const assets::ResourceBundle & resources)
         : pinyin(resources.require_file("pinyin_characters"), resources.require_file("pinyin_phrases")),
@@ -288,7 +329,7 @@ TextRows TextFrontend::encode(const std::string & input, const std::string & lan
     const auto voice = voices.find(dictionary ? "en" : code);
     if (!ipa && voice == voices.end())
         throw runtime::InvalidRequestError("VoXtream3 requires IPA using the phonemes option for " + language + ".");
-    auto value = ipa ? input : prepare_input(input);
+    auto value = ipa ? input : prepare_input(input, dictionary);
     if (value.empty()) return {};
     std::vector<Reading> words;
     TextRows result;
@@ -306,23 +347,28 @@ TextRows TextFrontend::encode(const std::string & input, const std::string & lan
             reader = std::make_unique<audio::EspeakPhonemizer>(
                 std::filesystem::path{}, impl_->resources.require_file("espeak_phontab").parent_path(), std::vector<std::string>{voice->second});
         if (contextual) {
+            if (streaming) result.last_word = value.substr(value.find_last_of(' ') + 1);
             const auto & resources = impl_->resources;
             if (code == "cmn") {
                 if (!impl_->mandarin) impl_->mandarin = std::make_unique<Mandarin>(resources);
+                // Split numeric ranges and identifier suffixes before TN. Leave
+                // unary signs intact, including those immediately after Han text.
+                for (auto i = value.find('-'); i != value.npos; i = value.find('-', i + 1)) {
+                    if (i && i + 1 < value.size() && text::is_ascii_alnum(value[i - 1]) && text::is_ascii_digit(value[i + 1]))
+                        value[i] = ' ';
+                }
                 const auto & zh = *impl_->mandarin;
-                words = reader->phonemize_words(zh.pinyin.ipa_words(zh.normalizer.normalize(value), zh.jieba),
+                words = reader->phonemize_words(zh.pinyin.ipa_words(zh.normalizer.analyze(value).spans, zh.jieba),
                     kMaxPhones, audio::EspeakWordMode::Individual);
             } else if (code == "ja") {
                 if (!impl_->japanese)
                     impl_->japanese = std::make_unique<text::IpadicKanjiReader>(resources.require_file("ipadic_analysis"));
-                static const tn::Frontend normalizer(tn::japanese());
-                words = reader->phonemize_words(text::japanese_ipa_words(
-                    impl_->japanese->analyze(normalizer.normalize(value))), kMaxPhones, audio::EspeakWordMode::Individual);
+                words = reader->phonemize_words(japanese_words(value, *impl_->japanese),
+                    kMaxPhones, audio::EspeakWordMode::Individual);
             } else {
                 words = streaming ? read_stream(*reader, value, code, previous) :
                     reader->phonemize_words(normalize_words(value, code), kMaxPhones);
             }
-            if (streaming) result.last_word = value.substr(value.find_last_of(' ') + 1);
         } else {
             audio::EspeakOptions options{".,?!"};
             options.phone_separator = "|";
