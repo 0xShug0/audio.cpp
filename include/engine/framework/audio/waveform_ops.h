@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace engine::audio {
@@ -17,6 +18,8 @@ struct LibrosaEffectsTrimOptions {
     float top_db = 30.0F;
     float amin = 1.0e-5F;
 };
+
+void validate_finite_samples(const std::vector<float> & samples, std::string_view stage);
 
 void apply_preemphasis_in_place(float * mono_samples, size_t sample_count, float coefficient);
 void apply_preemphasis_in_place(std::vector<float> & mono_samples, float coefficient);

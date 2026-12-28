@@ -152,6 +152,12 @@ Use `--session-option ming3_tts.name=value`, or the server model's
 | Option | Default | Description |
 | --- | --- | --- |
 | `reference_cache` | `true` | Cache prepared conditioning for the most recently used reference waveform. |
+| `validate_audio_output` | `false` | Check decoded samples for NaN and infinity before trimming or streaming. |
+
+Use `--session-option ming3_tts.validate_audio_output=true` to diagnose corrupted
+audio. Synthesis stops at the first non-finite sample and reports its zero-based
+index within the decoded fragment or streaming chunk. Previously emitted chunks
+remain available. The default skips this scan.
 
 There are no model-specific load options.
 

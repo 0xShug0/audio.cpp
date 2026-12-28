@@ -3,8 +3,18 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace engine::audio {
+
+void validate_finite_samples(const std::vector<float> & samples, std::string_view stage) {
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (!std::isfinite(samples[i])) {
+            throw std::runtime_error(std::string(stage) + " produced a non-finite audio sample at index " +
+                                     std::to_string(i));
+        }
+    }
+}
 
 void apply_preemphasis_in_place(float * mono_samples, size_t sample_count, float coefficient) {
     if (mono_samples == nullptr && sample_count > 0) {

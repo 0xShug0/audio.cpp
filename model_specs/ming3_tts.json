@@ -275,6 +275,13 @@
     ],
     "session": [
       {
+        "name": "validate_audio_output",
+        "type": "bool",
+        "required": false,
+        "default": false,
+        "description": "Fail synthesis if decoded audio contains NaN or infinity before trimming or streaming."
+      },
+      {
         "name": "reference_cache",
         "type": "bool",
         "required": false,
