@@ -310,10 +310,27 @@ private:
         const auto batch = input.shape.prefix_elements();
         auto projected = linear_bias(input, prefix + ".weight_ih", prefix + ".bias_ih",
             input_size, 3 * hidden);
-        auto * recurrent = ggml_cont(ctx_.ggml, ggml_permute(ctx_.ggml,
-            weights_.at(prefix + ".weight_hh").tensor, 1, 0, 2, 3));
         const TensorShape hidden_shape = shape2(batch, hidden);
         auto initial = state(state_name, hidden_shape);
+        if (execution_.backend_type() == core::BackendType::Hip) {
+            // HIP's ggml backend has no GGML_OP_GRU_SCAN dispatch; express the
+            // single-step reset-after cell with supported elementwise ops.
+            auto input_gates = reshape(projected, shape2(batch, 3 * hidden));
+            auto recurrent = linear_bias(initial, prefix + ".weight_hh", prefix + ".bias_hh",
+                hidden, 3 * hidden);
+            auto reset_gate = sigmoid_value(add(
+                slice(input_gates, 1, 0, hidden), slice(recurrent, 1, 0, hidden)));
+            auto update_gate = sigmoid_value(add(
+                slice(input_gates, 1, hidden, hidden), slice(recurrent, 1, hidden, hidden)));
+            auto candidate = tanh_value(add(
+                slice(input_gates, 1, 2 * hidden, hidden),
+                mul(reset_gate, slice(recurrent, 1, 2 * hidden, hidden))));
+            auto next = add(candidate, mul(update_gate, sub(initial, candidate)));
+            update_state(next, state_name, hidden_shape);
+            return next;
+        }
+        auto * recurrent = ggml_cont(ctx_.ggml, ggml_permute(ctx_.ggml,
+            weights_.at(prefix + ".weight_hh").tensor, 1, 0, 2, 3));
         auto scan = ggml_gru_scan(ctx_.ggml, projected.tensor, recurrent,
             weights_.at(prefix + ".bias_hh").tensor, initial.tensor);
         auto sequence = tv(scan, hidden_shape);

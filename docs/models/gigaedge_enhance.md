@@ -129,6 +129,12 @@ The native CLI and the reference are compared on fixed synthetic fixtures by
 (RTX 4070 Ti, compute capability 8.9), passing `--backend cuda` gave max |Δ| 7.41e-7
 for `quality48` and 6.18e-7 for `hybrid48` on the 4800-sample fixture; `fast8`
 is rejected on CUDA because its CPU custom ops (`MAP_CUSTOM1`) are unsupported.
+On a local ROCm/HIP build for RX 6800 (`gfx1030`, with `GGML_HIP_HIPBLASLT=OFF`
+because the installed ROCm lacked gfx1030 hipBLASLt Tensile libraries), passing
+`--backend hip` gave offline and streaming max |Δ| 9.61e-7 for `quality48` and
+7.97e-7 for `hybrid48`; `fast8` is rejected on HIP for the same CPU custom op.
+HIP lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step` uses an
+equivalent single-step sequence of standard elementwise GRU ops on that backend.
 Using the F32 GGUFs and one CPU thread:
 
 | Model | Input | Max abs difference | RMSE | Correlation |
@@ -184,9 +190,11 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   source weights are dequantized to F32 during conversion, and its activation quantization
   uses CPU custom ops. F16 and quantized GGUF weight storage are not enabled for this
   family yet.
-- The 48 kHz graphs (which use `ggml_gru_scan`) were validated on CPU and CUDA. `fast8`
-  uses CPU-only custom ops for half-to-even Q/DQ and dynamic uint8 LSTM quantization, so
-  CUDA rejects its graph; other backends are not validated.
+- The 48 kHz graphs were validated on CPU, CUDA and HIP. CUDA uses `ggml_gru_scan`;
+  HIP expands the single-step GRU cell with standard elementwise ops because `ggml` HIP
+  has no `GGML_OP_GRU_SCAN` dispatch. `fast8` uses CPU-only custom ops for half-to-even
+  Q/DQ and dynamic uint8 LSTM quantization, so CUDA/HIP reject its graph; other backends
+  are not validated.
 - No installable model-manager packages are published yet; conversion is local.
 - `s2s` only. Loudness, dynamics and AEC are not part of this model port.
 - `model_input_ctx_len` in the embedded config is limited to 0..64 hops; the supplied

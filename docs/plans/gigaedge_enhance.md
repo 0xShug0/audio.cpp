@@ -177,4 +177,8 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     and no-SOXR resampling fallback for quality48, hybrid48 and fast8.
   - Done: local CUDA build (RTX 4070 Ti, sm_89); quality48/hybrid48 offline+streaming parity
     max |Δ| 7.41e-7 / 6.18e-7, fast8 cleanly rejected on unsupported CPU custom op.
+  - Done: local ROCm/HIP build for RX 6800 (gfx1030, rocBLAS instead of unavailable
+    hipBLASLt gfx1030 Tensile libs); quality48/hybrid48 offline+streaming parity max
+    |Δ| 9.61e-7 / 7.97e-7, with an elementwise single-step GRU fallback for missing
+    GGML_OP_GRU_SCAN on HIP; fast8 cleanly rejected on MAP_CUSTOM1.
   - Pending: publishing installable packages (no target repository/credentials configured).
