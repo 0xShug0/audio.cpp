@@ -325,6 +325,26 @@ std::string batch_manifest_to_json(const AppBatchResult & batch) {
 
 }  // namespace
 
+void write_json_file(const std::filesystem::path & path, std::string_view json) {
+    if (!path.parent_path().empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(path.parent_path(), error);
+        if (error) {
+            throw std::runtime_error("failed to create parent directories for JSON output: " +
+                path.string() + ": " + error.message());
+        }
+    }
+    std::ofstream output(path);
+    if (!output) {
+        throw std::runtime_error("failed to open JSON output: " + path.string());
+    }
+    output << json;
+    output.close();
+    if (!output) {
+        throw std::runtime_error("failed to write JSON output: " + path.string());
+    }
+}
+
 bool is_stdout_output_target(const std::filesystem::path & path) {
     return path == std::filesystem::path("-");
 }
@@ -538,10 +558,7 @@ void emit_task_result(
     if (!result.speech_segments.empty()) {
         const auto json = speech_segments_to_json(result.speech_segments);
         if (segments_out.has_value()) {
-            if (!segments_out->parent_path().empty()) {
-                std::filesystem::create_directories(segments_out->parent_path());
-            }
-            std::ofstream(*segments_out) << json;
+            write_json_file(*segments_out, json);
             status << "segments_out=" << segments_out->string() << "\n";
         } else {
             status << "speech_segments=" << json << "\n";
@@ -551,10 +568,7 @@ void emit_task_result(
     if (!result.speaker_turns.empty()) {
         const auto json = speaker_turns_to_json(result.speaker_turns);
         if (turns_out.has_value()) {
-            if (!turns_out->parent_path().empty()) {
-                std::filesystem::create_directories(turns_out->parent_path());
-            }
-            std::ofstream(*turns_out) << json;
+            write_json_file(*turns_out, json);
             status << "turns_out=" << turns_out->string() << "\n";
         } else {
             status << "speaker_turns=" << json << "\n";
@@ -564,10 +578,7 @@ void emit_task_result(
     if (!result.word_timestamps.empty()) {
         const auto json = word_timestamps_to_json(result.word_timestamps);
         if (words_out.has_value()) {
-            if (!words_out->parent_path().empty()) {
-                std::filesystem::create_directories(words_out->parent_path());
-            }
-            std::ofstream(*words_out) << json;
+            write_json_file(*words_out, json);
             status << "words_out=" << words_out->string() << "\n";
         } else {
             status << "word_timestamps=" << json << "\n";
@@ -607,7 +618,7 @@ void emit_task_result(
                     !artifact_is_json_payload(artifact)) {
                     write_artifact_output(path, artifact, binary_out);
                 } else {
-                    std::ofstream(path) << artifact_to_json(artifact) << "\n";
+                    write_json_file(path, artifact_to_json(artifact) + "\n");
                 }
                 status << "artifact_out[" << artifact.id << "]=" << path.string() << "\n";
             }
@@ -648,10 +659,7 @@ void emit_batch_summary(
     }
 
     if (policy.batch_manifest_out.has_value()) {
-        if (!policy.batch_manifest_out->parent_path().empty()) {
-            std::filesystem::create_directories(policy.batch_manifest_out->parent_path());
-        }
-        std::ofstream(*policy.batch_manifest_out) << batch_manifest_to_json(batch) << "\n";
+        write_json_file(*policy.batch_manifest_out, batch_manifest_to_json(batch) + "\n");
         status << "batch_manifest_out=" << policy.batch_manifest_out->string() << "\n";
     }
 }
