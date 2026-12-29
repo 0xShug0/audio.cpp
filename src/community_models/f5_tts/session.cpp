@@ -165,7 +165,7 @@ runtime::RunMode F5TTSSession::run_mode() const noexcept {
 
 void F5TTSSession::prepare(const runtime::SessionPreparationRequest & request) {
     (void) request;
-    // Graphs are built lazily on first synthesis (bucketed by duration).
+    // Graphs are built lazily on first synthesis (cached for the last pass length and token count).
 }
 
 runtime::TaskResult F5TTSSession::run(const runtime::TaskRequest & request) {
