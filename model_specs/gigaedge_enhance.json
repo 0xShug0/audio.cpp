@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "family": "gigaedge_enhance",
+  "display_name": "GigaEdge Enhance",
+  "description": "GigaEdge Enhance speech denoising: 48 kHz discriminator quality48 and hybrid48 checkpoints, plus the 8 kHz fast8 narrowband checkpoint.",
+  "category": "audio_tools",
+  "status": "experimental",
+  "tasks": [
+    "s2s"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "language_agnostic"
+  ],
+  "capabilities": {
+    "s2s": [
+      "audio_enhancement"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "options": {
+    "request": [],
+    "session": [
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "description": "JSON object of component execution plans. Component: network. Each plan accepts impl, backend, artifacts, and params. impl is default/ggml/rknn. Default keeps existing ggml execution. The GGML impl supports the session backend; RKNN runs only the quality48 fb_model and blender suffix on the RK3588 NPU while the mel/SNR/film prefix stays on CPU, requires artifacts.main and ENGINE_ENABLE_RKNN, and has no backend field. No implementation takes params.",
+        "required": false,
+        "default": "{}"
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "wOvANAI/GigaEdge-Enhance-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "gigaedge_enhance_quality48_f32",
+      "display_name": "GigaEdge Enhance quality48 F32 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-quality48-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_enhance_quality48_rk3588",
+      "display_name": "GigaEdge Enhance quality48 NPU Engine RKNN (RK3588)",
+      "format": "rknn",
+      "precision": "f16",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn"
+      ],
+      "strip_prefix": "rk3588",
+      "description": "Optional RK3588 RKNN engine for the gigaedge_enhance quality48 RKNN suffix (gigaedge_enhance.exec_plan, network.artifacts.main); installs beside the GGUF weights. Built by tools/rknn/prepare_gigaedge_enhance_rknn.py; the mel/SNR/film prefix stays on CPU."
+    },
+    {
+      "id": "gigaedge_enhance_hybrid48_f32",
+      "display_name": "GigaEdge Enhance hybrid48 F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-hybrid48-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_enhance_fast8_f32",
+      "display_name": "GigaEdge Enhance fast8 F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-fast8-f32.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "gigaedge_enhance_quality48_f32",
+    "tags": [
+      "GGUF",
+      "Stream"
+    ],
+    "docs": [
+      "docs/models/gigaedge_enhance.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "weights"
+        }
+      }
+    }
+  ]
+}

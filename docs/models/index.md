@@ -13,7 +13,7 @@ Auto-generated from `model_specs/*.json`.
 - [Voice activity detection (VAD)](#voice-activity-detection-vad) (3)
 - [Wake word](#wake-word) (3)
 - [Turn detection](#turn-detection) (2)
-- [Speech-to-speech](#speech-to-speech) (18)
+- [Speech-to-speech](#speech-to-speech) (19)
 - [Voice conversion](#voice-conversion) (8)
 - [Music generation](#music-generation) (16)
 - [Sound effects](#sound-effects) (9)
@@ -2728,6 +2728,20 @@ AudioSR performs latent-diffusion audio super-resolution from an input waveform.
 Built-in denoise, enhancement, and audio super-resolution utilities with separately downloaded weights.
 
 No downloadable packages in the spec.
+
+### GigaEdge Enhance (`gigaedge_enhance`) - experimental
+
+GigaEdge Enhance speech denoising: 48 kHz discriminator quality48 and hybrid48 checkpoints, plus the 8 kHz fast8 narrowband checkpoint.
+
+<details>
+<summary>4 packages</summary>
+
+- **GigaEdge Enhance quality48 F32 GGUF** **(default)**: [`gigaedge-enhance-quality48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-quality48-f32.gguf)
+- **GigaEdge Enhance quality48 NPU Engine RKNN (RK3588) (f16)**: [`rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn)
+- **GigaEdge Enhance hybrid48 F32 GGUF**: [`gigaedge-enhance-hybrid48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-hybrid48-f32.gguf)
+- **GigaEdge Enhance fast8 F32 GGUF**: [`gigaedge-enhance-fast8-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-fast8-f32.gguf)
+
+</details>
 
 ### Haru (`haru`) - experimental
 
