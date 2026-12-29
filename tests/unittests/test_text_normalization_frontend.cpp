@@ -888,10 +888,8 @@ void test_russian() {
     require_eq(n::Frontend(n::russian(nominative)).normalize("1,1"), std::string("одна целая одна десятая"),
         "explicit nominative context reaches decimal morphology");
     nominative.inflection.grammatical_case = n::GrammaticalCase::Genitive;
-    bool decimal_case_rejected = false;
-    try { n::Frontend(n::russian(nominative)).normalize("1,1"); }
-    catch (const std::invalid_argument &) { decimal_case_rejected = true; }
-    require_eq(decimal_case_rejected, true, "unimplemented fractional inflection cannot silently reuse nominative words");
+    require_eq(n::Frontend(n::russian(nominative)).normalize("1,1"), std::string("одной целой одной десятой"),
+        "requested genitive reaches both parts of a decimal");
     require_eq(frontend.normalize("1ч1мин1с"), std::string("один час одна минута одна секунда"),
         "Russian compound-duration seconds reuse counted-noun agreement");
     require_eq(frontend.normalize("١ч ٢мин ٣с"), std::string("один час две минуты три секунды"),
@@ -940,6 +938,93 @@ void test_russian() {
     try { n::EnglishNumberWords().number(value); }
     catch (const std::invalid_argument &) { unsupported = true; }
     require_eq(unsupported, true, "unsupported inflection cannot be silently ignored");
+}
+
+void test_russian_context() {
+    const n::Frontend frontend(n::russian());
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        // Percent.
+        {"5% и 1,5%", "пять процентов и одна целая пять десятых процента"}, {"21 %", "двадцать один процент"},
+        {"от 0,5% до 21%", "от нуля целых пяти десятых процента до двадцати одного процента"},
+        {"5%-й раствор", "пятипроцентный раствор"}, {"50%-ная скидка", "пятидесятипроцентная скидка"}, {"2,5%-ный", "2,5%-ный"},
+        {"между 5% и 10%", "между пятью процентами и десятью процентами"}, {"в 5% от суммы", "в пять процентов от суммы"},
+        // Clock times.
+        {"Работаем с 9:00 до 18:30.", "Работаем с девяти ноль ноль до восемнадцати тридцати."},
+        {"в 13:05", "в тринадцать ноль пять"}, {"к 10:30", "к десяти тридцати"}, {"счёт 21:15", "счёт двадцать один пятнадцать"},
+        {"10:15:30", "десять часов пятнадцать минут тридцать секунд"}, {"10:30 pm", "двадцать два тридцать"}, {"12:00 am", "ноль ноль ноль"},
+        {"24:30", "24:30"}, {"1:2", "1:2"},
+        {"в соотношении 1:2", "в соотношении один к двум"}, {"масштаб 1:50 000", "масштаб один к пятидесяти тысячам"},
+        {"масштаб 1:2,5", "масштаб 1:2,5"}, {"в 10:30 от вокзала", "в десять тридцать от вокзала"},
+        // Years and decades.
+        {"В 2026 году", "В две тысячи двадцать шестом году"}, {"к 2030 году", "к две тысячи тридцатому году"},
+        {"в 988 году", "в девятьсот восемьдесят восьмом году"}, {"за 2025 год", "за две тысячи двадцать пятый год"},
+        {"с 1995 по 2000 год", "с тысяча девятьсот девяносто пятого по двухтысячный год"},
+        {"в 2020 и 2021 годах", "в две тысячи двадцатом и две тысячи двадцать первом годах"},
+        {"с 22 года", "с двадцать второго года"}, {"за 22 года", "за двадцать два года"}, {"21 год", "двадцать один год"}, {"в 41 году", "в сорок первом году"},
+        {"в 2020–2022 годах", "в две тысячи двадцатом–две тысячи двадцать втором годах"},
+        {"до 1990 г.р.", "до одной тысячи девятисот девяноста г.р."}, {"весом до 1500 г. муки", "весом до одной тысячи пятисот г. муки"},
+        {"в 2026 г. компания", "в две тысячи двадцать шестом году компания"},
+        {"в январе 2026 г. Москва", "в январе две тысячи двадцать шестого года. Москва"},
+        {"2026 г.", "две тысячи двадцать шесть г."}, {"в 90-е годы", "в девяностые годы"}, {"в 90-х", "в девяностых"},
+        {"к 90-м", "к девяностым"}, {"начало 2000-х", "начало двухтысячных"}, {"1990-е", "тысяча девятьсот девяностые"},
+        // Ordinals and numerals with a written ending.
+        {"20-е число", "двадцатое число"}, {"30-е мая", "тридцатое мая"}, {"3-е место", "третье место"}, {"5-е классы", "пятые классы"},
+        {"3-я улица", "третья улица"}, {"1-ю главу", "первую главу"}, {"01-го сентября", "первого сентября"},
+        {"на 5-й этаж", "на пятый этаж"}, {"в 5-й школе", "в пятой школе"}, {"ученик 5-й школы", "ученик пятой школы"},
+        {"до 3-й главы", "до третьей главы"}, {"5-й городской больницы", "пятой городской больницы"},
+        {"в 5-й и 6-й школах", "в пятой и шестой школах"}, {"5-й и 9-й этажи", "пятый и девятый этажи"},
+        {"1-й бой.", "первый бой."}, {"5-й музей страны", "пятый музей страны"}, {"по 5-й авеню", "по пятой авеню"},
+        {"инвалиды 1-й и 3-й группы", "инвалиды первой и третьей группы"}, {"за 3-й четвертью", "за третьей четвертью"},
+        {"с 5-ю детьми", "с пятью детьми"}, {"20-е воскресенье", "двадцатое воскресенье"}, {"5-е числа", "пятые числа"},
+        {"в 5-м классе", "в пятом классе"}, {"стал 5-м", "стал пятым"}, {"в том самом 18-м году", "в том самом восемнадцатом году"},
+        {"2-х комнат", "двух комнат"}, {"22-х", "двадцати двух"}, {"5-х классов", "пятых классов"},
+        {"5-ти дней", "пяти дней"}, {"7-ми дней", "семи дней"}, {"3-ех", "трёх"}, {"5\u2011Й ЭТАЖ", "пятый ЭТАЖ"},
+        {"5-летний 5-ка 6-б GPT-5 COVID-19 5-АБВ 13-14-й", "5-летний 5-ка 6-б GPT-5 COVID-19 5-АБВ 13-14-й"},
+        {"123456789012-й", "123456789012-й"},
+        // Dates after a preposition.
+        {"с 5 по 10 мая", "с пятого по десятое мая"}, {"5 и 6 мая", "пятого и шестого мая"}, {"к 5 мая", "к пятому мая"},
+        {"между 5 мая и 6 мая", "между пятым мая и шестым мая"}, {"между 5 и 10 мая", "между пятым и десятым мая"},
+        {"перед 9 мая", "перед девятым мая"}, {"на 05.05.2026", "на пятое мая две тысячи двадцать шестого года"},
+        {"14 октября 26 года", "четырнадцатого октября двадцать шестого года"}, {"Сегодня 5 мая", "Сегодня пятого мая"},
+        // Case after a preposition.
+        {"С 10 до 12 часов", "С десяти до двенадцати часов"}, {"с 8 утра до 5 вечера", "с восьми утра до пяти вечера"},
+        {"от 2 до 5 км", "от двух до пяти километров"}, {"с 5 кг до 10 кг", "с пяти килограммов до десяти килограммов"},
+        {"в 5 км от города", "в пяти километрах от города"}, {"в 5 км", "в пять километров"},
+        {"к 1000 км", "к одной тысяче километров"}, {"за 1000 км", "за одну тысячу километров"},
+        {"через 1 мин", "через одну минуту"}, {"через 2 минуты", "через две минуты"},
+        {"в течение 1ч 30мин", "в течение одного часа тридцати минут"},
+        {"между 5 и 10 часами", "между пятью и десятью часами"}, {"при 5 °C", "при пяти градусах Цельсия"},
+        {"от -5°C до 21°C", "от минус пяти градусов Цельсия до двадцати одного градуса Цельсия"},
+        {"с 3 новыми друзьями", "с тремя новыми друзьями"}, {"с 2 сторон", "с двух сторон"}, {"с 1 стороны", "с одной стороны"},
+        {"от 21 книги", "от двадцати одной книги"}, {"в 3 крупных городах", "в трёх крупных городах"}, {"в 5 раз", "в пять раз"},
+        {"от 5–10 минут", "от пяти–десяти минут"}, {"с 3 его друзьями", "с тремя его друзьями"},
+        {"до 1,5 кг", "до одной целой пяти десятых килограмма"}, {"до 12,50 руб.", "до двенадцати рублей, пятидесяти копеек."},
+        {"к 21 руб.", "к двадцати одному рублю."}, {"от $5", "от пяти долларов"}, {"до 5 евро", "до пяти евро"},
+        {"из-за 2 ошибок", "из-за двух ошибок"}, {"до\u00a0" "12 часов", "до\u00a0двенадцати часов"},
+        // Without evidence for a case the reading does not change.
+        {"витамин С 5 таблеток", "витамин С пять таблеток"}, {"Ниже 5 советов", "Ниже пять советов"},
+        {"за 2 и более лет", "за два и более лет"}, {"за 2 такси", "за два такси"}, {"с 8000 случаев", "с восемь тысяч случаев"}, {"до (5)", "до (пять)"},
+        {"по 5 рублей", "по пять рублей"}, {"до\n5", "до\nпять"}, {"в 2026", "в две тысячи двадцать шесть"}
+    };
+    for (const auto & entry : cases) require_eq(frontend.normalize(entry.first), entry.second, "Russian context " + entry.first);
+    // The scan for a neighbouring word stays linear in the text.
+    const auto wide = "а" + std::string(200000, ' ') + "б";
+    require_eq(frontend.normalize(wide), wide, "Russian context keeps long whitespace");
+    n::RussianOptions requested;
+    requested.inflection.grammatical_case = n::GrammaticalCase::Dative;
+    require_eq(n::Frontend(n::russian(requested)).normalize("до 5 км"), std::string("до пяти километрам"),
+        "a requested case takes precedence over the preposition");
+    n::RussianOptions extra;
+    extra.extra_units.push_back({"дн", {"день", "дня", "дней"}, n::GrammaticalGender::Masculine});
+    extra.extra_units.push_back({"мс", {"миллисекунда", "миллисекунды", "миллисекунд"}, n::GrammaticalGender::Feminine});
+    require_eq(n::Frontend(n::russian(extra)).normalize("к 5 дн, к 5 мс, через 1 мс"),
+        std::string("к пять дней, к пяти миллисекундам, через одну миллисекунду"),
+        "extra units decline only when their forms follow a regular pattern");
+    n::Options decomposed;
+    decomposed.lexicon_form = n::UnicodeForm::NFD;
+    const auto input = n::normalize_unicode("до 3-й главы", n::UnicodeForm::NFD);
+    require_eq(n::normalize_unicode(n::Frontend(n::russian(), decomposed).normalize(input), n::UnicodeForm::NFC),
+        std::string("до третьей главы"), "written endings match decomposed input");
 }
 
 void test_korean() {
@@ -2689,7 +2774,7 @@ int main(int, char **) {
     engine::debug::configure_logging({true, std::nullopt});
     const auto start = std::chrono::steady_clock::now();
     try {
-        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_telephone_grouping(); test_minimal_preparation(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
+        test_flat_rule_batches(); test_syntax_aggregate_compatibility(); test_quantity_vocabulary(); test_spanish_money(); test_spanish_fractions(); test_french_fractions(); test_native_clocks(); test_spanish_dates(); test_turkish_numeral_suffixes(); test_corpus_parser_regressions(); test_language_pack_vocabulary(); test_original_normalization_pairs(); test_telephone_grouping(); test_minimal_preparation(); test_lexical_context_wrapper(); test_composite_unicode_compilation(); test_tts_audit_gaps(); test_pictograph_cleanup(); test_roman_contexts(); test_selection(); test_unicode_and_protection(); test_contract_errors(); test_reuse_and_custom_language(); test_languages(); test_iterative_calendar_time(); test_pipeline_phases(); test_lexicons(); test_number_words(); test_common_language_interface(); test_native_prose_lexicons(); test_vietnamese(); test_hindi(); test_arabic(); test_contraction_interpretation(); test_named_dates(); test_unicode_decimal_digits(); test_digit_grouping(); test_unicode_numeric_separators(); test_numeral_use(); test_czech(); test_hungarian(); test_french(); test_german(); test_italian(); test_dutch(); test_turkish(); test_paired_number_reading(); test_calendar_period_inference(); test_spanish(); test_korean(); test_russian(); test_russian_context(); test_shared_number_grammar(); test_english_class_selection(); test_cjk_class_selection(); test_inflect_normalization_cases(); test_hour_times_and_spelling(); test_rendering_rules(); test_shared_address_preservation(); test_electronic_readings(); test_structural_rules(); test_numeric_composition(); test_script_spacing(); test_prepared_protection(); test_prose_controls();
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "text_normalization_frontend_test passed\n";
         return 0;
