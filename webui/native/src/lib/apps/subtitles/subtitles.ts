@@ -105,6 +105,11 @@ export function joinSubtitleText(left: string, right: string): string {
   return `${a} ${b}`;
 }
 
+// Whether a cut at this position would divide a number such as 1,250,000, 3.14 or 12:30.
+function cutsNumber(text: string, position: number): boolean {
+  return /\d[.,:]?$/.test(text.slice(0, position)) && /^[.,:]?\d/.test(text.slice(position));
+}
+
 function splitTextIntoChunks(text: string, maxChars: number): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
@@ -117,7 +122,7 @@ function splitTextIntoChunks(text: string, maxChars: number): string[] {
     // Prefer sentence or clause boundary in the back half of the window.
     const minPrefer = Math.max(1, Math.floor(maxChars * 0.45));
     for (let i = maxChars; i >= minPrefer; i -= 1) {
-      if (/[.!?。！？；;，,]/.test(remaining[i - 1])) {
+      if (/[.!?。！？；;，,]/.test(remaining[i - 1]) && !cutsNumber(remaining, i)) {
         splitAt = i;
         break;
       }
@@ -131,9 +136,11 @@ function splitTextIntoChunks(text: string, maxChars: number): string[] {
         }
       }
     }
-    // Hard split for long CJK or unbroken tokens.
+    // Hard split for long CJK or unbroken tokens, before a number rather than inside it.
     if (splitAt <= 0) {
       splitAt = maxChars;
+      while (splitAt > 0 && cutsNumber(remaining, splitAt)) splitAt -= 1;
+      if (splitAt === 0) splitAt = maxChars;
     }
     const piece = remaining.slice(0, splitAt).trim();
     if (piece) chunks.push(piece);

@@ -142,6 +142,24 @@ import {
   console.log('PASS plain-text fallback timing distribution');
 }
 
+// 4b. Long lines are not split inside a number.
+{
+  const lines = (text, maxChars) => buildCuesFromTranscript({ text, timing: { audio_duration_ms: 8000 } },
+    { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text);
+  assert.deepEqual(lines('The new factory cost the company 1,250,000 dollars.', 42),
+    ['The new factory cost the company 1,250,000', 'dollars.']);
+  assert.deepEqual(lines('We now recommend version 3.14 to everyone.', 28), ['We now recommend version', '3.14 to everyone.']);
+  assert.deepEqual(lines('Die neue Halle kostet insgesamt 10.000,50 Euro netto.', 42),
+    ['Die neue Halle kostet insgesamt 10.000,50', 'Euro netto.']);
+  // Text without spaces is cut before the number.
+  assert.deepEqual(lines('新工厂的建设总共花费了大约1,250,000元比计划多了很多', 18), ['新工厂的建设总共花费了大约', '1,250,000元比计划多了很多']);
+  assert.deepEqual(lines('今天下午的会议12:30开始请大家准时', 10), ['今天下午的会议', '12:30开始请大家', '准时']);
+  // A number longer than the line is still cut, and a comma after a number is still a boundary.
+  assert.deepEqual(lines('1234567890123', 5), ['12345', '67890', '123']);
+  assert.deepEqual(lines('In the year 2024, prices went up again.', 28), ['In the year 2024,', 'prices went up again.']);
+  console.log('PASS long lines are not split inside a number');
+}
+
 // 5. Split at cursor (Enter) and no-op at boundaries.
 {
   const cues = [{ id: 'c1', start: 1, end: 5, text: 'Hello world' }];
