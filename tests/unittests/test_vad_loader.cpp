@@ -82,6 +82,26 @@ void test_bundled_models() {
     require(family_of(repo_path("assets/framework/models/silero_vad"), "silero_vad") == "silero_vad", "hint");
 }
 
+void test_silero_runs_on_cpu_for_a_host() {
+    // No machine has this device: a session that used the host's backend could not be created.
+    rt::SessionOptions host;
+    host.backend = {engine::core::BackendType::Vulkan, 9999, 8};
+    rt::ModelLoadRequest request;
+    request.model_path = kSilero;
+    const auto hosted = rt::load_vad_model(request);
+    for (const auto mode : {rt::RunMode::Offline, rt::RunMode::Streaming}) {
+        const auto session = hosted->create_task_session({rt::VoiceTaskKind::Vad, mode}, host);
+        require(session != nullptr && session->family() == "silero_vad", "Silero session for a GPU host");
+    }
+
+    // Loaded as a model of its own, it runs where the user asks.
+    const auto direct = rt::make_default_registry().load(request);
+    const auto error = error_of([&] {
+        (void)direct->create_task_session({rt::VoiceTaskKind::Vad, rt::RunMode::Offline}, host);
+    });
+    require(!error.empty(), "a direct Silero session ignored the requested backend");
+}
+
 void test_renamed_silero_file() {
     // The Silero-only loader accepted Silero weights under any file name.
     TempDir dir("audiocpp_vad_loader_renamed");
@@ -155,6 +175,7 @@ void test_standalone_embedded_vad() {
 int main() {
     const std::vector<std::pair<const char *, void (*)()>> tests = {
         {"bundled_models", test_bundled_models},
+        {"silero_runs_on_cpu_for_a_host", test_silero_runs_on_cpu_for_a_host},
         {"renamed_silero_file", test_renamed_silero_file},
         {"sibling_package_does_not_claim_file", test_sibling_package_does_not_claim_file},
         {"rejections", test_rejections},
