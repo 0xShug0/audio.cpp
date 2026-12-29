@@ -128,6 +128,7 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
     widths.reserve(words.size());
     size_t block_begin = 0;
     int64_t previous_start = 0;
+    int64_t block_end = 0;
 
     for (size_t i = 0; i < words.size(); ++i) {
         validate_word(words[i], previous_start);
@@ -143,29 +144,33 @@ std::vector<SubtitleBlock> build_subtitle_blocks(
         }
 
         if (i == block_begin) {
+            block_end = words[i].span.end_sample;
             continue;
         }
 
-        const bool gap_break = words[i].span.start_sample - words[i - 1].span.end_sample > max_gap_samples;
-        const bool duration_break = words[i].span.end_sample - words[block_begin].span.start_sample > max_block_samples;
+        const bool gap_break = words[i].span.start_sample - block_end > max_gap_samples;
+        const int64_t candidate_end = std::max(block_end, words[i].span.end_sample);
+        const bool duration_break = candidate_end - words[block_begin].span.start_sample > max_block_samples;
         const bool text_break = would_exceed_text_limit(repaired.empty() ? words : repaired, widths, block_begin, i + 1, options);
         if (!gap_break && !duration_break && !text_break) {
+            block_end = candidate_end;
             continue;
         }
 
         SubtitleBlock block;
         block.index = static_cast<int>(blocks.size()) + 1;
         block.span.start_sample = words[block_begin].span.start_sample;
-        block.span.end_sample = words[i - 1].span.end_sample;
+        block.span.end_sample = block_end;
         block.lines = wrap_words(repaired.empty() ? words : repaired, widths, block_begin, i, options.max_chars_per_line);
         blocks.push_back(std::move(block));
         block_begin = i;
+        block_end = words[i].span.end_sample;
     }
 
     SubtitleBlock block;
     block.index = static_cast<int>(blocks.size()) + 1;
     block.span.start_sample = words[block_begin].span.start_sample;
-    block.span.end_sample = words.back().span.end_sample;
+    block.span.end_sample = block_end;
     block.lines = wrap_words(repaired.empty() ? words : repaired, widths, block_begin, words.size(), options.max_chars_per_line);
     blocks.push_back(std::move(block));
     return blocks;

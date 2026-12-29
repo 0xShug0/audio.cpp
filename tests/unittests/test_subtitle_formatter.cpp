@@ -60,6 +60,20 @@ void test_repairs_malformed_word_bytes() {
                              "repaired word wraps as one character");
 }
 
+void test_overlapping_words_keep_the_full_block_span() {
+    engine::text::SubtitleFormatOptions options;
+    options.sample_rate = 1000;
+    options.max_gap_seconds = 0.25;
+    const std::vector<engine::runtime::WordTimestamp> words{
+        word("one", 0, 1000), word("two", 100, 200), word("three", 900, 950),
+        word("four", 1500, 2100), word("five", 1600, 1800),
+    };
+    const auto srt = engine::text::format_srt(words, options);
+    engine::test::require_eq(srt, std::string(
+        "1\n00:00:00,000 --> 00:00:01,000\none two three\n\n"
+        "2\n00:00:01,500 --> 00:00:02,100\nfour five\n\n"), "overlapping word timestamps");
+}
+
 void test_splits_on_large_gap() {
     engine::text::SubtitleFormatOptions options;
     options.sample_rate = 1000;
@@ -182,6 +196,7 @@ int main() {
     try {
         test_formats_srt_timecodes_and_text();
         test_repairs_malformed_word_bytes();
+        test_overlapping_words_keep_the_full_block_span();
         test_splits_on_large_gap();
         test_splits_on_duration();
         test_wraps_and_splits_by_line_budget();
