@@ -10,6 +10,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace engine::io::json {
+class Value;
+}
+
 namespace engine::community_models::pokka_tts {
 
 // Flow LM shape, written by tools/gguf/pokka_tts_convert.py from the checkpoint.
@@ -83,6 +87,13 @@ struct PokkaAssets {
     // Voice latents [frames, latent_dim] of a built-in preset, row-major.
     std::vector<float> voice_latents(const std::string & id) const;
 };
+
+// The "arch" and "vocos" objects of the package config.json. Both throw
+// std::runtime_error for shapes the graphs or the iSTFT cannot use.
+ArchConfig parse_arch_config(const io::json::Value & config);
+VocosConfig parse_vocos_config(const io::json::Value & config);
+void validate_arch_config(const ArchConfig & config);
+void validate_vocos_config(const VocosConfig & config);
 
 std::shared_ptr<const PokkaAssets> load_pokka_assets(const std::filesystem::path & model_path);
 

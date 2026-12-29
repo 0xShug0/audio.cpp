@@ -4,7 +4,9 @@
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/package.h"
 
+#include <cmath>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace engine::community_models::pokka_tts {
@@ -12,7 +14,57 @@ namespace json = engine::io::json;
 
 namespace {
 
-ArchConfig parse_arch(const json::Value & root) {
+void require_nonnegative(int64_t value, const char * label) {
+    if (value < 0) throw std::runtime_error(std::string("Pokka config: ") + label + " must be non-negative");
+}
+
+}  // namespace
+
+void validate_arch_config(const ArchConfig & a) {
+    for (const auto & [value, label] : {std::pair{a.d_model, "arch.d_model"}, {a.layers, "arch.num_layers"},
+             {a.heads, "arch.num_heads"}, {a.kv_heads, "arch.num_kv_heads"}, {a.head_dim, "arch.head_dim"},
+             {a.ff_dim, "arch.dim_feedforward"}, {a.vocab_rows, "arch.vocab_rows"}, {a.latent_dim, "arch.latent_dim"},
+             {a.flow_dim, "arch.flow_dim"}, {a.flow_depth, "arch.flow_depth"}}) {
+        io::require_positive(value, label);
+    }
+    io::require_positive(a.rope_theta, "arch.rope_theta");
+    io::require_positive(a.norm_eps, "arch.norm_eps");
+    io::require_positive(a.flow_eps, "arch.flow_eps");
+    if (a.heads * a.head_dim != a.d_model)
+        throw std::runtime_error("Pokka arch: num_heads * head_dim must equal d_model");
+    if (a.heads % a.kv_heads != 0) throw std::runtime_error("Pokka arch: num_heads must be a multiple of num_kv_heads");
+    // RoPE rotates adjacent channel pairs over the whole head.
+    if (a.head_dim % 2 != 0) throw std::runtime_error("Pokka arch: head_dim must be even");
+}
+
+void validate_vocos_config(const VocosConfig & v) {
+    for (const auto & [value, label] : {std::pair{v.in_dim, "vocos.in_dim"}, {v.dim, "vocos.dim"},
+             {v.layers, "vocos.num_layers"}, {v.mult, "vocos.mult"}, {v.pre_kernel, "vocos.pre_kernel_size"},
+             {v.kernel, "vocos.kernel_size"}, {v.upsample, "vocos.upsample_factor"}, {v.hop, "vocos.hop_length"},
+             {v.n_fft, "vocos.n_fft"}, {v.sample_rate, "vocos.sample_rate"}}) {
+        io::require_positive(value, label);
+    }
+    if (static_cast<int64_t>(v.block_right_pads.size()) != v.layers)
+        throw std::runtime_error("Pokka Vocos: block_right_pads must have one entry per block");
+    if (v.pre_right_pad < 0 || v.pre_right_pad >= v.pre_kernel)
+        throw std::runtime_error("Pokka Vocos: pre_right_pad must be in [0, pre_kernel_size)");
+    for (const auto pad : v.block_right_pads) {
+        if (pad < 0 || pad >= v.kernel) throw std::runtime_error("Pokka Vocos: block right pad must be in [0, kernel_size)");
+    }
+    if (!std::isfinite(v.log_mag_min) || !std::isfinite(v.log_mag_max) || v.log_mag_min >= v.log_mag_max)
+        throw std::runtime_error("Pokka Vocos: log_mag_min must be below log_mag_max");
+    // The head emits n_fft / 2 + 1 magnitudes and phases. The periodic Hann
+    // overlap-add envelope is constant (3/8 n_fft / hop) only from 3 frames per window.
+    if (v.n_fft % 2 != 0) throw std::runtime_error("Pokka Vocos: n_fft must be even");
+    if (v.n_fft % v.hop != 0 || v.n_fft / v.hop < 3)
+        throw std::runtime_error("Pokka Vocos: n_fft must be a multiple of hop_length, at least 3 hops");
+    // Dropping the lookahead must leave rows * hop samples in the overlap-add buffer.
+    require_nonnegative(v.istft_lookahead_hops, "vocos.istft_lookahead_hops");
+    if ((v.istft_lookahead_hops + 1) * v.hop > v.n_fft)
+        throw std::runtime_error("Pokka Vocos: (istft_lookahead_hops + 1) * hop_length must not exceed n_fft");
+}
+
+ArchConfig parse_arch_config(const json::Value & root) {
     const auto & a = root.require("arch");
     ArchConfig out;
     out.d_model = json::require_i64(a, "d_model");
@@ -28,18 +80,11 @@ ArchConfig parse_arch(const json::Value & root) {
     out.rope_theta = json::optional_f32(a, "rope_theta", out.rope_theta);
     out.norm_eps = json::optional_f32(a, "norm_eps", out.norm_eps);
     out.flow_eps = json::optional_f32(a, "flow_eps", out.flow_eps);
-    for (const auto & [value, label] : {std::pair{out.d_model, "arch.d_model"}, {out.layers, "arch.num_layers"},
-             {out.heads, "arch.num_heads"}, {out.kv_heads, "arch.num_kv_heads"}, {out.head_dim, "arch.head_dim"},
-             {out.ff_dim, "arch.dim_feedforward"}, {out.latent_dim, "arch.latent_dim"},
-             {out.flow_dim, "arch.flow_dim"}, {out.flow_depth, "arch.flow_depth"}}) {
-        io::require_positive(value, label);
-    }
-    if (out.heads * out.head_dim != out.d_model || out.heads % out.kv_heads != 0 || out.layers < 2)
-        throw std::runtime_error("Pokka arch: heads * head_dim must equal d_model and heads must divide by kv_heads");
+    validate_arch_config(out);
     return out;
 }
 
-VocosConfig parse_vocos(const json::Value & root) {
+VocosConfig parse_vocos_config(const json::Value & root) {
     const auto & v = root.require("vocos");
     VocosConfig out;
     out.in_dim = json::require_i64(v, "in_dim");
@@ -57,19 +102,9 @@ VocosConfig parse_vocos(const json::Value & root) {
     out.pre_right_pad = json::require_i64(v, "pre_right_pad");
     out.block_right_pads = json::require_i64_array(v, "block_right_pads");
     out.istft_lookahead_hops = json::require_i64(v, "istft_lookahead_hops");
-    if (static_cast<int64_t>(out.block_right_pads.size()) != out.layers)
-        throw std::runtime_error("Pokka Vocos: block_right_pads must have one entry per block");
-    if (out.pre_right_pad < 0 || out.pre_right_pad >= out.pre_kernel)
-        throw std::runtime_error("Pokka Vocos: pre_right_pad must be in [0, pre_kernel_size)");
-    for (const auto pad : out.block_right_pads) {
-        if (pad < 0 || pad >= out.kernel) throw std::runtime_error("Pokka Vocos: block right pad out of range");
-    }
-    if (out.n_fft % out.hop != 0 || out.n_fft % 2 != 0)
-        throw std::runtime_error("Pokka Vocos: n_fft must be even and a multiple of hop_length");
+    validate_vocos_config(out);
     return out;
 }
-
-}  // namespace
 
 std::vector<float> PokkaAssets::voice_latents(const std::string & id) const {
     for (const auto & voice : voices) {
@@ -87,8 +122,8 @@ std::shared_ptr<const PokkaAssets> load_pokka_assets(const std::filesystem::path
     if (json::require_string(root, "model_type") != "pokka")
         throw std::runtime_error("pokka_tts expects config.json model_type pokka");
     out->variant = json::require_string(root, "variant");
-    out->arch = parse_arch(root);
-    out->vocos = parse_vocos(root);
+    out->arch = parse_arch_config(root);
+    out->vocos = parse_vocos_config(root);
     if (out->vocos.in_dim != out->arch.latent_dim)
         throw std::runtime_error("Pokka Vocos input width does not match the latent width");
 
@@ -100,6 +135,11 @@ std::shared_ptr<const PokkaAssets> load_pokka_assets(const std::filesystem::path
     out->defaults.steps_after_eos = json::require_i64(d, "steps_after_eos");
     out->defaults.max_tokens_per_chunk = json::require_i64(d, "max_tokens_per_chunk");
     out->defaults.chunk_pause_seconds = json::require_f32(d, "chunk_pause_seconds");
+    io::require_nonnegative(out->defaults.temperature, "defaults.temperature");
+    require_nonnegative(out->defaults.min_steps_before_eos, "defaults.min_steps_before_eos");
+    require_nonnegative(out->defaults.steps_after_eos, "defaults.steps_after_eos");
+    io::require_positive(out->defaults.max_tokens_per_chunk, "defaults.max_tokens_per_chunk");
+    io::require_nonnegative(out->defaults.chunk_pause_seconds, "defaults.chunk_pause_seconds");
 
     const auto & f = root.require("frontend");
     out->lang_en_token = static_cast<int32_t>(json::require_i64(f.require("lang_token_ids"), "en"));
@@ -113,6 +153,7 @@ std::shared_ptr<const PokkaAssets> load_pokka_assets(const std::filesystem::path
     for (const auto & voice : voices.require("voices").as_array()) {
         out->voices.push_back({json::require_string(voice, "id"), json::optional_string(voice, "variety", ""),
                                json::require_i64(voice, "voice_frames")});
+        io::require_positive(out->voices.back().frames, "voices.voice_frames");
     }
     out->default_voice = json::require_string(voices, "default");
     if (const auto * by_variety = voices.find("default_by_variety"); by_variety != nullptr) {

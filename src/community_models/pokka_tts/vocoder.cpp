@@ -173,10 +173,12 @@ struct Vocoder::Impl {
         : assets(std::move(source_assets)), execution(context), weights(load_weights(*assets, context, storage)) {
         const auto n_fft = assets->vocos.n_fft;
         window.resize(static_cast<size_t>(n_fft));
-        // Periodic Hann, scaled by 1 / 1.5 (the hop-240 overlap-add gain of upstream's synthesis window).
+        // Periodic Hann divided by the squared-window overlap-add envelope, 3/8 n_fft / hop
+        // (1.5 for Pokka's 960/240). The asset loader checks n_fft >= 3 hops.
+        const double envelope = 0.375 * static_cast<double>(n_fft) / static_cast<double>(assets->vocos.hop);
         for (int64_t i = 0; i < n_fft; ++i) {
             const double phase = 2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n_fft);
-            window[static_cast<size_t>(i)] = static_cast<float>((0.5 - 0.5 * std::cos(phase)) / 1.5);
+            window[static_cast<size_t>(i)] = static_cast<float>((0.5 - 0.5 * std::cos(phase)) / envelope);
         }
     }
 
