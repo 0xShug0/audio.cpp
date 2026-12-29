@@ -300,6 +300,35 @@ void mixed_batch_seed_restoration(const std::filesystem::path & root) {
     require(record->prepared == record->executed, "workflow cannot retain middle item's prepared seed");
 }
 
+void workflow_output_failures(const std::filesystem::path & root) {
+    using namespace minitts::app;
+    rt::ModelRegistry registry;
+    WorkflowRunOptions options;
+    options.workflow_path = root / "subtitles.json";
+    options.output_dir = root / "subtitles";
+    std::ofstream(root / "words.json") << R"([{"word":"hello","start_sample":0,"end_sample":500}])";
+    std::ofstream(options.workflow_path) << R"({"steps":[
+        {"id":"srt","type":"format_subtitles","words":"words.json","format":"srt",
+         "sample_rate":1000,"output":"${out_dir}/captions.srt"}]})";
+
+    const auto captions = options.output_dir / "captions.srt";
+    const auto manifest = options.output_dir / "workflow_manifest.json";
+    for (const auto & path : {captions, manifest}) {
+        std::filesystem::create_directories(path);
+        bool rejected = false;
+        try {
+            run_json_workflow(registry, options);
+        } catch (const std::runtime_error & error) {
+            rejected = std::string(error.what()).find(path.filename().string()) != std::string::npos;
+        }
+        require(rejected, "workflow must report the unwritable output path");
+        std::filesystem::remove(path);
+    }
+    run_json_workflow(registry, options);
+    require(std::filesystem::file_size(captions) > 0, "workflow wrote subtitles");
+    require(std::filesystem::file_size(manifest) > 0, "workflow wrote manifest");
+}
+
 void workflow_custom_handlers(const std::filesystem::path & root) {
     using namespace minitts::app;
     WorkflowRunOptions options;
@@ -550,6 +579,7 @@ int main(int argc, char ** argv) {
             workflow_loops_and_recipe_stream(root);
             workflow_session_reuse(root);
             workflow_custom_handlers(root);
+            workflow_output_failures(root);
             workflow_bounded_batches(root);
         }
         mixed_batch_seed_restoration(root);
