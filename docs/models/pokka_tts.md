@@ -31,7 +31,7 @@ audiocpp_cli --task tts --family pokka_tts \
   --out fox.wav --metrics
 ```
 
-Use `--backend cuda` for a CUDA build. Long text is split into sentence chunks of up to 240 code points, and each chunk is generated separately with a 0.22 s pause between chunks. A chunk that still encodes to more than 280 model tokens is split again.
+Use `--backend cuda` for a CUDA build. Long text is split into sentence chunks of up to 240 code points by the shared text chunker, and each chunk is generated separately with a 0.22 s pause between chunks. A chunk that encodes to more than 280 model tokens, upstream's chunk budget, is cut between words at the last sentence end or clause break that fits; a single word over the budget is cut between characters. Every chunk fits the budget, and inline pronunciations are never cut.
 
 ## Voices
 
@@ -58,7 +58,7 @@ The package carries upstream's `voices/ATTRIBUTION.md` with the source recording
 | Option | Default | Meaning |
 |---|---|---|
 | `voice_id` | Per language | Built-in voice id. |
-| `language` | `en` | `en`, `en-US`, `en-GB` or `en-AU` (case-insensitive). A variety adds its variety token; `en-GB` and `en-AU` use the UK lexicon. Falls back to `--language`. |
+| `language` | `en` | `en`, `en-US`, `en-GB` or `en-AU`, resolved with the shared language map (`en_gb`, `EN-GB` and `english` also work). A variety adds its variety token; `en-GB` and `en-AU` use the UK lexicon. Falls back to `--language`. |
 | `temperature` | `0.25` | Flow noise temperature. The noise standard deviation is its square root. `0` is deterministic. |
 | `seed` | `470` | Seed of the first chunk; chunk `i` uses `seed + i`. The noise generator matches upstream, so a seed gives the same audio as the reference runtime. |
 | `max_frames` | `0` | Frame cap per chunk (80 ms each). `0` uses `clamp(4 * tokens + 20, 32, 300)`. |
@@ -73,20 +73,18 @@ Session option `pokka_tts.weight_type` (`native`, `f32`, `f16`, `bf16`, `q8_0`) 
 
 English text goes through Unicode NFC and the shared English text normalizer. Words found in the misaki lexicon become phoneme tokens. Other text stays as byte-level BPE, as in upstream. Inline pronunciations use upstream's syntax: `[tomato](/təmˈAtO/)`.
 
-Two parts of upstream's frontend are not ported yet:
+The frontend has four stages: lexicon loading, lexical resolution (inline pronunciations, then 3- and 2-word phrases, then words with upstream's contraction and compound rules), phoneme conversion to `<en:X>` tokens, and token emission.
 
-- The part-of-speech tagger (`en_pos.bin.gz`). Words whose pronunciation depends on the tag, such as "read" or "live", stay as BPE. This is what upstream does when the tagger asset is missing. On a 25-sentence check, 21 match upstream's token ids exactly without the tagger, and 17 with it.
-- intone's English normalizer. Numbers, dates, abbreviations and acronyms can be written out differently, for example "Dr." stays as is instead of "Doctor", and "FBI" is not spelled out.
+On a 25-sentence check, 21 sentences match upstream's token ids exactly, for `en`, `en-US`, `en-GB` and `en-AU`. The other 4 differ in normalization: upstream normalizes with intone, so some dates, abbreviations, times and acronyms are written out differently (for example "Dr." and "FBI"). Upstream's part-of-speech tagger (`en_pos.bin.gz`) is not ported. Words whose pronunciation depends on the tag, such as "read" or "live", stay as BPE, which is what upstream does when the tagger asset is missing.
 
 ## Validation
 
-`tests/pokka_tts/reference.py` is a NumPy F32 reimplementation of upstream's runtime. Its waveform matches upstream `pokka-tts` 1.2.0 to 4.9e-5 max abs on the sentence above. `pokka_tts_parity_probe` runs the same stages and `tests/pokka_tts/compare.py` compares them (max abs, F32 package, RTX 4050 Laptop and 8 CPU threads):
+`tests/pokka_tts/reference.py` is a NumPy F32 reimplementation of upstream's runtime. Its waveform matches upstream `pokka-tts` 1.2.0 to 4.9e-5 max abs on the sentence above. `pokka_tts_parity_probe` runs the same stages and `tests/pokka_tts/compare.py` compares them (max abs, F32 package, RTX 4050 Laptop and 8 CPU threads). The probe drives the flow LM step by step for reference noise and per-frame values, and checks that the production path reproduces its waveform with seeded noise.
 
 | Stage | CPU | CUDA (`NVIDIA_TF32_OVERRIDE=0`) | CUDA (default TF32) |
 |---|---:|---:|---:|
 | Frontend token ids | exact | exact | exact |
 | EOS logits, 37 frames | 7.6e-6 | 6.7e-6 | 5.3e-3 |
-| Backbone output `[37, 640]` | 4.1e-6 | 5.2e-6 | 4.6e-3 |
 | Latents `[37, 32]` | 7.8e-6 | 8.3e-6 | 7.5e-3 |
 | Vocos on reference latents | 3.9e-6 | 1.4e-6 | 6.2e-3 |
 | Waveform, 71,040 samples | 4.0e-5 | 1.4e-4 | 3.4e-2 |
@@ -114,11 +112,26 @@ python3 tests/pokka_tts/compare.py --ref-dir ref --prefix out/cpu
 
 | Input | Package | CPU RTF | CUDA RTF |
 |---|---|---:|---:|
-| 1 sentence, 3.0 s audio | F32 | 0.19 | 0.09 |
-| 951 characters, 6 chunks, 61 s audio | F32 | 0.165 | 0.041 |
-| 951 characters, 6 chunks, 62 s audio | Q8_0 | 0.107 | 0.025 |
+| 1 sentence, 3.0 s audio, first request | F32 | 0.18 | 0.08 |
+| 951 characters, 6 chunks, 61 s audio | F32 | 0.17 | 0.041 |
+| 951 characters, 6 chunks, 62 s audio | Q8_0 | 0.101 | 0.025 |
+| 6,026 characters, 34 chunks, 379 s audio | F32 | 0.169 | 0.038 |
 
-Over six repeated requests, device memory in use stays flat from the second request on: 1,570 MiB for F32 and 1,310 MiB for Q8_0, measured for the whole device. Peak host RSS is 772 MB for F32 on CPU.
+The last row is the shared long-form text (`voxtral_tts_longform` in `tools/audiocpp_cli/audiocpp_cli_longform_tts_clone_cases.json`) in one `--request-sequence` session, between two copies of a short request. The largest chunk has 210 tokens. Peak host RSS is 813 MB on CPU and 641 MB with CUDA. The two short requests give byte-identical WAVs on CPU. On CUDA they differ slightly (9.9e-3 max abs), because the graphs grew for the long chunks and the matrix products run with other shapes; repeated requests of one size are byte-identical. Graphs only grow, so on CPU a short request after a long one also runs slower (0.36 s before, 0.75 s after).
+
+Over six repeated requests, device memory in use stays flat after the first: 1,574 MiB for F32 and 1,314 MiB for Q8_0, measured for the whole device. Each request after the first takes 0.114 s (F32) and 0.069 s (Q8_0) on CUDA. Peak host RSS for the 951-character text is 782 MB for F32 on CPU.
+
+## Implementation
+
+Weights are bound with `modules::binding` into typed module weights at load time. The flow LM uses `RMSNormModule`, `LinearModule`, `RoPEModule`, `GatedFeedForwardModule` (packed `[gate | up]` SwiGLU) and `TimedConditionedFlowMLPModule`. Vocos uses `Conv1dModule`, `DepthwiseConv1dModule`, `LayerNormModule`, `LinearModule` and `FeedForwardModule`. Both graphs live in session-owned `PreparedGraph`s with a persistent KV cache, reused across frames, chunks and requests. Each frame reads back only the next latent and the EOS logit. The speaker prefix rows are computed once per voice and session.
+
+Model-local parts:
+
+- Attention: the prefix-LM mask (bidirectional over voice and text, causal over frames), the per-head value residual from layer 0 and the sigmoid output gate.
+- Prefix assembly on the host, as upstream does: voice rows and embedding rows go into one bucketed input.
+- Causal Vocos padding (per-block right pads) and the iSTFT head on the host.
+- The Misaki lexicon resolution. The shared `PronunciationLexicon` splits words on whitespace and looks up one key form; Pokka needs upstream's Latin-run segmentation, exact-then-lowercase lookup with `'s`/`'ll`/`'d`/`'ve` peeling, 2- and 3-word phrases and BPE for unknown words to reproduce its token ids.
+- The token-budget split after the shared chunker, since the shared chunker measures code points and Pokka's budget is in tokens.
 
 ## Limitations
 
