@@ -235,7 +235,8 @@ void write_wav(
     // written here also leave the process.
     const uint32_t fmt_size = is_float ? 18U : 16U;
     const uint32_t fact_bytes = is_float ? 12U : 0U;
-    const uint32_t riff_size = 4U + (8U + fmt_size) + fact_bytes + (8U + data_bytes);
+    const uint32_t padding = data_bytes % 2U;
+    const uint32_t riff_size = 4U + (8U + fmt_size) + fact_bytes + (8U + data_bytes) + padding;
 
     out.write("RIFF", 4);
     write_scalar(out, riff_size);
@@ -350,6 +351,9 @@ void write_wav(
     }
     if (used > 0) {
         out.write(block.data(), static_cast<std::streamsize>(used));
+    }
+    if (padding != 0) {
+        out.put('\0');
     }
     if (!out) {
         throw std::runtime_error("failed to write WAV output");
