@@ -63,9 +63,9 @@ offline and streaming. The residual comes from FP32 FFT rounding and matmul
 summation order. `fast8` uses dequantized weights with Q/DQ convolution and
 projection activations plus dynamic uint8 LSTM activation quantization. On an
 8000-sample 8 kHz synthetic WAV with two silent hops, offline and streaming give
-max |Δ| 0.0100436034, RMSE 0.00165184762 and correlation 0.992439925964. Without
-the silent gap they give max |Δ| 0.00935918093, RMSE 0.00165203144 and
-correlation 0.992118006863. The residual is dominated by ONNX Runtime's AVX2
+max |Δ| 0.0100436034, RMSE 0.00165187928 and correlation 0.992439633670. Without
+the silent gap they give max |Δ| 0.00935918093, RMSE 0.0016520631 and
+correlation 0.992117702607. The residual is dominated by ONNX Runtime's AVX2
 U8xS8 QGEMM int16 pair saturation; native uses full integer-equivalent
 accumulation. The script fails when max absolute difference exceeds `--tolerance`
 (default `1e-5` for 48 kHz models, `0.02` for `fast8`); RMSE and correlation are

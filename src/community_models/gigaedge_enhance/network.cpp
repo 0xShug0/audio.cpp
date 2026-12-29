@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -68,11 +69,22 @@ void fast8_dynamic_quantize_u8_cpu(ggml_tensor * dst, const ggml_tensor * src, i
     }
 }
 
-void fast8_round_half_even_cpu(ggml_tensor * dst, const ggml_tensor * src, int ith, int, void *) {
+struct Fast8FakeQuantParams {
+    float scale;
+    int zero_point;
+};
+
+void fast8_fake_quant_fixed_cpu(ggml_tensor * dst, const ggml_tensor * src, int ith, int, void * userdata) {
     if (ith != 0 || src->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) return;
+    const auto * params = static_cast<const Fast8FakeQuantParams *>(userdata);
     const auto * input = static_cast<const float *>(src->data);
     auto * output = static_cast<float *>(dst->data);
-    for (int64_t i = 0; i < ggml_nelements(src); ++i) output[i] = std::nearbyintf(input[i]);
+    const float low = static_cast<float>(-params->zero_point);
+    const float high = static_cast<float>(255 - params->zero_point);
+    for (int64_t i = 0; i < ggml_nelements(src); ++i) {
+        const float rounded = std::min(high, std::max(low, std::nearbyintf(input[i] / params->scale)));
+        output[i] = static_cast<float>(static_cast<int>(rounded)) * params->scale;
+    }
 }
 
 class Graph {
@@ -502,12 +514,10 @@ private:
     }
 
     TensorValue fake_quant_fixed(TensorValue value, float scale, int zero_point) {
-        auto scaled = cont(scale_bias(value, 1.0f / scale, 0.0f));
-        auto rounded = tv(ggml_map_custom1(ctx_.ggml, scaled.tensor,
-            fast8_round_half_even_cpu, 1, nullptr), scaled.shape);
-        auto shifted = scale_bias(rounded, 1.0f, static_cast<float>(zero_point));
-        auto clamped = clamp_value(shifted, 0.0f, 255.0f);
-        return scale_bias(clamped, scale, -static_cast<float>(zero_point) * scale);
+        auto contiguous = cont(value);
+        auto & params = fake_quant_params_.emplace_back(Fast8FakeQuantParams{scale, zero_point});
+        return tv(ggml_map_custom1(ctx_.ggml, contiguous.tensor,
+            fast8_fake_quant_fixed_cpu, 1, &params), value.shape);
     }
 
     TensorValue dynamic_quantize_u8(TensorValue value) {
@@ -638,6 +648,7 @@ private:
     ggml_tensor * input_ = nullptr;
     std::vector<TensorValue> outputs_;
     std::vector<ggml_tensor *> updates_;
+    std::deque<Fast8FakeQuantParams> fake_quant_params_;
 };
 
 }  // namespace

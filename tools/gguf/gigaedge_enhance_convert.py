@@ -498,6 +498,23 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
                 int(_attribute(node, "axis", 0)) != axis):
             raise ValueError(f"unsupported fast8 concat topology: {output_name}")
 
+    expected_history_links = (
+        ("/Slice_output_0", "Slice", "prev_fb_conv1_buf_in"),
+        ("/Slice_1_output_0", "Slice", "prev_fb_conv3_buf_in"),
+        ("/Reshape_output_0", "Reshape", "/Slice_output_0"),
+        ("/Reshape_1_output_0", "Reshape", "/Slice_1_output_0"),
+        ("/Slice_2_output_0", "Slice", "/Concat_output_0"),
+        ("/Reshape_3_output_0", "Reshape", "/Slice_2_output_0"),
+        ("/Slice_4_output_0", "Slice", "/Concat_1_output_0"),
+        ("/Reshape_6_output_0", "Reshape", "/Slice_4_output_0"),
+        ("cur_fb_conv1_buf_out", "Pad", "/Reshape_3_output_0"),
+        ("cur_fb_conv3_buf_out", "Pad", "/Reshape_6_output_0"),
+    )
+    for output_name, op_type, input_name in expected_history_links:
+        node = graph.producers.get(output_name)
+        if node is None or node.op_type != op_type or not node.input or node.input[0] != input_name:
+            raise ValueError(f"unsupported fast8 history topology: {output_name}")
+
     input_values = {value.name: value for value in graph.graph.input}
     required_inputs = (
         "noisy_mag_in", "prev_fb_h_in", "prev_fb_c_in",
@@ -521,6 +538,17 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
 
     def use(*names):
         used.update(name for name in names if name in values)
+
+    def require_matching_dequant(node, scale_name: str, zero_name: str, label: str):
+        if node is None or node.op_type != "DequantizeLinear" or len(node.input) != 3:
+            raise ValueError(f"missing fast8 {label} DequantizeLinear")
+        scale = values.get(node.input[1])
+        zero = values.get(node.input[2])
+        expected_scale = values.get(scale_name)
+        expected_zero = values.get(zero_name)
+        if (scale is None or zero is None or expected_scale is None or expected_zero is None or
+                not np.array_equal(scale, expected_scale) or not np.array_equal(zero, expected_zero)):
+            raise ValueError(f"fast8 {label} DequantizeLinear parameters do not match QuantizeLinear")
 
     def add(name: str, value, source: str, transform: str, source_shape=None):
         _add_tensor(
@@ -554,6 +582,7 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
             add(name, values[name], name, "unchanged F32 LayerNormalization parameter")
 
     convolutions = []
+    conv_nodes = {}
     for node in nodes:
         if node.op_type != "QLinearConv":
             continue
@@ -580,8 +609,9 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
             raise ValueError(f"invalid quantized convolution bias at {node.name}")
         bias = _fast8_dequantize(bias_q, x_scale * w_scale, np.zeros_like(bias_q), axis=0)
         prefix = node.name.strip("/").split("/")[0]
-        if prefix in {"aligner", "fb_model", "sequence_model"}:
+        if prefix in {"aligner", "fb_model", "sequence_model"} or prefix in conv_nodes:
             raise ValueError(f"unexpected fast8 convolution name {node.name}")
+        conv_nodes[prefix] = node
         add(f"{prefix}.weight", weight[..., 0] if weight.shape[-1] == 1 else weight,
             w_name, "dequantize int8 per-output-channel weight; squeeze kernel=1 when present")
         add(f"{prefix}.bias", bias, b_name,
@@ -599,8 +629,18 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
             "output_scale": _fast8_json(values[ys_name]),
             "output_zero_point": _fast8_json(values[yz_name]),
         })
-    if len(convolutions) != 13:
+    expected_conv_names = {
+        "conv1", "conv2", "conv1_1", "conv2_1", "conv1_2", "conv2_2",
+        "conv1_3", "conv2_3", "conv1_4", "conv2_4", "conv1_5", "conv2_5", "final",
+    }
+    if len(convolutions) != 13 or set(conv_nodes) != expected_conv_names:
         raise ValueError(f"expected 13 fast8 QLinearConv nodes, found {len(convolutions)}")
+    for prefix, conv_node in conv_nodes.items():
+        for consumer, _ in graph.consumers.get(conv_node.output[0], []):
+            if consumer.op_type == "DequantizeLinear":
+                require_matching_dequant(consumer, conv_node.input[6], conv_node.input[7], f"{prefix} output")
+    require_matching_dequant(graph.producers.get("predicted_mask_out"),
+        conv_nodes["final"].input[6], conv_nodes["final"].input[7], "final graph output")
 
     matmuls = [node for node in nodes if node.op_type == "MatMulIntegerToFloat"]
     if len(matmuls) != 1 or len(matmuls[0].input) != 6:
@@ -637,6 +677,7 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
     if len(output_dq) != 1:
         raise ValueError("cannot identify fast8 projection output DequantizeLinear")
     output_dq = output_dq[0]
+    require_matching_dequant(output_dq, output_q.input[1], output_q.input[2], "projection output")
     use(output_q.input[1], output_q.input[2], output_dq.input[1], output_dq.input[2])
     projection_metadata = {
         "input_scale": _fast8_json(values[a_scale_name]),

@@ -149,14 +149,15 @@ as an algorithm/reference source and keep model-specific logic local to this fam
 - [x] Phase 3 fast8 support and quantization-drift evidence:
   - Done: fast8 converter (`quality48`/`hybrid48` unchanged), F32-dequantized weights with
     embedded Q/DQ, projection and DynamicQuantizeLSTM metadata; converter validates the
-    Hub export's concat order and 13-convolution topology.
+    Hub export's concat/history-slice order, Q/DQ parameter consistency, 13-convolution
+    topology and final output dequantization.
   - Done: native fast8 graph, grouped convolutions, two-layer LSTM with dynamic uint8
     activation quantization, two causal history branches, magnitude-cap-one mask,
-    `skip_zeroed_chunks`, flush semantics and per-session state; round-half-even Q/DQ and
-    dynamic quantization use CPU custom ops.
+    `skip_zeroed_chunks`, flush semantics and per-session state; half-to-even Q/DQ and
+    dynamic quantization use CPU custom ops with exact float division.
   - Done: fixed-fixture parity (8000 samples, 8 kHz, two silent hops): offline and streaming
-    max |Δ| 0.0100436034, RMSE 0.00165184762, correlation 0.992439925964 with default
-    fast8 tolerance 0.02; without the silent gap: max |Δ| 0.00935918093, RMSE 0.00165203144.
+    max |Δ| 0.0100436034, RMSE 0.00165187928, correlation 0.992439633670 with default
+    fast8 tolerance 0.02; without the silent gap: max |Δ| 0.00935918093, RMSE 0.0016520631.
     The residual is ORT AVX2 U8xS8 QGEMM int16 pair saturation versus native full accumulation.
   - Checked manually: shared 48 kHz ONNX vs TFLite exports agree within 2.1e-7 max |Δ|
     (offline max 1.79e-7) on the synthetic fixture using a temporary `ai-edge-litert`

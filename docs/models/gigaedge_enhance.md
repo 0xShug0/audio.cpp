@@ -131,7 +131,7 @@ The native CLI and the reference are compared on fixed synthetic fixtures by
 |---|---|---|---|---|
 | `quality48` offline / streaming | 4800 samples, 48 kHz | 1.12e-6 | 1.76e-7 | 1.0 |
 | `hybrid48` offline / streaming | 4800 samples, 48 kHz | 9.46e-7 | 1.02e-7 | 1.0 |
-| `fast8` offline / streaming | 8000 samples, 8 kHz, two silent hops | 0.0100436034 | 0.00165184762 | 0.992439925964 |
+| `fast8` offline / streaming | 8000 samples, 8 kHz, two silent hops | 0.0100436034 | 0.00165187928 | 0.992439633670 |
 
 The 48 kHz residual is FP32 FFT rounding and matmul summation order. `fast8` additionally
 uses dynamic uint8 activation quantization for LSTM inputs/hidden state and fixed Q/DQ for
@@ -140,7 +140,7 @@ ONNX Runtime's AVX2 U8xS8 QGEMM saturates adjacent int8 products to signed 16-bi
 int32 accumulation, while the native runtime emulates the same quantization parameters with
 full integer-equivalent accumulation, so the output is tolerance-based rather than bit-exact.
 On the same 8000-sample WAV without a silent gap the difference is max |Δ| 0.00935918093,
-RMSE 0.00165203144, correlation 0.992118006863. The CTest fast8 parity case uses two silent
+RMSE 0.0016520631, correlation 0.992117702607. The CTest fast8 parity case uses two silent
 input hops to exercise the `skip_zeroed_chunks` bypass. The streaming session
 returns delay-compensated audio trimmed to the input length; warm-up hops and the final
 zero-context flush are consumed internally, and the CLI emits hop-sized pieces as input
@@ -156,10 +156,11 @@ first mel frame, previous gamma 1) and all states are reset between requests. A 
 concurrency test creates two offline sessions from one loaded model in parallel and
 checks finite, identical output for both the 48 kHz and `fast8` checkpoints; malformed
 GGUFs with context length above 64, an unsupported generator topology or a reversed
-`fast8` branch order are rejected before graph construction. A temporary `ai-edge-litert`
-comparison of the shipped 48 kHz TFLite and ONNX exports agreed within 2.1e-7 max |Δ| on
-the synthetic fixture (offline max 1.79e-7); TFLite execution is not part of the native
-runtime or CI tests.
+`fast8` branch order are rejected before graph construction; the converter also rejects
+mismatched activation Q/DQ parameters and swapped history-buffer slices. A temporary
+`ai-edge-litert` comparison of the shipped 48 kHz TFLite and ONNX exports agreed within
+2.1e-7 max |Δ| on the synthetic fixture (offline max 1.79e-7); TFLite execution is not part
+of the native runtime or CI tests.
 
 CLI, HTTP server (`/v1/tasks/run`) and C API smoke passes were run for all three GGUF
 checkpoints. A 16 kHz stereo input with the shared-library SOXR dependency disabled fell
