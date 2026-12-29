@@ -1115,6 +1115,7 @@ The Russian pack reads a numeral together with the words around it:
 | A calendar year before a singular form of `год`, a four-digit year before any form, or `г.` after a preposition or a month | `к 2030 году` → `к две тысячи тридцатому году`; `в 2026 г.` → `в две тысячи двадцать шестом году.` |
 | A date after a preposition, a range of days | `по 5 мая` → `по пятое мая`; `с 5 по 10 мая` → `с пятого по десятое мая` |
 | A written ending of an ordinal, a decade or a numeral | `в 5-й школе` → `в пятой школе`; `90-х` → `девяностых`; `5-ти` → `пяти`; `5%-й` → `пятипроцентный` |
+| A commonly counted noun after a numeral in 1 or 2 | `21 книга` → `двадцать одна книга`; `2 недели` → `две недели`; `1 окно` → `одно окно` |
 | Clock times, and `1:2` after a word such as `соотношение` | `к 9:05` → `к девяти ноль пяти`; `в соотношении 1:2` → `в соотношении один к двум` |
 
 A preposition with several readings changes nothing unless the rest of the text
@@ -1126,10 +1127,14 @@ rare noun can still select the wrong one of two forms.
 These rules read neighboring words and are nevertheless part of the default
 grammar: a Russian numeral without its case is wrong, not neutral.
 
+Feminine and neuter nouns that are often counted are listed by stem in
+`russian_counted_nouns.h`, with a few suffixes of one gender (`-ция`, `-ость`,
+`-ение`). Any other word keeps the default masculine numeral, and so does a
+number that names something: `пункт 2 статьи`, `ч. 2 статьи`, `№ 2`.
+
 Not implemented: ranges with a hyphen (`5-10`), compounds such as `5-летний`, an
-ordinal before a noun without a written ending (`на 5 этаже`), a year without a
-noun (`к 2030`), and the gender of a noun without a governing preposition
-(`21 книга`).
+ordinal before a noun without a written ending (`на 5 этаже`), and a year without
+a noun (`к 2030`).
 
 Russian decimals use feminine fractional agreement: `1,1` becomes
 `одна целая одна десятая`, `3,14` becomes `три целых четырнадцать сотых`,

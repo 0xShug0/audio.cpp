@@ -1,5 +1,6 @@
 #include "engine/framework/text/TN/languages.h"
 #include "engine/framework/text/codepoints.h"
+#include "russian_counted_nouns.h"
 
 #include <utf8proc.h>
 
@@ -131,6 +132,8 @@ protected:
         if (const auto form = governed_inflection(count.value_or(0), context)) {
             number.inflection.grammatical_case = form->grammatical_case;
             if (!number.inflection.gender && value.fraction.empty()) number.inflection.gender = form->gender;
+        } else if (count && value.fraction.empty() && !number.inflection.gender && !options_.inflection.gender) {
+            if (const auto agreed = noun_agreement(*count, context)) number.inflection = *agreed;
         }
         return read_scalar(number);
     }
@@ -670,6 +673,87 @@ private:
         return std::nullopt;
     }
 
+    // пункт 2 статьи, ч. 2 статьи, пункты 1 и 2 статьи, № 2, DirectX 2: such a
+    // number names something and does not count the noun after it.
+    static bool names_something(std::string_view text, size_t pos) {
+        for (int count = 0; count < max_coordinated; ++count) {
+            const auto conjunction = word_before(text, pos);
+            const auto previous = one_of(conjunction.text, {"и", "или"}) ? number_before(text, conjunction.begin) : std::nullopt;
+            if (!previous) break;
+            pos = *previous;
+        }
+        const auto word = word_before(text, pos).text;
+        while (pos > 0) {
+            const auto previous = previous_codepoint(text, pos);
+            const auto cp = codepoint_at(text, previous);
+            if (!cp || !horizontal_space(cp->first)) break;
+            pos = previous;
+        }
+        if (pos == 0) return false;
+        const auto last = previous_codepoint(text, pos);
+        const auto cp = codepoint_at(text, last);
+        if (!cp || cp->first == 0x2116 || cp->first == '#') return true;
+        if (cp->first == ',') return number_before(text, last).has_value();
+        if (cp->first == '.') {
+            size_t begin = last;
+            while (begin > 0) {
+                const auto letter = codepoint_at(text, previous_codepoint(text, begin));
+                if (!letter || !word_part(letter->first)) break;
+                begin = previous_codepoint(text, begin);
+            }
+            return one_of(lowercase(text.substr(begin, last - begin)), {"ч", "п", "пп", "подп", "ст", "гл", "разд", "абз", "стр", "с", "рис", "табл", "т", "д", "кв", "корп", "стб"});
+        }
+        if (cp->first < 0x80 && word_part(cp->first)) return true;
+        static constexpr std::string_view names[] = {"пункт", "подпункт", "част", "глав", "стать", "раздел", "том", "параграф", "абзац", "рисун", "таблиц", "приложени",
+            "верси", "номер", "вариант", "задани", "задач", "билет", "урок", "лекци", "этап", "уров", "сезон", "сери", "команд", "групп", "категори", "класс", "корпус",
+            "кабинет", "экран", "вопрос", "канал", "лот", "игрок", "объект", "страниц", "строк", "столб", "книг", "акт", "тест", "дот"};
+        return std::any_of(std::begin(names), std::end(names), [&](std::string_view name) { return std::string_view(word).substr(0, name.size()) == name; });
+    }
+    // 1 минута, 2 недели, 1 или 2 минуты, на 1 ночь: the numeral agrees with a
+    // known noun where no preposition has decided the case.
+    static std::optional<Inflection> noun_agreement(uint64_t count, const Context & context) {
+        const bool one = ends_with_one(count), two = count % 10 == 2 && count % 100 != 12;
+        const auto text = context.text;
+        const auto end = std::min(text.size(), context.offset + context.length);
+        if (!one && !two) return std::nullopt;
+        const auto before = word_before(text, context.offset);
+        // в 2021 компания: a year without its noun
+        if (count >= 1900 && count <= 2100 && one_of(before.text, {"в", "с", "к", "до", "от", "по", "за", "после"})) return std::nullopt;
+        // 1 на 1, 3 в 1
+        if (one_of(before.text, {"на", "в"}) && number_before(text, before.begin)) return std::nullopt;
+        if (names_something(text, context.offset)) return std::nullopt;
+        auto noun = following(text, end);
+        // The noun agrees with the last numeral of a series: 1 или 2 минуты.
+        const bool plural = two || noun.begin != word_after(text, end).begin;
+        for (int adjectives = 0; adjectives < 2; ++adjectives) {
+            const auto & word = noun.text;
+            if (plural ? !ends_with(word, "ые") && !ends_with(word, "ие") && !ends_with(word, "ых") && !ends_with(word, "их")
+                       : !ends_with(word, "ая") && !ends_with(word, "ую") && !ends_with(word, "ой") && !ends_with(word, "ое") && !ends_with(word, "ом")) break;
+            noun = word_after(text, noun.end);
+        }
+        std::string word = noun.text;
+        for (size_t yo = word.find("ё"); yo != std::string::npos; yo = word.find("ё", yo)) word.replace(yo, std::string_view("ё").size(), "е");
+        const auto counted = counted_word(word);
+        const auto is = [&](std::initializer_list<std::string_view> endings) { return one_of(counted->ending, endings); };
+        // по 1 запросу
+        if (!counted && !plural && before.text == "по" && (ends_with(word, "у") || ends_with(word, "ю")))
+            return Inflection{GrammaticalCase::Dative, GrammaticalGender::Masculine};
+        // уже 2 ночи is a clock time.
+        if (!counted || (word == "ночи" && before.text != "на")) return std::nullopt;
+        const bool feminine = counted->gender == GrammaticalGender::Feminine;
+        const bool moves = one_of(before.text, {"в", "во", "на", "за", "через", "про"});
+        const auto agreed = [&](GrammaticalCase grammatical_case) { return Inflection{grammatical_case, counted->gender}; };
+        if (plural) {
+            if (!feminine || !is({"ы", "и"})) return std::nullopt;
+            return agreed(GrammaticalCase::Nominative);
+        }
+        if (feminine && is({"у", "ю"})) return agreed(GrammaticalCase::Accusative);
+        if (is({"а", "я", "ь"})) return agreed(moves && is({"ь"}) ? GrammaticalCase::Accusative : GrammaticalCase::Nominative);
+        // в 1 строке, в 1 сообщении
+        if (one_of(before.text, {"в", "во", "на"}) && is({"и", "е"})) return agreed(GrammaticalCase::Prepositional);
+        if (is({"о"})) return agreed(GrammaticalCase::Nominative);
+        return std::nullopt;
+    }
     static std::optional<GrammaticalCase> year_case(std::string_view noun, std::string_view before) {
         if (one_of(noun, {"год", "годы"})) return GrammaticalCase::Nominative;
         if (one_of(noun, {"года", "годов"})) return GrammaticalCase::Genitive;
