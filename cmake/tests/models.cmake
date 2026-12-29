@@ -2117,6 +2117,10 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
         "fast8 GGUF for the GigaEdge Enhance parity test")
     set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON "" CACHE FILEPATH
         "Python with numpy, onnx, onnxruntime and PyYAML for the GigaEdge Enhance parity tests")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON "" CACHE FILEPATH
+        "Python with ai_edge_litert for the optional GigaEdge Enhance TFLite parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH "" CACHE PATH
+        "Optional PYTHONPATH directory containing ai_edge_litert for the TFLite parity test")
     if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
         add_test(NAME gigaedge_enhance_concurrent_sessions_test
             COMMAND gigaedge_enhance_concurrent_sessions_test "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}")
@@ -2174,6 +2178,20 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
                     --cli "$<TARGET_FILE:audiocpp_cli>"
                     --synthetic 8000 --mode both --zero-gap-hops 2 --tolerance 0.02)
             set_tests_properties(gigaedge_enhance_fast8_parity PROPERTIES TIMEOUT 600)
+        endif()
+    endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON AND AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE AND
+        EXISTS "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/tflite/model.tflite" AND
+        EXISTS "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/hybrid48/tflite/model.tflite")
+        add_test(NAME gigaedge_enhance_tflite_parity
+            COMMAND "${AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_tflite_parity.py"
+                --source "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}"
+                --samples 4800 --tolerance 1e-5)
+        set_tests_properties(gigaedge_enhance_tflite_parity PROPERTIES TIMEOUT 600)
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH)
+            set_tests_properties(gigaedge_enhance_tflite_parity PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH}")
         endif()
     endif()
 endif()

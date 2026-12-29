@@ -159,10 +159,10 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     max |Δ| 0.0100436034, RMSE 0.00165187928, correlation 0.992439633670 with default
     fast8 tolerance 0.02; without the silent gap: max |Δ| 0.00935918093, RMSE 0.0016520631.
     The residual is ORT AVX2 U8xS8 QGEMM int16 pair saturation versus native full accumulation.
-  - Checked manually: shared 48 kHz ONNX vs TFLite exports agree within 2.1e-7 max |Δ|
-    (offline max 1.79e-7) on the synthetic fixture using a temporary `ai-edge-litert`
-    reference; no persistent TFLite CTest or runtime dependency was added. The Hub ships
-    no fast8 TFLite export.
+  - Done: optional `check_tflite_parity.py` and `gigaedge_enhance_tflite_parity` CTest
+    when an `ai-edge-litert` Python environment is configured; shipped 48 kHz ONNX vs
+    TFLite on 4800 direct synthetic samples: quality48 max |Δ| 4.55e-7, hybrid48 3.21e-7.
+    The Hub ships no fast8 TFLite export and the runtime has no TFLite dependency.
 - [ ] Phase 4 tests, docs and validation:
   - Done: model docs, README/license rows, Python ONNX reference for all three checkpoints
     and native CLI parity checker with optional silent-hop mode.

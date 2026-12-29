@@ -154,14 +154,15 @@ offline and streaming match the reference after dropping `ctx + 1` warm-up hops.
 `quality48` graph state starts at the ONNX sentinel values (noise PSD replaced from the
 first mel frame, previous gamma 1) and all states are reset between requests. A C++
 concurrency test creates two offline sessions from one loaded model in parallel and
-checks finite, identical output for both the 48 kHz and `fast8` checkpoints; malformed
+checks finite, identical output for quality48, hybrid48 and `fast8` checkpoints; malformed
 GGUFs with context length above 64, an unsupported generator topology or a reversed
 `fast8` branch order are rejected before graph construction; the converter validates the
 complete exporter graph topology digest and RNN attributes, and rejects mismatched
-activation Q/DQ parameters and swapped history-buffer slices. A temporary
-`ai-edge-litert` comparison of the shipped 48 kHz TFLite and ONNX exports agreed within
-2.1e-7 max |Δ| on the synthetic fixture (offline max 1.79e-7); TFLite execution is not part
-of the native runtime or CI tests.
+activation Q/DQ parameters and swapped history-buffer slices. The optional
+`check_tflite_parity.py` script compares the shipped 48 kHz ONNX and TFLite exports on
+4800 direct synthetic samples: max |Δ| 4.55e-7 for `quality48` and 3.21e-7 for `hybrid48`.
+It can be registered as `gigaedge_enhance_tflite_parity` when an `ai-edge-litert` Python
+environment is configured; TFLite remains outside the native runtime.
 
 CLI, HTTP server (`/v1/tasks/run`) and C API smoke passes were run for all three GGUF
 checkpoints. A 16 kHz stereo input with the shared-library SOXR dependency disabled fell
@@ -170,8 +171,9 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
 
 ## Known limits
 
-- `fast8` is supported from ONNX only; the repository ships no TFLite `fast8` export and
-  the runtime has no TFLite path.
+- `fast8` is supported from ONNX only; the repository ships no TFLite `fast8` export, the
+  optional TFLite parity check covers `quality48`/`hybrid48`, and the runtime has no
+  TFLite path.
 - Streaming returns delay-compensated audio (same length as input), not the SDK's raw
   per-call zero-padded stream; the raw SDK frames remain available in the Python reference.
 - The runtime loads F32 weights only; `native` and `f32` behave identically. `fast8` INT8

@@ -89,8 +89,18 @@ and PyYAML) at configure time to register the CLI parity checks as
 set; each runs two offline sessions from one loaded model in parallel. With the
 test source checkout configured, `gigaedge_enhance_converter_guards` mutates
 copies of the fast8 and quality48 graphs in memory and asserts that topology
-digest, history/join, RNN attribute and Q/DQ parameter guards reject them. Run
-all checks with `ctest --test-dir build -R gigaedge_enhance`.
+digest, history/join, RNN attribute and Q/DQ parameter guards reject them. An
+optional `gigaedge_enhance_tflite_parity` CTest is registered when
+`AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON` points to a Python with
+`ai_edge_litert` (optionally via `AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH`).
+Run all checks with `ctest --test-dir build -R gigaedge_enhance`.
+
+To run the TFLite comparison manually:
+
+```bash
+python3 tests/gigaedge_enhance/check_tflite_parity.py \
+  --source /path/to/GigaEdge-Enhance --samples 4800 --tolerance 1e-5
+```
 
 ## NPZ arrays
 
