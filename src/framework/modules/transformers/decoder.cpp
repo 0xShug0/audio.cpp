@@ -82,6 +82,16 @@ RoPEConfig make_layer_rope_config(const DecoderLayerConfig & config, int64_t dim
     return rope;
 }
 
+LinearConfig projection_linear_config(
+    const DecoderLayerConfig & config,
+    int64_t in_features,
+    int64_t out_features,
+    bool use_bias) {
+    LinearConfig out{in_features, out_features, use_bias, config.projection_precision};
+    out.metal_q8_0_pair_lowering = config.runtime.projection.metal_q8_0_pair_lowering;
+    return out;
+}
+
 core::TensorValue reshape_decoder_heads(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -352,12 +362,11 @@ QKVProjections build_qkv_projections(
             throw std::runtime_error("Qwen packed QKV layout requires self_attention.qkv_weight");
         }
         auto qkv = LinearModule(
-                       {
+                       projection_linear_config(
+                           config,
                            config.hidden_size,
                            q_out + kv_out * 2,
-                           weights.self_attention.qkv_bias.has_value(),
-                           config.projection_precision,
-                       })
+                           weights.self_attention.qkv_bias.has_value()))
                        .build(ctx, input, {*weights.self_attention.qkv_weight, weights.self_attention.qkv_bias});
         return {
             SliceModule({2, 0, q_out}).build(ctx, qkv),
@@ -366,34 +375,31 @@ QKVProjections build_qkv_projections(
         };
     }
     auto q = LinearModule(
-                 {
+                 projection_linear_config(
+                     config,
                      config.hidden_size,
                      config.num_attention_heads * dim,
-                     weights.self_attention.q_bias.has_value(),
-                     config.projection_precision,
-                 })
+                     weights.self_attention.q_bias.has_value()))
                  .build(
                      ctx,
                      input,
                      {weights.self_attention.q_weight, weights.self_attention.q_bias, weights.attention_input_factors[0]});
     auto k = LinearModule(
-                 {
+                 projection_linear_config(
+                     config,
                      config.hidden_size,
                      config.num_key_value_heads * dim,
-                     weights.self_attention.k_bias.has_value(),
-                     config.projection_precision,
-                 })
+                     weights.self_attention.k_bias.has_value()))
                  .build(
                      ctx,
                      input,
                      {weights.self_attention.k_weight, weights.self_attention.k_bias, weights.attention_input_factors[1]});
     auto v = LinearModule(
-                 {
+                 projection_linear_config(
+                     config,
                      config.hidden_size,
                      config.num_key_value_heads * dim,
-                     weights.self_attention.v_bias.has_value(),
-                     config.projection_precision,
-                 })
+                     weights.self_attention.v_bias.has_value()))
                  .build(
                      ctx,
                      input,
@@ -432,8 +438,8 @@ core::TensorValue build_mlp(
     const DecoderLayerConfig & config,
     const DecoderMLPWeights & weights) {
     const auto project_down = [&](const core::TensorValue & gated) {
-        LinearConfig down_config{config.intermediate_size, config.hidden_size,
-                                 weights.down_proj.bias.has_value(), config.projection_precision};
+        LinearConfig down_config = projection_linear_config(
+            config, config.intermediate_size, config.hidden_size, weights.down_proj.bias.has_value());
         if (config.runtime.mlp.vulkan_q4_0_down_f32_input && ctx.backend_type == core::BackendType::Vulkan &&
             weights.down_proj.weight.type == GGML_TYPE_Q4_0 && gated.type == GGML_TYPE_F32) {
             down_config.precision = GGML_PREC_F32;
@@ -444,12 +450,11 @@ core::TensorValue build_mlp(
     };
     if (config.runtime.mlp.mode == DecoderMLPMode::Exact) {
         auto gate = LinearModule(
-                        {
+                        projection_linear_config(
+                            config,
                             config.hidden_size,
                             config.intermediate_size,
-                            weights.gate_proj.bias.has_value(),
-                            config.projection_precision,
-                        })
+                            weights.gate_proj.bias.has_value()))
                         .build(ctx, input, require_linear(weights.gate_proj, false, "QwenMLPWeights.gate_proj"));
         if (config.activation_cast.enabled && config.activation_cast.after_mlp_projection) {
             gate = activation_cast(ctx, gate, config.activation_cast);
@@ -459,12 +464,11 @@ core::TensorValue build_mlp(
             gate = activation_cast(ctx, gate, config.activation_cast);
         }
         auto up = LinearModule(
-                      {
+                      projection_linear_config(
+                          config,
                           config.hidden_size,
                           config.intermediate_size,
-                          weights.up_proj.bias.has_value(),
-                          config.projection_precision,
-                      })
+                          weights.up_proj.bias.has_value()))
                       .build(ctx, input, require_linear(weights.up_proj, false, "QwenMLPWeights.up_proj"));
         if (config.activation_cast.enabled && config.activation_cast.after_mlp_projection) {
             up = activation_cast(ctx, up, config.activation_cast);
@@ -489,12 +493,11 @@ core::TensorValue build_mlp(
             throw std::runtime_error("QwenMLPWeights.gate_up_proj is required for packed gate/up mode");
         }
         auto gate_up = LinearModule(
-                           {
+                           projection_linear_config(
+                               config,
                                config.hidden_size,
                                config.intermediate_size * 2,
-                               weights.gate_up_proj->bias.has_value(),
-                               config.projection_precision,
-                           })
+                               weights.gate_up_proj->bias.has_value()))
                            .build(
                                ctx,
                                input,
@@ -504,20 +507,18 @@ core::TensorValue build_mlp(
         up = SliceModule({2, config.intermediate_size, config.intermediate_size}).build(ctx, gate_up);
     } else {
         gate = LinearModule(
-                   {
+                   projection_linear_config(
+                       config,
                        config.hidden_size,
                        config.intermediate_size,
-                       weights.gate_proj.bias.has_value(),
-                       config.projection_precision,
-                   })
+                       weights.gate_proj.bias.has_value()))
                    .build(ctx, input, require_linear(weights.gate_proj, false, "QwenMLPWeights.gate_proj"));
         up = LinearModule(
-                 {
+                 projection_linear_config(
+                     config,
                      config.hidden_size,
                      config.intermediate_size,
-                     weights.up_proj.bias.has_value(),
-                     config.projection_precision,
-                 })
+                     weights.up_proj.bias.has_value()))
                  .build(ctx, input, require_linear(weights.up_proj, false, "QwenMLPWeights.up_proj"));
     }
     const bool can_use_fused_swiglu =
@@ -727,12 +728,11 @@ DecoderLayerOutputs DecoderLayerModule::build(
         core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config_.num_attention_heads * dim}));
 
     auto attn_out = LinearModule(
-                        {
+                        projection_linear_config(
+                            config_,
                             config_.num_attention_heads * dim,
                             config_.hidden_size,
-                            weights.self_attention.out_bias.has_value(),
-                            config_.projection_precision,
-                        })
+                            weights.self_attention.out_bias.has_value()))
                         .build(
                             ctx,
                             context,
@@ -972,12 +972,11 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
             {1, mode == StaticCacheBuildMode::Block ? input.shape.dims[1] : 1, config_.num_attention_heads * dim}));
 
     auto attn_out = LinearModule(
-                        {
+                        projection_linear_config(
+                            config_,
                             config_.num_attention_heads * dim,
                             config_.hidden_size,
-                            weights.self_attention.out_bias.has_value(),
-                            config_.projection_precision,
-                        })
+                            weights.self_attention.out_bias.has_value()))
                         .build(
                             ctx,
                             context,
@@ -1149,12 +1148,11 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail_batched(
         core::TensorShape::from_dims({input.shape.dims[0], input.shape.dims[1], config_.num_attention_heads * dim}));
 
     auto attn_out = LinearModule(
-                        {
+                        projection_linear_config(
+                            config_,
                             config_.num_attention_heads * dim,
                             config_.hidden_size,
-                            weights.self_attention.out_bias.has_value(),
-                            config_.projection_precision,
-                        })
+                            weights.self_attention.out_bias.has_value()))
                         .build(
                             ctx,
                             context,

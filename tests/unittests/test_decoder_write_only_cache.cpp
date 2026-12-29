@@ -162,6 +162,126 @@ LayerGraph build_graph(
     return result;
 }
 
+LayerGraph build_block_pair_graph(
+    core::BackendType backend_type,
+    bool pair_lowering,
+    DecoderQKVLayout qkv_layout,
+    DecoderMLPMode mlp_mode) {
+    LayerGraph result;
+    ggml_init_params params{kGraphBytes, nullptr, true};
+    result.ggml = ggml_init(params);
+    if (result.ggml == nullptr) {
+        throw std::runtime_error("failed to initialize decoder pair graph test context");
+    }
+    core::ModuleBuildContext ctx{result.ggml, "decoder_pair_lowering_test", backend_type};
+
+    const int64_t q_out = kHeads * kStructuralHeadDim;
+    const int64_t kv_out = kKvHeads * kStructuralHeadDim;
+    const auto input = make_tensor(ctx, GGML_TYPE_F32, {1, 2, kHidden});
+    const auto positions = make_tensor(ctx, GGML_TYPE_I32, {2});
+    const auto cache_key = make_tensor(ctx, GGML_TYPE_F16, {1, kCacheSteps, kKvHeads, kStructuralHeadDim});
+    const auto cache_value = make_tensor(ctx, GGML_TYPE_F16, {1, kCacheSteps, kKvHeads, kStructuralHeadDim});
+    const auto cache_slot = make_tensor(ctx, GGML_TYPE_I32, {2});
+    const auto attention_mask = make_tensor(ctx, GGML_TYPE_F16, {1, 1, 2, kCacheSteps});
+
+    DecoderLayerWeights weights;
+    weights.input_norm = {make_tensor(ctx, GGML_TYPE_F32, {kHidden}), std::nullopt};
+    weights.q_norm = {make_tensor(ctx, GGML_TYPE_F32, {kStructuralHeadDim}), std::nullopt};
+    weights.k_norm = {make_tensor(ctx, GGML_TYPE_F32, {kStructuralHeadDim}), std::nullopt};
+    weights.post_norm = {make_tensor(ctx, GGML_TYPE_F32, {kHidden}), std::nullopt};
+    if (qkv_layout == DecoderQKVLayout::PackedQKV) {
+        weights.self_attention.qkv_weight =
+            make_tensor(ctx, GGML_TYPE_Q8_0, {q_out + 2 * kv_out, kHidden});
+    } else {
+        weights.self_attention.q_weight = make_tensor(ctx, GGML_TYPE_Q8_0, {q_out, kHidden});
+        weights.self_attention.k_weight = make_tensor(ctx, GGML_TYPE_Q8_0, {kv_out, kHidden});
+        weights.self_attention.v_weight = make_tensor(ctx, GGML_TYPE_Q8_0, {kv_out, kHidden});
+    }
+    weights.self_attention.out_weight = make_tensor(ctx, GGML_TYPE_Q8_0, {kHidden, q_out});
+    if (mlp_mode == DecoderMLPMode::PackedGateUp) {
+        weights.mlp.gate_up_proj = LinearWeights{
+            make_tensor(ctx, GGML_TYPE_Q8_0, {kIntermediate * 2, kHidden}),
+            std::nullopt,
+        };
+    } else {
+        weights.mlp.gate_proj = {
+            make_tensor(ctx, GGML_TYPE_Q8_0, {kIntermediate, kHidden}),
+            std::nullopt,
+        };
+        weights.mlp.up_proj = {
+            make_tensor(ctx, GGML_TYPE_Q8_0, {kIntermediate, kHidden}),
+            std::nullopt,
+        };
+    }
+    weights.mlp.down_proj = {
+        make_tensor(ctx, GGML_TYPE_Q8_0, {kHidden, kIntermediate}),
+        std::nullopt,
+    };
+
+    auto config = make_decoder_config(kStructuralHeadDim, DecoderStaticCacheUpdateMode::DirectSetRows);
+    config.qkv_layout = qkv_layout;
+    config.runtime.mlp.mode = mlp_mode;
+    config.runtime.projection.metal_q8_0_pair_lowering = pair_lowering;
+
+    result.graph = ggml_new_graph_custom(result.ggml, kGraphNodes, false);
+    const DecoderLayerModule layer(config);
+    const auto outputs = layer.build_with_static_cache_block(
+        ctx, result.graph, input, positions, weights, cache_key, cache_value, cache_slot, attention_mask);
+    ggml_build_forward_expand(result.graph, outputs.output.tensor);
+    result.output = outputs.output.tensor;
+    return result;
+}
+
+void ensure_graph_has_only_projection_matmuls(
+    ggml_cgraph * graph,
+    bool pair_lowering,
+    int expected_projections) {
+    require(count_op(graph, GGML_OP_FLASH_ATTN_EXT) == 1,
+        "block graph must keep its single flash-attention node");
+    int projections = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const ggml_tensor * node = ggml_graph_node(graph, i);
+        if (node == nullptr || node->op != GGML_OP_MUL_MAT) {
+            continue;
+        }
+        ++projections;
+        const int32_t expected = pair_lowering
+            ? GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR
+            : GGML_MUL_MAT_LOWERING_DEFAULT;
+        require(node->op_params[1] == expected,
+            pair_lowering
+                ? "enabled pair policy must tag every projection matmul"
+                : "default pair policy must keep default projection lowering");
+    }
+    require(projections == expected_projections,
+        pair_lowering
+            ? "enabled pair policy must tag every expected projection"
+            : "default block graph must keep its expected projection matmuls");
+}
+
+void test_metal_q8_0_pair_lowering_policy() {
+    require(!DecoderProjectionPolicy{}.metal_q8_0_pair_lowering,
+        "DecoderProjectionPolicy::metal_q8_0_pair_lowering must default to false");
+
+    struct Case {
+        DecoderQKVLayout qkv_layout;
+        DecoderMLPMode mlp_mode;
+        int expected_projections;
+    };
+    const Case cases[] = {
+        {DecoderQKVLayout::PackedQKV, DecoderMLPMode::PackedGateUp, 4},
+        {DecoderQKVLayout::Separate, DecoderMLPMode::Exact, 7},
+    };
+    for (const auto & test_case : cases) {
+        for (const bool enabled : {false, true}) {
+            const auto built = build_block_pair_graph(
+                core::BackendType::Metal, enabled, test_case.qkv_layout, test_case.mlp_mode);
+            ensure_graph_has_only_projection_matmuls(built.graph, enabled, test_case.expected_projections);
+            ggml_free(built.ggml);
+        }
+    }
+}
+
 void test_write_only_builds_cache_updates_without_attention() {
     for (const auto backend : {core::BackendType::Metal, core::BackendType::Cpu}) {
         const auto write_only = build_graph(
@@ -571,6 +691,7 @@ void test_numerical_cache_parity(
 
 int main() {
     try {
+        test_metal_q8_0_pair_lowering_policy();
         test_write_only_builds_cache_updates_without_attention();
         test_write_only_scratch_tail_updates();
         test_default_static_cache_build_unchanged();

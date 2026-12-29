@@ -746,6 +746,23 @@ bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeCo
     return ggml_backend_supports_op(backend, ggml_get_rows(ctx.get(), table, ids));
 }
 
+bool supports_metal_q8_0_pair(ggml_backend_t backend, int64_t in_features, int64_t out_features) {
+    const auto block = ggml_blck_size(GGML_TYPE_Q8_0);
+    if (!backend || backend_type(backend) != BackendType::Metal ||
+        in_features <= 0 || out_features <= 0 || in_features % block != 0) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the Metal Q8_0 pair probe context");
+
+    auto * weight = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q8_0, in_features, out_features);
+    auto * input = ggml_new_tensor_2d(
+        ctx.get(), GGML_TYPE_F32, in_features, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS);
+    auto * op = ggml_mul_mat(ctx.get(), weight, input);
+    ggml_mul_mat_set_lowering(op, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR);
+    return ggml_backend_supports_op(backend, op);
+}
+
 bool is_hip_buffer(ggml_backend_buffer_t buffer) {
     if (buffer == nullptr) return false;
     ggml_backend_buffer_type_t buffer_type = ggml_backend_buffer_get_type(buffer);

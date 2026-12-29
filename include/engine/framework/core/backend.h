@@ -133,6 +133,10 @@ struct EmbeddingProbeConfig {
 // with the same weight. Supply the actual shape to check backend size limits.
 bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config = {});
 
+// Metadata-only check for GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR on Metal with a
+// Q8_0 [in_features, out_features] weight and two F32 activation rows.
+bool supports_metal_q8_0_pair(ggml_backend_t backend, int64_t in_features, int64_t out_features);
+
 BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.
 bool is_hip_buffer(ggml_backend_buffer_t buffer);
