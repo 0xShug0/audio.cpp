@@ -3,12 +3,17 @@
 #include "engine/framework/audio/fft.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/conv_modules.h"
+#include "engine/framework/modules/feed_forward_modules.h"
+#include "engine/framework/modules/linear_module.h"
+#include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -22,75 +27,58 @@ using core::TensorValue;
 constexpr size_t kGraphNodes = 4096;
 constexpr int64_t kFrameBucket = 32;
 
-struct NormWeights {
-    TensorValue weight, bias;
-};
+namespace binding = modules::binding;
 
 struct BlockWeights {
-    TensorValue dwconv, dwconv_bias, gamma, pw1, pw1_bias, pw2, pw2_bias;
-    NormWeights norm;
+    modules::DepthwiseConv1dWeights dwconv;
+    modules::NormWeights norm;
+    modules::FeedForwardWeights mlp;  // pwconv1 -> exact GELU -> pwconv2
+    TensorValue gamma;
 };
 
 struct Weights {
     std::shared_ptr<core::BackendWeightStore> store;
-    TensorValue pre_conv, pre_conv_bias, up_proj, up_proj_bias, head, head_bias;
-    NormWeights pre_norm, up_norm, final_norm;
+    modules::Conv1dWeights pre_conv;
+    modules::LinearWeights up_proj, head;
+    modules::NormWeights pre_norm, up_norm, final_norm;
     std::vector<BlockWeights> blocks;
 };
 
 Weights load_weights(const PokkaAssets & assets, core::ExecutionContext & execution, assets::TensorStorageType storage) {
     const auto & c = assets.vocos;
     const auto & source = *assets.vocos_weights;
+    const auto f32 = assets::TensorStorageType::F32;
     Weights out;
     out.store = std::make_shared<core::BackendWeightStore>(execution.backend(), execution.backend_type(),
         "pokka_tts.vocos.weights", 4ull * 1024ull * 1024ull);
     auto & store = *out.store;
-    const auto norm = [&](const std::string & name) {
-        return NormWeights{store.load_f32_tensor(source, name + ".weight", {c.dim}),
-                           store.load_f32_tensor(source, name + ".bias", {c.dim})};
-    };
-    const auto vector = [&](const std::string & name, int64_t width) {
-        return store.load_f32_tensor(source, name, {width});
-    };
-    out.pre_conv = store.load_f32_tensor(source, "pre_conv.conv.weight", {c.dim, c.in_dim, c.pre_kernel});
-    out.pre_conv_bias = vector("pre_conv.conv.bias", c.dim);
-    out.pre_norm = norm("pre_norm");
-    out.up_proj = store.load_tensor(source, "up_proj.weight", storage, {c.dim * c.upsample, c.dim});
-    out.up_proj_bias = vector("up_proj.bias", c.dim * c.upsample);
-    out.up_norm = norm("up_norm");
+    out.pre_conv = binding::conv1d_from_source(store, source, "pre_conv.conv", f32, c.dim, c.in_dim, c.pre_kernel, true);
+    out.pre_norm = binding::norm_from_source(store, source, "pre_norm", c.dim);
+    out.up_proj = binding::linear_from_source(store, source, "up_proj", storage, c.dim * c.upsample, c.dim, true);
+    out.up_norm = binding::norm_from_source(store, source, "up_norm", c.dim);
     for (int64_t i = 0; i < c.layers; ++i) {
         const std::string p = "blocks." + std::to_string(i);
         BlockWeights block;
-        block.dwconv = store.load_f32_tensor(source, p + ".dwconv.conv.weight", {c.dim, 1, c.kernel});
-        block.dwconv_bias = vector(p + ".dwconv.conv.bias", c.dim);
-        block.norm = norm(p + ".norm");
-        block.pw1 = store.load_tensor(source, p + ".pwconv1.weight", storage, {c.dim * c.mult, c.dim});
-        block.pw1_bias = vector(p + ".pwconv1.bias", c.dim * c.mult);
-        block.pw2 = store.load_tensor(source, p + ".pwconv2.weight", storage, {c.dim, c.dim * c.mult});
-        block.pw2_bias = vector(p + ".pwconv2.bias", c.dim);
-        block.gamma = vector(p + ".gamma", c.dim);
+        block.dwconv = binding::depthwise_conv1d_from_source(store, source, p + ".dwconv.conv", f32, c.dim, c.kernel, true);
+        block.norm = binding::norm_from_source(store, source, p + ".norm", c.dim);
+        block.mlp = binding::feed_forward_from_source(store, source, p + ".pwconv1", p + ".pwconv2", storage,
+            c.dim, c.dim * c.mult, true);
+        block.gamma = store.load_f32_tensor(source, p + ".gamma", {c.dim});
         out.blocks.push_back(std::move(block));
     }
-    out.final_norm = norm("final_norm");
-    out.head = store.load_tensor(source, "head.weight", storage, {c.n_fft + 2, c.dim});
-    out.head_bias = vector("head.bias", c.n_fft + 2);
+    out.final_norm = binding::norm_from_source(store, source, "final_norm", c.dim);
+    out.head = binding::linear_from_source(store, source, "head", storage, c.n_fft + 2, c.dim, true);
     store.upload();
     return out;
 }
 
-ggml_tensor * layer_norm(ggml_context * g, ggml_tensor * x, const NormWeights & w) {
-    return ggml_add(g, ggml_mul(g, ggml_norm(g, x, 1e-6F), w.weight.tensor), w.bias.tensor);
+TensorValue wrap(ggml_tensor * tensor, std::initializer_list<int64_t> dims) {
+    return core::wrap_tensor(tensor, TensorShape::from_dims(dims));
 }
 
-// F32 accumulation for F16/Q8_0 weights on backends that would otherwise accumulate in F16.
-ggml_tensor * matmul(ggml_context * g, ggml_tensor * w, ggml_tensor * x) {
-    auto * out = ggml_mul_mat(g, w, x);
-    ggml_mul_mat_set_prec(out, GGML_PREC_F32);
-    return out;
-}
-
-ggml_tensor * linear(ggml_context * g, ggml_tensor * x, const TensorValue & w, const TensorValue & b) {
-    return ggml_add(g, matmul(g, w.tensor, x), b.tensor);
+// Projections accumulate in F32, also for F16/Q8_0 weights on backends that would otherwise use F16.
+modules::LinearModule linear(int64_t in, int64_t out) {
+    return modules::LinearModule({in, out, true, GGML_PREC_F32});
 }
 
 }  // namespace
@@ -122,42 +110,41 @@ struct Vocoder::Impl {
             ggml_set_input(latents.tensor);
             ggml_set_input(row_mask.tensor);
             auto * g = ctx.ggml;
-            // Pre-conv: per-tap matmuls over a zero-padded window (left K-1-right, right `right`).
+            const modules::LayerNormModule norm({c.dim, 1e-6F, true, true});
+            // Upstream's ConvNeXt MLP uses the exact (erf) GELU.
+            const modules::FeedForwardModule mlp({c.dim, c.dim * c.mult, true, modules::GeluApproximation::ExactErf,
+                GGML_PREC_F32, modules::FeedForwardActivation::Gelu});
+            const modules::DepthwiseConv1dModule depthwise({c.dim, c.kernel, 1, 0, 1, false});
+            // Causal pre-conv: K - 1 - right zero frames on the left, `right` on the right.
+            modules::Conv1dConfig pre_config;
+            pre_config.in_channels = c.in_dim;
+            pre_config.out_channels = c.dim;
+            pre_config.kernel_size = c.pre_kernel;
+            pre_config.impl = modules::Conv1dImpl::PerTap;
             const int64_t pre_left = c.pre_kernel - 1 - c.pre_right_pad;
-            auto * taps = ggml_cont(g, ggml_permute(g, w.pre_conv.tensor, 2, 0, 1, 3));  // [in, out, K]
             auto * padded = ggml_pad_ext(g, latents.tensor, 0, 0, static_cast<int>(pre_left),
                                          static_cast<int>(c.pre_right_pad), 0, 0, 0, 0);
-            ggml_tensor * h = nullptr;
-            for (int64_t k = 0; k < c.pre_kernel; ++k) {
-                auto * tap = ggml_view_2d(g, taps, c.in_dim, c.dim, taps->nb[1], static_cast<size_t>(k) * taps->nb[2]);
-                auto * window_rows = ggml_view_2d(g, padded, c.in_dim, frames, padded->nb[1],
-                                                  static_cast<size_t>(k) * padded->nb[1]);
-                auto * term = matmul(g, tap, window_rows);
-                h = h == nullptr ? term : ggml_add(g, h, term);
-            }
-            h = ggml_add(g, h, w.pre_conv_bias.tensor);
-            h = layer_norm(g, h, w.pre_norm);
-            h = linear(g, h, w.up_proj, w.up_proj_bias);                 // [dim * upsample, frames]
-            h = layer_norm(g, ggml_reshape_2d(g, h, c.dim, rows), w.up_norm);  // [dim, rows]
+            auto h = modules::Conv1dModule(pre_config).build(ctx, wrap(padded, {1, frames + c.pre_kernel - 1, c.in_dim}),
+                                                             w.pre_conv, modules::Conv1dLayout::ChannelsLast);
+            h = norm.build(ctx, wrap(h.tensor, {frames, c.dim}), w.pre_norm);
+            h = linear(c.dim, c.dim * c.upsample).build(ctx, h, w.up_proj);        // [frames, dim * upsample]
+            h = norm.build(ctx, wrap(ggml_reshape_2d(g, h.tensor, c.dim, rows), {rows, c.dim}), w.up_norm);
             for (int64_t i = 0; i < c.layers; ++i) {
                 const auto & b = w.blocks[static_cast<size_t>(i)];
                 const int64_t right = c.block_right_pads[static_cast<size_t>(i)];
                 const int64_t left = c.kernel - 1 - right;
                 // Rows past the request are zeroed so each conv sees offline zero padding.
-                auto * x = ggml_mul(g, h, row_mask.tensor);
+                auto * x = ggml_mul(g, h.tensor, row_mask.tensor);
                 x = ggml_pad_ext(g, x, 0, 0, static_cast<int>(left), static_cast<int>(right), 0, 0, 0, 0);
-                const auto conv_input = core::wrap_tensor(ggml_cont(g, x),
-                    TensorShape::from_dims({1, rows + c.kernel - 1, c.dim}));
-                auto conv = modules::DepthwiseConv1dModule({c.dim, c.kernel, 1, 0, 1, false})
-                    .build_time_major(ctx, conv_input, {b.dwconv, std::nullopt});
-                auto * r = ggml_add(g, ggml_reshape_2d(g, conv.tensor, c.dim, rows), b.dwconv_bias.tensor);
-                r = layer_norm(g, r, b.norm);
-                r = ggml_gelu_erf(g, linear(g, r, b.pw1, b.pw1_bias));  // upstream uses the exact GELU
-                r = linear(g, r, b.pw2, b.pw2_bias);
-                h = ggml_add(g, h, ggml_mul(g, r, b.gamma.tensor));
+                auto conv = depthwise.build_time_major(ctx, wrap(ggml_cont(g, x), {1, rows + c.kernel - 1, c.dim}),
+                                                       {b.dwconv.weight, std::nullopt});
+                auto r = wrap(ggml_add(g, ggml_reshape_2d(g, conv.tensor, c.dim, rows), b.dwconv.bias->tensor),
+                              {rows, c.dim});
+                r = mlp.build(ctx, norm.build(ctx, r, b.norm), b.mlp);
+                h = wrap(ggml_add(g, h.tensor, ggml_mul(g, r.tensor, b.gamma.tensor)), {rows, c.dim});
             }
-            h = layer_norm(g, h, w.final_norm);
-            output = linear(g, h, w.head, w.head_bias);                  // [n_fft + 2, rows]
+            h = norm.build(ctx, h, w.final_norm);
+            output = linear(c.dim, c.n_fft + 2).build(ctx, h, w.head).tensor;  // [rows, n_fft + 2]
             ggml_set_output(output);
             ggml_build_forward_expand(graph.graph(), output);
             graph.allocate();
