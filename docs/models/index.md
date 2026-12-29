@@ -2326,7 +2326,26 @@ Experimental community port of the Nemotron-H speech language model for offline 
 
 Offline speech recognition with punctuation for 23 languages in 12 packs of 1 to 4 languages each: a 63M-parameter Zipformer2 encoder with a transducer and Silero VAD segmentation.
 
-No downloadable packages in the spec.
+<details>
+<summary>15 packages</summary>
+
+- **TinyASR AR Q4_0**: [`tinyasr-ar-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-ar-q4_0.gguf)
+- **TinyASR EN-ES-IT-PT Q4_0**: [`tinyasr-en-es-it-pt-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-es-it-pt-q4_0.gguf)
+- **TinyASR EN-FA Q4_0**: [`tinyasr-en-fa-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-fa-q4_0.gguf)
+- **TinyASR EN-KM Q4_0**: [`tinyasr-en-km-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-km-q4_0.gguf)
+- **TinyASR EN-RU-UK F16**: [`tinyasr-en-ru-uk-f16.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-f16.gguf)
+- **TinyASR EN-RU-UK F32**: [`tinyasr-en-ru-uk-f32.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-f32.gguf)
+- **TinyASR EN-RU-UK Q4_0** **(default)**: [`tinyasr-en-ru-uk-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q4_0.gguf)
+- **TinyASR EN-RU-UK Q8_0**: [`tinyasr-en-ru-uk-q8_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q8_0.gguf)
+- **TinyASR FR-DE Q4_0**: [`tinyasr-fr-de-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-fr-de-q4_0.gguf)
+- **TinyASR HI-MR-UR Q4_0**: [`tinyasr-hi-mr-ur-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-hi-mr-ur-q4_0.gguf)
+- **TinyASR ID-MS Q4_0**: [`tinyasr-id-ms-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-id-ms-q4_0.gguf)
+- **TinyASR PL-CS-SK Q4_0**: [`tinyasr-pl-cs-sk-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-pl-cs-sk-q4_0.gguf)
+- **TinyASR TR-AZ Q4_0**: [`tinyasr-tr-az-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-tr-az-q4_0.gguf)
+- **TinyASR UZ Q4_0**: [`tinyasr-uz-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-uz-q4_0.gguf)
+- **TinyASR ZH Q4_0**: [`tinyasr-zh-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-zh-q4_0.gguf)
+
+</details>
 
 ### Whistle ASR (`whistle_asr`) - experimental
 
