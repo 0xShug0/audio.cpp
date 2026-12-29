@@ -460,6 +460,14 @@ void test_languages() {
     const n::Frontend chinese(n::chinese());
     require_eq(chinese.normalize("共￥86.40，另付¥5。"), std::string("共八十六点四零元，另付五元。"),
                "Chinese yuan signs preserve decimal precision and attach to surrounding prose");
+    const std::vector<std::pair<std::string, std::string>> yuan_amounts = {
+        {"100元", "一百元"}, {"100万元", "一百万元"}, {"3.5亿", "三点五亿"}, {"1000日元", "一千日元"},
+        {"100 萬元", "一百 萬元"}, {"3.5億", "三点五億"}, {"86.40", "八十六点四零元"}
+    };
+    for (const auto sign : {"¥", "￥"}) {
+        for (const auto & entry : yuan_amounts)
+            require_eq(chinese.normalize(sign + entry.first), entry.second, "Chinese currency suffix " + (sign + entry.first));
+    }
     const std::vector<std::pair<std::string, std::string>> chinese_cardinals = {
         {"10000", "一万"}, {"1000000", "一百万"}, {"10001", "一万零一"},
         {"10010", "一万零一十"}, {"1010", "一千零一十"}, {"100000001", "一亿零一"},

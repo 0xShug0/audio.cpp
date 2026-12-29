@@ -199,6 +199,16 @@ protected:
         }
         return read_scalar(number);
     }
+    std::string read_money(const Money & value, const Context & context) const override {
+        if (value.currency == "CNY" && value.scale.empty()) {
+            // The following text already supplies the unit or scale (¥100万元, ¥1000日元).
+            auto suffix = context.text.substr(context.offset + context.length);
+            while (!suffix.empty() && suffix.front() == ' ') suffix.remove_prefix(1);
+            for (const std::string_view unit : {"元", "圆", "圓", "日元", "日圆", "日圓", "人民币", "人民幣", "万", "萬", "亿", "億"})
+                if (suffix.substr(0, unit.size()) == unit) return read_scalar(value.amount);
+        }
+        return LanguagePack::read_money(value, context);
+    }
     std::string read_time(const Time & value, const Context & context) const override {
         // H:MM is also ratio notation. Read it as a ratio only when written exactly
         // that way (no seconds, meridiem or leading zero) next to a ratio word.
