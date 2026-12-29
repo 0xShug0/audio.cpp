@@ -116,6 +116,8 @@ convolutions with F32 weights then run through the op, the F0 predictor stays on
 integrated into the phase of the sine source, so a different summation order drifts the waveform over a long
 utterance). A family that sets it declares a session option for it; CosyVoice3 does (`cosyvoice3.conv1d_direct`,
 default `auto`). `hift_vocoder_direct_test` compares a CosyVoice3-shaped vocoder with generated weights on both paths.
+The Qwen3 speech tokenizer decoder takes the policy in its runtime constructor (default `Off`); Qwen3-TTS exposes it as
+`qwen3_tts.conv1d_direct` (default `off`).
 
 Backend-specific lowerings must be explicit supported choices. `ModuleBuildContext::elide_identity_reshapes` is opt-in because changing views can enable fusion and alter rounding. Weight dtype, accumulation precision and activation dtype are separate controls. A module's availability does not prove every dtype/layout works on every backend.
 
