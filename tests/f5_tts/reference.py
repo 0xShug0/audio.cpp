@@ -46,6 +46,9 @@ def main():
         ("MSA", "Hello.", "Again.", "①〈Hello. Again.〉", "Hello. Again."),
         ("IRQ", "مرحبا", "أهلا", "⑤〈مرحباأهلا〉", "مرحباأهلا"),
         ("unknown", "", "🙂", "⓪〈🙂〉", "🙂"),
+        # F5-TTS replaces curly quotes and ';', Habibi and its vocabularies keep them.
+        ("UNK", "", "It’s ‘so’ “yes”; ok.", "⓪〈It’s ‘so’ “yes”; ok.〉",
+         "It’s ‘so’ “yes”; ok." if "‘" in vocab else "It's 'so' \"yes\", ok."),
     ]
     token_dir = args.output / "tokens"
     token_dir.mkdir(exist_ok=True)

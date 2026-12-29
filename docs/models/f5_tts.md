@@ -145,6 +145,7 @@ The safetensors source layout stays supported for development; the packaged/defa
 The prompt follows the `vocab.txt` beside the checkpoint. Only Habibi Unified has the dialect
 tokens and the brackets around the text; F5-TTS, its finetunes and the specialized Habibi
 checkpoints get the plain reference transcript and text, like in the official code, and ignore
-`dialect`.
+`dialect`. For F5-TTS and its finetunes `“ ”` become `"`, `‘ ’` become `'` and `;` becomes `,`,
+also like in the official code; the Habibi checkpoints get these characters as they are.
 
 Both are non-commercial licenses; keep that in mind before shipping anything built on them.

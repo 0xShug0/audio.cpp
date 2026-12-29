@@ -240,6 +240,17 @@ std::string apply_ref_trailing_space(std::string ref_text) {
     return ref_text;
 }
 
+// F5-TTS replaces curly quotes and ';' in front of its tokenizer (Python:
+// convert_char_to_pinyin), Habibi takes the text as it is (text_list_formatter). '‘' tells
+// them apart: all Habibi vocabularies have it, those of F5-TTS and its finetunes do not.
+std::string replace_punctuation(
+    const std::unordered_map<std::string, int32_t> & vocab, const std::string & s) {
+    if (vocab.count("\xE2\x80\x98") != 0) return s;
+    static const std::vector<text::CodepointReplacement> rules{
+        {{0x201C, 0x201D}, "\""}, {{0x2018, 0x2019}, "'"}, {{';', ';'}, ","}};
+    return text::replace_codepoints(s, rules);
+}
+
 // Prompt assembly. Habibi Unified: dialect token + 〈ref_text + gen_chunk〉. It is trained
 // with these tokens and has all of them in its vocabulary. F5-TTS, its finetunes and
 // Habibi Specialized take plain text (Python: dialect_id=None).
@@ -252,7 +263,7 @@ std::string assemble_chunk_text(
     // All of them, for every dialect: the brackets and single circled digits are ordinary
     // CJK characters that another vocabulary may contain.
     for (const std::string & mark : {std::string(dialect_token("UNK")), token, open, close}) {
-        if (vocab.count(mark) == 0) return ref_text + chunk;
+        if (vocab.count(mark) == 0) return replace_punctuation(vocab, ref_text + chunk);
     }
     return token + open + ref_text + chunk + close;
 }
