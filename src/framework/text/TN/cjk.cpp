@@ -265,9 +265,11 @@ private:
         };
         trim();
         while (!after.empty() && after.front() == ' ') after.remove_prefix(1);
+        // 可以8:15混合, 所以8:15混合: 以 is part of another word here, not a ratio marker.
+        if (ends_with("可以") || ends_with("所以")) return false;
         // 按3:20配, 以3:20的比例: both sides are required, since 按20:45配送 is a clock.
         if (ends_with("按") || ends_with("按照") || ends_with("以")) {
-            for (const std::string_view word : {"的比例", "的配比", "比例", "配比", "配制", "调配", "混合", "稀释"})
+            for (const std::string_view word : {"的比例", "的配比", "比例", "配比", "配制", "配成", "调配", "混合", "稀释"})
                 if (after.substr(0, word.size()) == word) return true;
             constexpr std::string_view mix = "配";
             return after.substr(0, mix.size()) == mix && word_boundary_after(after, mix.size());
