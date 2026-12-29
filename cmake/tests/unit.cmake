@@ -265,10 +265,11 @@ add_engine_test(mel_spectrogram_frontend_test tests/unittests/test_mel_spectrogr
 # midi_file
 add_engine_test(midi_file_test tests/unittests/test_midi_file.cpp)
 
-# pokka_tts frame noise, English text items and config validation (no checkpoint)
+# pokka_tts frame noise, English text, config validation and chunking (no checkpoint)
 if (pokka_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(pokka_tts_frontend_test tests/pokka_tts/test_frontend.cpp)
     add_engine_test(pokka_tts_assets_test tests/pokka_tts/test_assets.cpp)
+    add_engine_test(pokka_tts_chunking_test tests/pokka_tts/test_chunking.cpp)
 endif()
 
 # musicgen delay pattern, sinusoidal positions and sampling (header-only components)

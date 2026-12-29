@@ -1,5 +1,6 @@
 #include "engine/community_models/pokka_tts/session.h"
 
+#include "engine/community_models/pokka_tts/chunking.h"
 #include "engine/community_models/pokka_tts/pipeline.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/errors.h"
@@ -12,9 +13,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <deque>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -87,14 +88,24 @@ public:
 
         const int64_t chunk_size = text::parse_text_chunk_size_override(request.options).value_or(kDefaultChunkSize);
         const auto chunk_mode = text::parse_text_chunk_mode_override(request.options).value_or(text::TextChunkMode::Default);
-        const auto chunks = encode_chunks(request.text_input->text, variety, chunk_size, chunk_mode);
+        // Sizing and synthesis use the same token ids, as upstream's chunk plan does.
+        const auto & frontend = pipeline_->frontend();
+        TokenChunkOptions chunking;
+        chunking.chunk_size = chunk_size;
+        chunking.mode = chunk_mode;
+        chunking.max_tokens = static_cast<size_t>(defaults.max_tokens_per_chunk);
+        chunking.prefix_tokens = variety.empty() ? 1 : 2;
+        const auto chunks = encode_text_chunks(request.text_input->text, chunking, [&](std::string_view text) {
+            return frontend.encode(frontend.normalize(text), variety);
+        });
         if (chunks.empty()) throw runtime::InvalidRequestError("pokka_tts input produced no tokens");
 
         const auto rate = static_cast<int>(assets_->vocos.sample_rate);
         const auto pause = static_cast<size_t>(std::lround(defaults.chunk_pause_seconds * static_cast<float>(rate)));
         std::vector<float> waveform;
         for (size_t i = 0; i < chunks.size(); ++i) {
-            const auto audio = pipeline_->synthesize(chunks[i], voice, options, seed + static_cast<uint32_t>(i));
+            debug::timing_log_scalar("pokka_tts.chunk_tokens", static_cast<double>(chunks[i].tokens.size()));
+            const auto audio = pipeline_->synthesize(chunks[i].tokens, voice, options, seed + static_cast<uint32_t>(i));
             waveform.insert(waveform.end(), audio.begin(), audio.end());
             if (i + 1 < chunks.size()) waveform.insert(waveform.end(), pause, 0.0F);
         }
@@ -115,31 +126,6 @@ private:
             throw runtime::InvalidRequestError(error.what());
         }
         return voices_.emplace(voice_id, pipeline_->flow_lm().prepare_voice(latents)).first->second;
-    }
-
-    // Framework chunks, re-split until each encodes within upstream's 280-token chunk budget.
-    std::vector<std::vector<int32_t>> encode_chunks(const std::string & text, const std::string & variety,
-                                                    int64_t chunk_size, text::TextChunkMode mode) const {
-        const auto & frontend = pipeline_->frontend();
-        const auto limit = static_cast<size_t>(assets_->defaults.max_tokens_per_chunk);
-        std::deque<std::pair<std::string, int64_t>> pending;
-        for (auto & chunk : text::split_text_chunks(text, chunk_size, mode)) pending.emplace_back(std::move(chunk), chunk_size);
-        std::vector<std::vector<int32_t>> out;
-        while (!pending.empty()) {
-            auto [chunk, budget] = std::move(pending.front());
-            pending.pop_front();
-            auto tokens = frontend.encode(frontend.normalize(chunk), variety);
-            if (tokens.size() <= 1 + (variety.empty() ? 0 : 1)) continue;
-            if (tokens.size() > limit && budget > 16) {
-                auto parts = text::split_text_chunks(chunk, budget / 2, mode);
-                if (parts.size() > 1) {
-                    for (auto it = parts.rbegin(); it != parts.rend(); ++it) pending.emplace_front(std::move(*it), budget / 2);
-                    continue;
-                }
-            }
-            out.push_back(std::move(tokens));
-        }
-        return out;
     }
 
     runtime::TaskSpec task_;

@@ -3416,6 +3416,7 @@ audiocpp_add_model(musicgen
 audiocpp_add_model(pokka_tts
     SOURCES
         src/community_models/pokka_tts/assets.cpp
+        src/community_models/pokka_tts/chunking.cpp
         src/community_models/pokka_tts/flow_lm.cpp
         src/community_models/pokka_tts/frontend.cpp
         src/community_models/pokka_tts/pipeline.cpp
@@ -3425,7 +3426,6 @@ audiocpp_add_model(pokka_tts
         engine/community_models/pokka_tts/session.h
     LOADERS
         engine::community_models::pokka_tts::make_pokka_tts_loader
-    OBJECT_LIBRARIES utf8proc_vendor
 )
 
 audiocpp_add_model(soprano_tts
