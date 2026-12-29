@@ -274,3 +274,22 @@ import {
   );
   console.log('PASS active cue lookup, timestamp formatting/parsing, video detection, and SRT/VTT export');
 }
+
+// A blank line inside the editor must not end the exported cue.
+{
+  for (const text of ['First\n\nSecond', 'First\r\n \t\r\nSecond', 'First\r\rSecond']) {
+    const cues = [
+      { id: 'a', start: 1, end: 2, text },
+      { id: 'b', start: 3, end: 4, text: 'Next' }
+    ];
+    assert.equal(
+      serializeVtt(cues),
+      'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFirst\nSecond\n\n00:00:03.000 --> 00:00:04.000\nNext\n'
+    );
+    assert.equal(
+      serializeSrt(cues),
+      '1\n00:00:01,000 --> 00:00:02,000\nFirst\nSecond\n\n2\n00:00:03,000 --> 00:00:04,000\nNext\n'
+    );
+  }
+  console.log('PASS multiline cue export preserves text after blank lines');
+}
