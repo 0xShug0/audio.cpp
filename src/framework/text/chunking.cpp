@@ -57,32 +57,17 @@ bool is_horizontal_ascii_space(std::string_view token) noexcept {
     return token == " " || token == "\t" || token == "\f" || token == "\v";
 }
 
-bool is_ascii_sentence_break(std::string_view token) noexcept {
-    return token == "." || token == "!" || token == "?";
-}
-
 bool is_sentence_break(std::string_view token) {
-    return is_ascii_sentence_break(token) ||
+    return token == "." || token == "!" || token == "?" ||
            token == u8"。" || token == u8"！" || token == u8"？";
 }
 
-bool sentence_boundary(const std::vector<CodepointSpan> & spans, size_t end) {
-    if (end == 0 || end > spans.size()) {
+bool is_sentence_break_at(const std::vector<CodepointSpan> & spans, size_t i) {
+    if (spans[i].text == "." && i > 0 && i + 1 < spans.size() &&
+        is_ascii_digit(spans[i - 1].codepoint) && is_ascii_digit(spans[i + 1].codepoint)) {
         return false;
     }
-    const auto stop = spans[end - 1].text;
-    if (!is_ascii_sentence_break(stop) || end == spans.size()) {
-        return is_sentence_break(stop);
-    }
-    const auto & next = spans[end];
-    if (is_ascii_sentence_break(next.text)) {
-        return false;
-    }
-    if (stop != "." || (end > 1 && is_ascii_sentence_break(spans[end - 2].text))) {
-        return true;
-    }
-    return !is_unicode_letter(next.codepoint) && !is_unicode_number(next.codepoint) &&
-           !is_unicode_mark(next.codepoint);
+    return is_sentence_break(spans[i].text);
 }
 
 // Closing quotes and brackets that end a sentence together with the stop before
@@ -324,7 +309,7 @@ std::vector<TextUnit> split_tag_aware_units(const std::vector<CodepointSpan> & s
             while (span_pos < spans.size() &&
                    !is_ascii_space(spans[span_pos].text) &&
                    !is_tag_open(spans[span_pos].text) &&
-                   !sentence_boundary(spans, span_pos)) {
+                   !is_sentence_break_at(spans, span_pos - 1)) {
                 ++span_pos;
             }
             if (is_sentence_break(spans[span_pos - 1].text)) {
@@ -529,7 +514,7 @@ std::vector<std::string> split_text_chunks_japanese(
         size_t end = hard_end;
         if (hard_end < spans.size()) {
             for (size_t i = hard_end; i > start + 1; --i) {
-                if (sentence_boundary(spans, i)) {
+                if (is_sentence_break_at(spans, i - 1)) {
                     end = i;
                     break;
                 }

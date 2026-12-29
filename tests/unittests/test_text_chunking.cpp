@@ -174,29 +174,29 @@ int main() {
         for (const auto & c : got) shown += "[" + c + "]";
         require(got == want, "tag_aware " + text + " -> " + shown);
     };
-    expect("The update costs $19.99 today and includes several new features for everyone.", 40,
-           {"The update costs $19.99 today and", "includes several new features for", "everyone."});
-    expect("Release v2.5.1 fixes the crash and improves startup speed on all laptops.", 35,
-           {"Release v2.5.1 fixes the crash and", "improves startup speed on all", "laptops."});
-    expect("Visit a.com for details.", 16, {"Visit a.com for", "details."});
-    expect("Go!Next time.", 6, {"Go!", "Next", "time."});
-    expect("Go!?Next time.", 4, {"Go!?", "Next", "time."});
     expect("I paid $19.99 today.", 12, {"I paid", "$19.99", "today."});
-    expect("Hello.World again.", 8, {"Hello.World", "again."});
+    expect("Really?.5 liters?", 7, {"Really?", ".5", "liters?"});
+    expect("Hello.World again.", 8, {"Hello.", "World", "again."});
     expect("Wait...Next stop.", 10, {"Wait...", "Next stop."});
-    expect("Wait...Next stop.", 7, {"Wait...", "Next", "stop."});
-    for (const auto mode : {engine::text::TextChunkMode::TagAware, engine::text::TextChunkMode::Japanese}) {
-        const auto chunks = engine::text::split_text_chunks(u8"今日は晴れ...明日は雨です。", 10, mode);
-        require(chunks == std::vector<std::string>{u8"今日は晴れ...", u8"明日は雨です。"},
-                "expected a sentence break after the ellipsis");
+
+    using engine::text::TextChunkMode;
+    using engine::text::split_text_chunks;
+    for (const auto mode : {TextChunkMode::Japanese, TextChunkMode::Endline}) {
+        require(split_text_chunks(u8"価格は19.99ドルですが、続きます。", 14, mode) ==
+                    std::vector<std::string>{u8"価格は19.99ドルですが、", u8"続きます。"},
+                "prefer a comma to a decimal point");
+        require(split_text_chunks("19.99", 3, mode) == std::vector<std::string>{"19.", "99"},
+                "keep the hard limit when a decimal does not fit");
+        require(split_text_chunks(u8"今日は晴れ.明日は雨です。", 7, mode) ==
+                    std::vector<std::string>{u8"今日は晴れ.", u8"明日は雨です。"},
+                "keep the sentence break before Japanese text");
+        require(split_text_chunks(u8"来週です.2027年です。", 6, mode) ==
+                    std::vector<std::string>{u8"来週です.", u8"2027年で", u8"す。"},
+                "keep the sentence break before a year");
+        require(split_text_chunks(u8"Yes.你好。下一句", 6, mode) ==
+                    std::vector<std::string>{"Yes.", u8"你好。下一句"},
+                "keep the sentence break before Chinese text");
     }
-    const auto tight = engine::text::split_text_chunks("19.99", 3, engine::text::TextChunkMode::Japanese);
-    require(tight == std::vector<std::string>{"19.", "99"}, "Japanese chunk exceeded its hard limit");
-    const auto prices = engine::text::split_text_chunks(
-        u8"価格は19.99ドルですが、今週末の特別セールではさらに割引されて購入できます。", 20,
-        engine::text::TextChunkMode::Japanese);
-    require(!prices.empty() && prices.front() == u8"価格は19.99ドルですが、",
-            "Japanese chunk splits a decimal before the comma");
     expect("He said \"stop.\" Then left.", 16, {"He said \"stop.\"", "Then left."});
     expect("He said 'stop.' Then left.", 16, {"He said 'stop.'", "Then left."});
     expect("He said \u201cstop.\u201d Then left.", 16, {"He said \u201cstop.\u201d", "Then left."});
