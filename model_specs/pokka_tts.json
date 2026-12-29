@@ -30,7 +30,7 @@
             {
                 "name": "voice_id",
                 "type": "enum",
-                "description": "Built-in voice preset. The default follows the language: en-us-f, or en-gb-m for en-GB.",
+                "description": "Built-in voice preset. Defaults to en-gb-m for en-GB, en-au-m for en-AU and en-us-f otherwise.",
                 "values": [
                     "en-us-f",
                     "en-us-f2",
@@ -124,8 +124,52 @@
         ],
         "load": []
     },
-    "package_defaults": {},
-    "packages": [],
+    "package_defaults": {
+        "download": {
+            "kind": "huggingface_snapshot",
+            "repo": "audio-cpp/audio.cpp-gguf",
+            "revision": "main",
+            "gated": false
+        }
+    },
+    "packages": [
+        {
+            "id": "pokka_mini_q8_0",
+            "display_name": "Pokka Mini Q8_0",
+            "format": "gguf",
+            "precision": "q8_0",
+            "default": true,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-q8_0.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        },
+        {
+            "id": "pokka_mini_f16",
+            "display_name": "Pokka Mini F16",
+            "format": "gguf",
+            "precision": "f16",
+            "default": false,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-f16.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        },
+        {
+            "id": "pokka_mini_f32",
+            "display_name": "Pokka Mini F32",
+            "format": "gguf",
+            "precision": "f32",
+            "default": false,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-f32.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        }
+    ],
     "dependencies": [],
     "sources": [
         {
@@ -164,6 +208,20 @@
         ],
         "docs": [
             "docs/models/pokka_tts.md"
+        ],
+        "recommended_package": "pokka_mini_q8_0",
+        "builtin_voices": [
+            "en-us-f",
+            "en-us-f2",
+            "en-us-m",
+            "en-us-m2",
+            "en-gb-m",
+            "en-gb-f",
+            "en-gb-m2",
+            "en-gb-m3",
+            "en-au-m",
+            "en-intl-f",
+            "en-intl-m"
         ]
     }
 }
