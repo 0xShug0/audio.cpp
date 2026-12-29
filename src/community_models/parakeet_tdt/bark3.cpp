@@ -12,16 +12,6 @@
 #include <utility>
 
 namespace engine::community_models::parakeet_tdt {
-runtime::GraphOptimizationOptions bark3_encoder_graph_options(runtime::GraphOptimizationBackend backend) {
-    auto options = runtime::graph_optimization_options_for_backend(backend);
-    if (backend == runtime::GraphOptimizationBackend::Cpu) {
-        // Allocation happens after optimization. ggml needs the view nodes to
-        // release their backing buffers at the correct last-use boundary.
-        options.elide_metadata_only_ops = false;
-        options.elide_noop_nodes = false;
-    }
-    return options;
-}
 namespace {
 constexpr int kSampleRate = 16000;
 

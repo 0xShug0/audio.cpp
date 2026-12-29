@@ -3,6 +3,7 @@
 #include "test_assert.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/errors.h"
+#include "engine/framework/runtime/graph_optimizer.h"
 #include "ggml-alloc.h"
 
 #include <algorithm>
@@ -76,12 +77,13 @@ size_t allocation_probe(bool bark_policy) {
     ggml_set_output(result);
     auto * graph = ggml_new_graph_custom(context.get(), 1024, false);
     ggml_build_forward_expand(graph, result);
-    const auto cpu = rt::GraphOptimizationBackend::Cpu;
-    auto options = bark_policy ? bark::bark3_encoder_graph_options(cpu)
-                               : rt::graph_optimization_options_for_backend(cpu);
-    options.enabled = true;  // Exercise allocation planning even with a caller opt-out env var.
-    if (!bark_policy) options.elide_noop_nodes = options.elide_metadata_only_ops = true;
-    rt::optimize_graph(*graph, options);
+    // The encoder now allocates the original graph, retaining every view
+    // needed for lifetime tracking. Compare with the old unsafe schedule.
+    if (!bark_policy) {
+        auto options = rt::graph_optimization_options_for_backend(rt::GraphOptimizationBackend::Cpu, true);
+        options.elide_noop_nodes = options.elide_metadata_only_ops = true;
+        rt::optimize_graph(*graph, options);
+    }
     auto backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>(
         engine::core::init_backend({engine::core::BackendType::Cpu, 0, 1}), ggml_backend_free);
     auto allocator = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>(

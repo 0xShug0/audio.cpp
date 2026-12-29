@@ -1,7 +1,6 @@
 #pragma once
 
 #include "engine/framework/runtime/session.h"
-#include "engine/framework/runtime/graph_optimizer.h"
 #include "engine/community_models/parakeet_tdt/frontend.h"
 
 #include <memory>
@@ -12,7 +11,6 @@ namespace engine::community_models::parakeet_tdt {
 // Model-local adaptation of the publisher's 250 ms input prefix. The ordinary
 // Parakeet and Phonon sessions keep their existing preprocessing and clocks.
 inline constexpr int64_t kBark3InputPrefixSamples = 4000;
-runtime::GraphOptimizationOptions bark3_encoder_graph_options(runtime::GraphOptimizationBackend backend);
 
 // Cache only unnormalized, context-independent log-mel frames. Each window
 // still recomputes its boundary frames and its whole-window normalization;

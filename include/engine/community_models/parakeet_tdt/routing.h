@@ -4,7 +4,6 @@
 #include "engine/community_models/parakeet_tdt/frontend.h"
 #include "engine/community_models/parakeet_tdt/predictor.h"
 #include "engine/framework/model_spec/metadata.h"
-#include "engine/framework/runtime/graph_optimizer.h"
 
 #include <string_view>
 
@@ -20,7 +19,6 @@ struct ParakeetImplementation {
     SessionFactory streaming;
     std::shared_ptr<const Predictor> (*load_predictor)(
         core::BackendWeightStore &, const ParakeetTDTAssets &, assets::TensorStorageType);
-    runtime::GraphOptimizationOptions (*encoder_graph_options)(runtime::GraphOptimizationBackend);
     std::shared_ptr<const EncoderInputBlock> (*load_encoder_input_block)(
         core::BackendWeightStore &, const ParakeetTDTAssets &, assets::TensorStorageType) = nullptr;
     std::unique_ptr<WindowFrontend> (*window_frontend)(std::shared_ptr<const ParakeetTDTAssets>) = nullptr;
