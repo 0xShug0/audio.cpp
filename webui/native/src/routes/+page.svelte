@@ -1464,7 +1464,7 @@
     } else if (!text.trim() && selected?.default_text) {
       text = selected.default_text;
     }
-    if (selected?.builtin_voices?.length && selected.default_voice && !quickStartVoice) {
+    if (selected?.builtin_voices?.length && selected.default_voice && !quickStartVoice && !savedVoiceId && !voiceFile) {
       quickStartVoice = selected.default_voice;
     }
     advancedJson = '{}';
@@ -2508,7 +2508,7 @@
           options.video = await uploadFile(videoFile, aborter?.signal);
         }
         const audio = acceptsSource ? await stagedPath(sourceFile) : undefined;
-      const voiceRef = (needsVoice || selected.family === 'magenta_realtime_3') && !usesVibeVoiceSpeakerFiles && !(usesBuiltInVoiceSelector && quickStartVoice)
+      const voiceRef = (needsVoice || selected.family === 'magenta_realtime_3') && !usesVibeVoiceSpeakerFiles && !(usesBuiltInVoiceSelector && quickStartVoice && !savedVoiceId)
         ? await stagedPath(voiceFile) : undefined;
 
       if (['tts', 'clon', 'vdes'].includes(selected.task)) {
