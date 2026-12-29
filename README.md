@@ -510,6 +510,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_windows.
 
 Common presets:
 
+If PowerShell says that running scripts is disabled, run a preset through `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`, as in the command above.
+
 ```powershell
 .\scripts\build_windows.ps1 -Preset windows-cuda-release -Target audiocpp_cli -DeploymentBuild
 .\scripts\build_windows.ps1 -Preset windows-vulkan-release -Target audiocpp_cli -DeploymentBuild
