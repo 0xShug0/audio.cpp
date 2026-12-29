@@ -20,13 +20,20 @@ struct GenerationOptions {
     int64_t max_frames = 0;  // 0: clamp(4 * tokens + 20, 32, 300), as upstream
 };
 
-// Per-frame values of one synthesized chunk, for parity checks.
-struct ChunkTrace {
-    std::vector<float> noise;    // [frames, latent_dim]
-    std::vector<float> hidden;   // [frames, d_model] out_norm output
-    std::vector<float> eos;      // [frames]
-    std::vector<float> latents;  // [frames, latent_dim] denormalized
-    std::optional<int64_t> eos_frame;
+// Upstream's stop rule: the first frame at or after min_frames_before_eos whose
+// EOS logit exceeds the threshold triggers, and frames_after_eos more frames follow.
+class EosRule {
+public:
+    explicit EosRule(const GenerationOptions & options) : options_(options) {}
+    bool done(int64_t frame) const { return trigger_ && frame >= *trigger_ + options_.frames_after_eos; }
+    void observe(int64_t frame, float eos_logit) {
+        if (!trigger_ && frame >= options_.min_frames_before_eos && eos_logit > options_.eos_threshold) trigger_ = frame;
+    }
+    std::optional<int64_t> trigger() const { return trigger_; }
+
+private:
+    GenerationOptions options_;
+    std::optional<int64_t> trigger_;
 };
 
 class Pipeline {
@@ -34,11 +41,12 @@ public:
     Pipeline(std::shared_ptr<const PokkaAssets> assets, core::ExecutionContext & execution,
              assets::TensorStorageType storage_type);
 
-    // One chunk: prefix-LM generation then Vocos. A non-null noise holds
-    // [frames, latent_dim] values that replace the seeded frame noise.
-    std::vector<float> synthesize(const std::vector<int32_t> & tokens, const std::vector<float> & voice_latents,
-                                  const GenerationOptions & options, uint32_t seed, ChunkTrace * trace = nullptr,
-                                  const std::vector<float> * noise = nullptr);
+    // One chunk: prefix-LM generation with seeded frame noise, then Vocos.
+    std::vector<float> synthesize(const std::vector<int32_t> & tokens, const VoiceConditioning & voice,
+                                  const GenerationOptions & options, uint32_t seed);
+
+    // Normalized flow LM latents [frames, latent_dim] to Vocos input, in place.
+    void denormalize(std::vector<float> & latents) const;
 
     const EnglishFrontend & frontend() const noexcept { return frontend_; }
     FlowLm & flow_lm() noexcept { return flow_lm_; }

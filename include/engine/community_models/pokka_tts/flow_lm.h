@@ -15,6 +15,14 @@ struct FlowStep {
     float eos_logit = 0.0F;
 };
 
+// Speaker rows of the prefix, [rows, d_model] row-major: bos_before_voice,
+// then each voice latent through speaker_proj. Prepare once per voice and
+// reuse it for every chunk and request.
+struct VoiceConditioning {
+    int64_t rows = 0;
+    std::vector<float> values;
+};
+
 // The Pokka flow LM: a prefix-LM transformer (bidirectional over the
 // [bos_before_voice | voice | text] prefix, causal over generated frames)
 // with gated attention, value residual and sandwich RMSNorms, followed by the
@@ -28,17 +36,18 @@ public:
     FlowLm(const FlowLm &) = delete;
     FlowLm & operator=(const FlowLm &) = delete;
 
-    // Writes the prefix into the KV cache and resets the step cursor. The
-    // cache is sized for at least max_steps generated frames.
-    void prefill(const std::vector<int32_t> & tokens, const std::vector<float> & voice_latents, int64_t max_steps);
+    // voice_latents: [frames, latent_dim] of a voice preset.
+    VoiceConditioning prepare_voice(const std::vector<float> & voice_latents) const;
+
+    // Writes the [voice | text] prefix into the KV cache and resets the step
+    // cursor. The cache is sized for at least max_steps generated frames.
+    void prefill(const std::vector<int32_t> & tokens, const VoiceConditioning & voice, int64_t max_steps);
 
     // One generated frame: input_linear(previous) -> transformer -> out_norm,
     // then EOS and next = noise + flow(z, noise). previous is nullptr for the
     // first frame (the learned BOS latent is used).
     FlowStep step(const float * previous, const std::vector<float> & noise);
 
-    // out_norm output of the last step, for parity checks.
-    const std::vector<float> & last_hidden() const noexcept;
     int64_t prefix_rows() const noexcept;
     size_t graph_rebuilds() const noexcept;
 

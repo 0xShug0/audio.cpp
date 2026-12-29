@@ -20,7 +20,6 @@ import numpy as np
 TOLERANCES = {
     "tokens": 0.0,
     "eos": 2e-3,
-    "hidden": 2e-4,
     "latents": 1e-3,
     "vocos_spec": 1e-3,
     "vocos_wav": 1e-4,
@@ -61,7 +60,6 @@ def main() -> int:
     stages = [
         ("tokens", ".tokens.i32", np.int32, "token_ids.npy"),
         ("eos", ".eos.f32", np.float32, "ref_eos.npy"),
-        ("hidden", ".hidden.f32", np.float32, "ref_hidden.npy"),
         ("latents", ".latents.f32", np.float32, "ref_latents_denorm.npy"),
         ("vocos_spec", ".vocos_spec.f32", np.float32, "ref_vocos_spec.npy"),
         ("vocos_wav", ".vocos_wav.f32", np.float32, "ref_wav.npy"),

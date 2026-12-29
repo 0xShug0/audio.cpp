@@ -14,6 +14,8 @@
 #include <cmath>
 #include <deque>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace engine::community_models::pokka_tts {
@@ -75,12 +77,7 @@ public:
             const auto found = assets_->default_voice_by_variety.find(variety);
             voice_id = found != assets_->default_voice_by_variety.end() ? found->second : assets_->default_voice;
         }
-        std::vector<float> voice;
-        try {
-            voice = assets_->voice_latents(voice_id);
-        } catch (const std::invalid_argument & error) {
-            throw runtime::InvalidRequestError(error.what());
-        }
+        const auto & voice = conditioning(voice_id);
 
         GenerationOptions options;
         options.temperature = runtime::parse_finite_float_option(request.options, {"temperature"}).value_or(defaults.temperature);
@@ -112,6 +109,18 @@ public:
     }
 
 private:
+    // Speaker prefix rows, prepared on first use and kept for later chunks and requests.
+    const VoiceConditioning & conditioning(const std::string & voice_id) {
+        if (const auto found = voices_.find(voice_id); found != voices_.end()) return found->second;
+        std::vector<float> latents;
+        try {
+            latents = assets_->voice_latents(voice_id);
+        } catch (const std::invalid_argument & error) {
+            throw runtime::InvalidRequestError(error.what());
+        }
+        return voices_.emplace(voice_id, pipeline_->flow_lm().prepare_voice(latents)).first->second;
+    }
+
     // Framework chunks, re-split until each encodes within upstream's 280-token chunk budget.
     std::vector<std::vector<int32_t>> encode_chunks(const std::string & text, const std::string & variety,
                                                     int64_t chunk_size, text::TextChunkMode mode) const {
@@ -141,6 +150,7 @@ private:
     std::shared_ptr<const PokkaAssets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<Pipeline> pipeline_;
+    std::unordered_map<std::string, VoiceConditioning> voices_;
 };
 
 }  // namespace

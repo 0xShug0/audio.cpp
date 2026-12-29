@@ -6,21 +6,27 @@
 //   <prefix>.tokens.i32       frontend token ids for --text (--tokens-only stops here)
 //   <prefix>.tokens.txt       one line of token ids per line of --text-file
 //   <prefix>.eos.f32          per-frame EOS logits      (with --noise-file: reference noise)
-//   <prefix>.hidden.f32       per-frame out_norm output [frames, d_model]
 //   <prefix>.latents.f32      denormalized latents      [frames, latent_dim]
 //   <prefix>.wav.f32          waveform
 //   <prefix>.vocos_spec.f32   Vocos head output for --latents-file
 //   <prefix>.vocos_wav.f32    Vocos waveform for --latents-file
 // Without --noise-file the seeded upstream frame noise is used, so the
 // waveform can be compared with the upstream runtime's output directly.
+//
+// The traced run drives FlowLm::step() here, so noise overrides and per-frame
+// values stay out of the production Pipeline. --repeat times Pipeline::synthesize().
 
+#include "engine/community_models/pokka_tts/noise.h"
 #include "engine/community_models/pokka_tts/pipeline.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/debug/profiler.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -61,7 +67,7 @@ int main(int argc, char ** argv) {
         std::string voice_id = "en-us-f", variety, weight_type = "native";
         uint32_t seed = 470;
         float temperature = 0.25F;
-        int repeats = 1;
+        int repeats = 0;
         bool tokens_only = false;
         for (int i = 1; i < argc; ++i) {
             const std::string flag = argv[i];
@@ -129,31 +135,63 @@ int main(int argc, char ** argv) {
         if (!tokens_file.empty() || !text.empty()) {
             const auto tokens = tokens_file.empty() ? read_raw<int32_t>(out_prefix + ".tokens.i32")
                                                     : read_raw<int32_t>(tokens_file);
-            const auto voice = assets->voice_latents(voice_id);
-            std::vector<float> noise;
-            if (!noise_file.empty()) noise = read_raw<float>(noise_file);
+            const auto prepare_start = std::chrono::steady_clock::now();
+            const auto voice = pipeline.flow_lm().prepare_voice(assets->voice_latents(voice_id));
+            std::cout << "prepare_voice_s=" << seconds_since(prepare_start) << " voice_rows=" << voice.rows << '\n';
             pokka::GenerationOptions options;
             options.temperature = temperature;
             options.max_frames = 300;
-            pokka::ChunkTrace trace;
-            std::vector<float> wav;
+
+            // Traced run: reference noise from --noise-file, else the seeded frame noise.
+            const auto latent_dim = static_cast<size_t>(assets->arch.latent_dim);
+            std::vector<float> noise_override;
+            if (!noise_file.empty()) noise_override = read_raw<float>(noise_file);
+            pokka::FrameNoise rng(seed);
+            const float std_dev = std::sqrt(std::max(temperature, 0.0F));
+            std::vector<float> noise(latent_dim), eos, latents;
+            auto & flow = pipeline.flow_lm();
+            flow.prefill(tokens, voice, options.max_frames);
+            pokka::EosRule rule(options);
+            for (int64_t frame = 0; frame < options.max_frames && !rule.done(frame); ++frame) {
+                if (noise_override.empty()) {
+                    rng.fill(noise.data(), noise.size(), std_dev);
+                } else {
+                    const auto offset = static_cast<size_t>(frame) * latent_dim;
+                    if (offset + latent_dim > noise_override.size()) break;
+                    std::copy_n(noise_override.begin() + static_cast<std::ptrdiff_t>(offset), latent_dim, noise.begin());
+                }
+                const float * previous = frame == 0 ? nullptr : latents.data() + static_cast<size_t>(frame - 1) * latent_dim;
+                const auto step = flow.step(previous, noise);
+                latents.insert(latents.end(), step.latent.begin(), step.latent.end());
+                eos.push_back(step.eos_logit);
+                rule.observe(frame, step.eos_logit);
+            }
+            pipeline.denormalize(latents);
+            const auto wav = pipeline.vocoder().decode(latents);
+            std::cout << "frames=" << eos.size() << " eos_frame=" << rule.trigger().value_or(-1)
+                      << " samples=" << wav.size() << '\n';
+            write_raw(out_prefix + ".eos.f32", eos);
+            write_raw(out_prefix + ".latents.f32", latents);
+            write_raw(out_prefix + ".wav.f32", wav);
+
+            // Production path timing. With seeded noise it must reproduce the traced waveform.
             for (int repeat = 0; repeat < repeats; ++repeat) {
                 const auto start = std::chrono::steady_clock::now();
-                wav = pipeline.synthesize(tokens, voice, options, seed, &trace, noise.empty() ? nullptr : &noise);
+                const auto audio = pipeline.synthesize(tokens, voice, options, seed);
                 const double elapsed = seconds_since(start);
-                const double audio_s = static_cast<double>(wav.size()) / static_cast<double>(assets->vocos.sample_rate);
-                std::cout << "repeat=" << repeat << " frames=" << trace.eos.size()
-                          << " eos_frame=" << (trace.eos_frame ? *trace.eos_frame : -1)
-                          << " samples=" << wav.size() << " synth_s=" << elapsed << " rtf=" << elapsed / audio_s
-                          << " graph_rebuilds=" << pipeline.flow_lm().graph_rebuilds();
+                const double audio_s = static_cast<double>(audio.size()) / static_cast<double>(assets->vocos.sample_rate);
+                std::cout << "repeat=" << repeat << " samples=" << audio.size() << " synth_s=" << elapsed
+                          << " rtf=" << elapsed / audio_s << " graph_rebuilds=" << flow.graph_rebuilds();
+                if (noise_override.empty()) {
+                    float max_abs = audio.size() == wav.size() ? 0.0F : std::numeric_limits<float>::infinity();
+                    for (size_t i = 0; i < audio.size() && i < wav.size(); ++i)
+                        max_abs = std::max(max_abs, std::fabs(audio[i] - wav[i]));
+                    std::cout << " vs_traced_max_abs=" << max_abs;
+                }
                 const auto memory = engine::core::query_backend_memory(config);
                 if (memory.available) std::cout << " device_used_mib=" << memory.used_bytes / (1024 * 1024);
                 std::cout << '\n';
             }
-            write_raw(out_prefix + ".eos.f32", trace.eos);
-            write_raw(out_prefix + ".hidden.f32", trace.hidden);
-            write_raw(out_prefix + ".latents.f32", trace.latents);
-            write_raw(out_prefix + ".wav.f32", wav);
         }
         return 0;
     } catch (const std::exception & error) {

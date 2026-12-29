@@ -158,7 +158,6 @@ struct FlowLm::Impl {
         TensorValue prefix_x, prefix_pos, prefix_mask;
         TensorValue step_prev, step_noise, step_pos, step_mask, start_time, end_time;
         ggml_tensor * step_out = nullptr;
-        ggml_tensor * step_hidden = nullptr;
 
         Graphs(core::ExecutionContext & execution, const PokkaAssets & assets, const Weights & weights,
                int64_t prefix_rows, int64_t capacity_rows)
@@ -207,18 +206,15 @@ struct FlowLm::Impl {
                 auto x = linear(a.latent_dim, a.d_model).build(ctx, step_prev, weights.input_linear);
                 x = build_layers(ctx, assets, weights, x, step_pos, step_mask.tensor, graphs.graph(step_id));
                 const auto condition = rms_norm(a.d_model, a.norm_eps).build(ctx, x, weights.out_norm);
-                auto * z = condition.tensor;
                 const auto eos = modules::LinearModule({a.d_model, 1, true}).build(ctx, condition, weights.out_eos);
                 const auto velocity = modules::TimedConditionedFlowMLPModule({a.latent_dim, a.flow_dim, a.d_model,
                     a.latent_dim, a.flow_depth, a.flow_eps, true, modules::TimestepEmbeddingNorm::VarianceRms})
                     .build(ctx, condition, start_time, end_time, step_noise, weights.flow);
+                // The only readback per frame: next latent and EOS logit, latent_dim + 1 values.
                 auto * next = ggml_add(g, step_noise.tensor, velocity.tensor);
                 step_out = ggml_concat(g, next, eos.tensor, 0);
-                step_hidden = z;
                 ggml_set_output(step_out);
-                ggml_set_output(step_hidden);
                 ggml_build_forward_expand(graphs.graph(step_id), step_out);
-                ggml_build_forward_expand(graphs.graph(step_id), step_hidden);
             }
             graphs.allocate();
         }
@@ -302,7 +298,6 @@ struct FlowLm::Impl {
     int64_t prefix = 0;
     int64_t position = 0;
     size_t rebuilds = 0;
-    std::vector<float> hidden;
     std::vector<float> scratch;
 
     Impl(std::shared_ptr<const PokkaAssets> source_assets, core::ExecutionContext & context,
@@ -316,12 +311,34 @@ struct FlowLm::Impl {
         bos_latent = source.require_f32("bos_emb", std::vector<int64_t>{a.latent_dim});
     }
 
-    void prefill(const std::vector<int32_t> & tokens, const std::vector<float> & voice, int64_t max_steps) {
+    VoiceConditioning prepare_voice(const std::vector<float> & voice) const {
         const auto & a = assets->arch;
-        if (voice.size() % static_cast<size_t>(a.latent_dim) != 0)
+        if (voice.empty() || voice.size() % static_cast<size_t>(a.latent_dim) != 0)
             throw std::invalid_argument("pokka_tts voice latents must be [frames, latent_dim]");
-        const int64_t voice_frames = static_cast<int64_t>(voice.size()) / a.latent_dim;
-        const int64_t rows = 1 + voice_frames + static_cast<int64_t>(tokens.size());
+        const int64_t frames = static_cast<int64_t>(voice.size()) / a.latent_dim;
+        VoiceConditioning out;
+        out.rows = 1 + frames;
+        out.values.resize(static_cast<size_t>(out.rows * a.d_model));
+        std::copy(bos_before_voice.begin(), bos_before_voice.end(), out.values.begin());
+        // speaker_proj has no bias: row = W latent, once per voice.
+        for (int64_t f = 0; f < frames; ++f) {
+            float * row = out.values.data() + (1 + f) * a.d_model;
+            const float * latent = voice.data() + f * a.latent_dim;
+            for (int64_t o = 0; o < a.d_model; ++o) {
+                const float * w = speaker_proj.data() + o * a.latent_dim;
+                float acc = 0.0F;
+                for (int64_t i = 0; i < a.latent_dim; ++i) acc += w[i] * latent[i];
+                row[o] = acc;
+            }
+        }
+        return out;
+    }
+
+    void prefill(const std::vector<int32_t> & tokens, const VoiceConditioning & voice, int64_t max_steps) {
+        const auto & a = assets->arch;
+        if (voice.rows < 1 || voice.values.size() != static_cast<size_t>(voice.rows * a.d_model))
+            throw std::invalid_argument("pokka_tts voice conditioning must be [rows, d_model]");
+        const int64_t rows = voice.rows + static_cast<int64_t>(tokens.size());
         const int64_t prefix_capacity = (rows + kPrefixBucket - 1) / kPrefixBucket * kPrefixBucket;
         const int64_t needed = prefix_capacity + std::max<int64_t>(max_steps, 1);
         if (!graphs || graphs->prefix_capacity < prefix_capacity || graphs->capacity < needed) {
@@ -336,24 +353,14 @@ struct FlowLm::Impl {
         auto & gr = *graphs;
         const int64_t pc = gr.prefix_capacity;
 
-        // Prefix rows; padding rows stay zero so their K/V are finite.
+        // Prefix rows [voice | text]; padding rows stay zero so their K/V are finite.
         std::vector<float> x(static_cast<size_t>(pc * a.d_model), 0.0F);
-        std::copy(bos_before_voice.begin(), bos_before_voice.end(), x.begin());
-        for (int64_t f = 0; f < voice_frames; ++f) {
-            float * row = x.data() + (1 + f) * a.d_model;
-            const float * latent = voice.data() + f * a.latent_dim;
-            for (int64_t o = 0; o < a.d_model; ++o) {
-                const float * w = speaker_proj.data() + o * a.latent_dim;
-                float acc = 0.0F;
-                for (int64_t i = 0; i < a.latent_dim; ++i) acc += w[i] * latent[i];
-                row[o] = acc;
-            }
-        }
+        std::copy(voice.values.begin(), voice.values.end(), x.begin());
         for (size_t t = 0; t < tokens.size(); ++t) {
             // Upstream clamps ids to the last embedding row.
             const int64_t id = std::clamp<int64_t>(tokens[t], 0, a.vocab_rows - 1);
             std::copy_n(embed.data() + id * a.d_model, a.d_model,
-                        x.data() + (1 + voice_frames + static_cast<int64_t>(t)) * a.d_model);
+                        x.data() + (voice.rows + static_cast<int64_t>(t)) * a.d_model);
         }
         std::vector<int32_t> positions(static_cast<size_t>(pc));
         for (int64_t i = 0; i < pc; ++i) positions[static_cast<size_t>(i)] = static_cast<int32_t>(i);
@@ -363,6 +370,9 @@ struct FlowLm::Impl {
         core::write_tensor_f32(gr.prefix_x, x);
         core::write_tensor_i32(gr.prefix_pos, positions);
         core::write_tensor_f32(gr.prefix_mask, mask);
+        // Generated frames see the prefix; step() opens one more cache row per frame.
+        mask.resize(static_cast<size_t>(gr.capacity));
+        core::write_tensor_f32(gr.step_mask, mask);
         gr.graphs.compute();
         prefix = rows;
         position = rows;
@@ -379,13 +389,11 @@ struct FlowLm::Impl {
         core::write_tensor_f32(gr.step_noise, noise);
         const int32_t pos = static_cast<int32_t>(position);
         core::write_tensor_i32(gr.step_pos, &pos, 1);
-        std::vector<float> mask(static_cast<size_t>(gr.capacity), -std::numeric_limits<float>::infinity());
-        std::fill_n(mask.begin(), position + 1, 0.0F);
-        core::write_tensor_f32(gr.step_mask, mask);
+        const float open = 0.0F;
+        core::write_tensor_f32_slice(gr.step_mask, static_cast<size_t>(position), &open, 1);
         gr.graphs.compute(gr.step_id);
         ++position;
         core::read_tensor_f32_into(gr.step_out, scratch);
-        core::read_tensor_f32_into(gr.step_hidden, hidden);
         FlowStep out;
         out.latent.assign(scratch.begin(), scratch.begin() + a.latent_dim);
         out.eos_logit = scratch[static_cast<size_t>(a.latent_dim)];
@@ -398,13 +406,16 @@ FlowLm::FlowLm(std::shared_ptr<const PokkaAssets> assets, core::ExecutionContext
     : impl_(std::make_unique<Impl>(std::move(assets), execution, storage_type)) {}
 FlowLm::~FlowLm() = default;
 
-void FlowLm::prefill(const std::vector<int32_t> & tokens, const std::vector<float> & voice_latents, int64_t max_steps) {
-    impl_->prefill(tokens, voice_latents, max_steps);
+VoiceConditioning FlowLm::prepare_voice(const std::vector<float> & voice_latents) const {
+    return impl_->prepare_voice(voice_latents);
+}
+
+void FlowLm::prefill(const std::vector<int32_t> & tokens, const VoiceConditioning & voice, int64_t max_steps) {
+    impl_->prefill(tokens, voice, max_steps);
 }
 
 FlowStep FlowLm::step(const float * previous, const std::vector<float> & noise) { return impl_->step(previous, noise); }
 
-const std::vector<float> & FlowLm::last_hidden() const noexcept { return impl_->hidden; }
 int64_t FlowLm::prefix_rows() const noexcept { return impl_->prefix; }
 size_t FlowLm::graph_rebuilds() const noexcept { return impl_->rebuilds; }
 
