@@ -2,6 +2,7 @@
 
 #include "engine/models/cosyvoice3/assets.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -14,6 +15,11 @@ struct CosyVoice3TextTokens {
     std::vector<int32_t> prompt;
     std::vector<int32_t> target;
 };
+
+// Control tokens a text may carry: "[breath]", "<strong>", phonemes.
+const std::vector<std::string> & cosyvoice3_control_tokens();
+// Where the spoken text begins: after the last "<|endofprompt|>", or 0.
+size_t cosyvoice3_spoken_text_begin(std::string_view text);
 
 class CosyVoice3TextTokenizer {
 public:

@@ -104,6 +104,8 @@ Templates apply to text-to-speech and cloning, not voice conversion.
 | `reference_text` | text | empty | Transcript for prompt audio. |
 | `template_name` | `zero_shot`, `cross_lingual`, `instruct` | `zero_shot` | Request template. |
 | `instruct` | text | empty | Instruction text for `instruct` mode. Legacy `instruction` remains accepted. |
+| `language` | code or name | empty | Language of the text, a code or a name; used only by text normalization. `--language` and the `language` field of a server request set it too. |
+| `text_normalization` | bool | `false` | Rewrite numbers, dates, money and units of the text as words with the [shared text normalization](../framework/text_normalization.md) of the request `language`. The text is unchanged when the language is not set, is `auto` or has no pack (Cantonese). Control tokens (`[breath]`, `<strong>`), everything up to `<\|endofprompt\|>` and `reference_text` are not touched. |
 | `text_chunk_size` | integer > 0 | `600` | Long-form text chunk size. |
 | `text_chunk_mode` | `default`, `tag_aware`, `japanese`, `endline` | `default` | Framework text chunk mode. |
 | `max_tokens` | `-1` or integer > 0 | `-1` | Automatic maximum: 20 times the target text token count. |
