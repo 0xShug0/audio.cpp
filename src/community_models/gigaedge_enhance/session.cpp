@@ -210,6 +210,98 @@ private:
     bool has_prev_spectrum_ = false;
 };
 
+class FrameStream {
+public:
+    FrameStream(Processor & processor, const Config & config)
+        : processor_(processor),
+          hop_(static_cast<size_t>(config.sampling_freq * config.frame_stride_ms / 1000)),
+          context_frames_(static_cast<size_t>(config.model_input_ctx_len) + 1) {
+        if (config.sampling_freq <= 0 || config.frame_stride_ms <= 0 || hop_ == 0) {
+            throw std::runtime_error("GigaEdge Enhance requires a positive hop");
+        }
+    }
+
+    void reset() {
+        processor_.reset();
+        pending_.clear();
+        warmup_remaining_ = context_frames_;
+        received_samples_ = 0;
+        produced_samples_ = 0;
+        failed_ = false;
+    }
+
+    std::vector<float> push(const std::vector<float> & samples) {
+        if (failed_) throw std::runtime_error("GigaEdge Enhance stream failed; restart the stream");
+        received_samples_ += samples.size();
+        pending_.insert(pending_.end(), samples.begin(), samples.end());
+        std::vector<float> emitted;
+        const size_t frames = pending_.size() / hop_;
+        size_t offset = 0;
+        for (size_t i = 0; i < frames; ++i) {
+            std::vector<float> frame(pending_.begin() + static_cast<std::ptrdiff_t>(offset),
+                pending_.begin() + static_cast<std::ptrdiff_t>(offset + hop_));
+            offset += hop_;
+            process_hop(frame, true, emitted);
+        }
+        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(offset));
+        return emitted;
+    }
+
+    std::vector<float> finish() {
+        if (failed_) throw std::runtime_error("GigaEdge Enhance stream failed; restart the stream");
+        const size_t emitted_before = produced_samples_;
+        std::vector<float> tail;
+        if (!pending_.empty()) {
+            std::vector<float> frame(hop_, 0.0f);
+            std::copy(pending_.begin(), pending_.end(), frame.begin());
+            pending_.clear();
+            process_hop(frame, true, tail);
+        }
+        std::vector<float> zeros(hop_, 0.0f);
+        for (size_t i = 0; i < context_frames_; ++i) process_hop(zeros, false, tail);
+        if (emitted_before > received_samples_ ||
+            emitted_before + tail.size() < received_samples_) {
+            throw std::runtime_error("GigaEdge Enhance framing produced too few output samples");
+        }
+        const size_t remaining = received_samples_ - emitted_before;
+        if (tail.size() > remaining) tail.resize(remaining);
+        produced_samples_ = emitted_before + tail.size();
+        if (produced_samples_ != received_samples_) {
+            throw std::runtime_error("GigaEdge Enhance framing output length mismatch");
+        }
+        return tail;
+    }
+
+    bool failed() const noexcept { return failed_; }
+    size_t received_samples() const noexcept { return received_samples_; }
+
+private:
+    void process_hop(const std::vector<float> & frame, bool allow_zero_shortcut, std::vector<float> & emitted) {
+        try {
+            auto processed = processor_.process_hop(frame, allow_zero_shortcut);
+            if (warmup_remaining_ > 0) {
+                --warmup_remaining_;
+                return;
+            }
+            produced_samples_ += processed.size();
+            emitted.insert(emitted.end(), processed.begin(), processed.end());
+        } catch (...) {
+            failed_ = true;
+            processor_.reset();
+            throw;
+        }
+    }
+
+    Processor & processor_;
+    size_t hop_;
+    size_t context_frames_;
+    size_t warmup_remaining_ = 0;
+    size_t received_samples_ = 0;
+    size_t produced_samples_ = 0;
+    std::vector<float> pending_;
+    bool failed_ = false;
+};
+
 class Session final : public runtime::RuntimeSessionBase,
                       public runtime::IOfflineVoiceTaskSession,
                       public runtime::IStreamingVoiceTaskSession {
@@ -218,27 +310,16 @@ public:
             std::shared_ptr<const model_spec::ModelContract> contract)
         : runtime::RuntimeSessionBase(options), task_(task), assets_(std::move(assets)),
           contract_(std::move(contract)) {
-        auto validation_options = options;
-        // Older embedded GGUF contracts omit exec_plan; parse_exec_plan validates its value.
-        if (contract_->session_option_keys.find("gigaedge_enhance.exec_plan") ==
-            contract_->session_option_keys.end()) {
-            validation_options.options.erase("gigaedge_enhance.exec_plan");
-        }
-        runtime::validate_spec_backed_session_options(
-            validation_options, *contract_, "gigaedge_enhance", "GigaEdge Enhance");
+        runtime::validate_spec_backed_session_options(options, *contract_, "gigaedge_enhance", "GigaEdge Enhance");
         if (task_.task != runtime::VoiceTaskKind::SpeechToSpeech)
             throw std::runtime_error("GigaEdge Enhance supports the s2s task");
-        const auto storage_option = runtime::find_option(options.options, {"gigaedge_enhance.weight_type"})
-            .value_or("native");
-        if (storage_option != "native" && storage_option != "f32")
-            throw runtime::InvalidRequestError("GigaEdge Enhance supports weight_type native or f32");
         const auto exec_plan = runtime::parse_exec_plan(
             options.options,
             "gigaedge_enhance.exec_plan",
             {{"network", "ggml",
               {{"ggml", {options.backend.type}, {}, {}, {}},
                {"rknn", {}, {"main"}, {}, {}}}}});
-            std::string rknn_model_path;
+        std::string rknn_model_path;
         if (exec_plan.at("network").impl == "rknn") {
             if (assets_->config.hybrid) {
                 throw std::runtime_error("GigaEdge Enhance RKNN supports only the quality48 checkpoint");
@@ -246,9 +327,9 @@ public:
             rknn_model_path = engine::rknn::resolve_engine_path(
                 exec_plan.at("network").artifacts.at("main"), assets_->resources.model_directory());
         }
-        network_ = std::make_unique<Network>(
-            assets_, execution_context(), assets::TensorStorageType::F32, std::move(rknn_model_path));
+        network_ = std::make_unique<Network>(assets_, execution_context(), std::move(rknn_model_path));
         processor_ = std::make_unique<Processor>(*network_, assets_->config, execution_context().config().threads);
+        framer_ = std::make_unique<FrameStream>(*processor_, assets_->config);
     }
 
     std::string family() const override { return "gigaedge_enhance"; }
@@ -278,31 +359,12 @@ public:
             mono = audio::resample_mono_soxr_or_linear(mono, input.sample_rate, model_rate, {});
         }
         if (mono.empty()) throw std::runtime_error("GigaEdge Enhance empty audio after resampling");
-        const int64_t hop = assets_->config.sampling_freq * assets_->config.frame_stride_ms / 1000;
-        const size_t chunks = (mono.size() + static_cast<size_t>(hop) - 1) / static_cast<size_t>(hop);
-        const size_t context_frames = static_cast<size_t>(assets_->config.model_input_ctx_len) + 1;
-        std::vector<float> padded(mono.begin(), mono.end());
-        padded.resize(chunks * static_cast<size_t>(hop), 0.0f);
-
-        processor_->reset();
-        std::vector<float> all;
-        all.reserve((chunks + context_frames) * static_cast<size_t>(hop));
-        for (size_t chunk = 0; chunk < chunks; ++chunk) {
-            std::vector<float> hop_frame(padded.begin() + static_cast<std::ptrdiff_t>(chunk * hop),
-                padded.begin() + static_cast<std::ptrdiff_t>((chunk + 1) * hop));
-            auto out = processor_->process_hop(hop_frame, true);
-            all.insert(all.end(), out.begin(), out.end());
-        }
-        for (size_t i = 0; i < context_frames; ++i) {
-            std::vector<float> zeros(static_cast<size_t>(hop), 0.0f);
-            auto out = processor_->process_hop(zeros, false);
-            all.insert(all.end(), out.begin(), out.end());
-        }
-        const size_t latency = context_frames * static_cast<size_t>(hop);
-        if (all.size() < latency + mono.size())
-            throw std::runtime_error("GigaEdge Enhance offline framing produced too few samples");
-        std::vector<float> result_samples(all.begin() + static_cast<std::ptrdiff_t>(latency),
-            all.begin() + static_cast<std::ptrdiff_t>(latency + mono.size()));
+        framer_->reset();
+        auto result_samples = framer_->push(mono);
+        auto tail = framer_->finish();
+        result_samples.insert(result_samples.end(), tail.begin(), tail.end());
+        if (result_samples.size() != mono.size())
+            throw std::runtime_error("GigaEdge Enhance offline framing produced unexpected sample count");
         runtime::TaskResult result;
         result.audio_output = runtime::AudioBuffer{model_rate, 1, std::move(result_samples)};
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
@@ -332,34 +394,32 @@ public:
         for (float sample : chunk.samples) {
             if (!std::isfinite(sample)) throw std::runtime_error("GigaEdge Enhance streaming chunk contains non-finite samples");
         }
-        if (stream_rate_ == 0) {
-            stream_rate_ = chunk.sample_rate;
-            if (stream_rate_ != assets_->config.sampling_freq) {
-                try {
-                    resampler_ = std::make_unique<audio::StreamingSoxrResampler>(stream_rate_, assets_->config.sampling_freq);
-                } catch (const std::runtime_error &) {
-                    linear_resampler_ = std::make_unique<audio::StreamingLinearResampler>(stream_rate_, assets_->config.sampling_freq);
-                }
-            }
-        }
-        if (chunk.sample_rate != stream_rate_)
-            throw std::runtime_error("GigaEdge Enhance sample rate changed within a stream");
-        auto mono = chunk.channels == 1 ? chunk.samples
-            : audio::mixdown_interleaved_to_mono_average(chunk.samples, chunk.channels);
-        std::vector<float> resampled;
-        if (resampler_) resampled = resampler_->process(mono);
-        else if (linear_resampler_) resampled = linear_resampler_->process(mono);
-        else resampled = mono;
-        model_samples_received_ += static_cast<int64_t>(resampled.size());
-        pending_.insert(pending_.end(), resampled.begin(), resampled.end());
-
-        const size_t hop = static_cast<size_t>(assets_->config.sampling_freq * assets_->config.frame_stride_ms / 1000);
         runtime::StreamEvent event;
-        std::vector<float> emitted;
-        drain_full_hops(emitted, hop);
-        if (!emitted.empty()) {
-            collected_.insert(collected_.end(), emitted.begin(), emitted.end());
-            event.audio_output = runtime::AudioBuffer{assets_->config.sampling_freq, 1, std::move(emitted)};
+        try {
+            if (stream_rate_ == 0) {
+                const int rate = chunk.sample_rate;
+                std::unique_ptr<audio::StreamingSoxrResampler> resampler;
+                if (rate != assets_->config.sampling_freq) {
+                    resampler = std::make_unique<audio::StreamingSoxrResampler>(rate, assets_->config.sampling_freq);
+                }
+                resampler_ = std::move(resampler);
+                stream_rate_ = rate;
+            }
+            if (chunk.sample_rate != stream_rate_)
+                throw std::runtime_error("GigaEdge Enhance sample rate changed within a stream");
+            auto mono = chunk.channels == 1 ? chunk.samples
+                : audio::mixdown_interleaved_to_mono_average(chunk.samples, chunk.channels);
+            std::vector<float> resampled;
+            if (resampler_) resampled = resampler_->process(mono);
+            else resampled = mono;
+            auto emitted = framer_->push(resampled);
+            if (!emitted.empty()) {
+                collected_.insert(collected_.end(), emitted.begin(), emitted.end());
+                event.audio_output = runtime::AudioBuffer{assets_->config.sampling_freq, 1, std::move(emitted)};
+            }
+        } catch (...) {
+            failed_ = true;
+            throw;
         }
         return event;
     }
@@ -369,39 +429,21 @@ public:
     runtime::TaskResult finalize() override {
         if (failed_) throw std::runtime_error("GigaEdge Enhance stream failed; restart the stream");
         if (!active_) throw std::runtime_error("GigaEdge Enhance stream has not started");
-        const size_t hop = static_cast<size_t>(assets_->config.sampling_freq * assets_->config.frame_stride_ms / 1000);
-        const size_t context_frames = static_cast<size_t>(assets_->config.model_input_ctx_len) + 1;
-        std::vector<float> final_outputs;
-        std::vector<float> resampler_tail;
-        if (resampler_) resampler_tail = resampler_->process({}, true);
-        else if (linear_resampler_) resampler_tail = linear_resampler_->process({}, true);
-        if (!resampler_tail.empty()) {
-            model_samples_received_ += static_cast<int64_t>(resampler_tail.size());
-            pending_.insert(pending_.end(), resampler_tail.begin(), resampler_tail.end());
-        }
-        drain_full_hops(final_outputs, hop);
-        if (!pending_.empty()) {
-            std::vector<float> frame(hop, 0.0f);
-            std::copy(pending_.begin(), pending_.end(), frame.begin());
-            pending_.clear();
-            auto out = process_model_hop(frame, true);
-            final_outputs.insert(final_outputs.end(), out.begin(), out.end());
-        }
-        for (size_t i = 0; i < context_frames; ++i) {
-            std::vector<float> zeros(hop, 0.0f);
-            auto out = process_model_hop(zeros, false);
-            final_outputs.insert(final_outputs.end(), out.begin(), out.end());
-        }
-        auto target = static_cast<size_t>(std::max<int64_t>(model_samples_received_, 0));
-        if (collected_.size() > target) collected_.resize(target);
-        const size_t need = target - collected_.size();
         std::vector<float> tail;
-        if (need > 0) {
-            const size_t take = std::min(need, final_outputs.size());
-            tail.assign(final_outputs.begin(), final_outputs.begin() + static_cast<std::ptrdiff_t>(take));
-            collected_.insert(collected_.end(), tail.begin(), tail.end());
+        try {
+            if (resampler_) {
+                auto emitted = framer_->push(resampler_->process({}, true));
+                tail.insert(tail.end(), emitted.begin(), emitted.end());
+            }
+            auto final_outputs = framer_->finish();
+            tail.insert(tail.end(), final_outputs.begin(), final_outputs.end());
+        } catch (...) {
+            failed_ = true;
+            throw;
         }
-        if (collected_.size() < target) collected_.resize(target, 0.0f);
+        collected_.insert(collected_.end(), tail.begin(), tail.end());
+        if (collected_.size() != framer_->received_samples())
+            throw std::runtime_error("GigaEdge Enhance streaming output length mismatch");
 
         if (sink_) {
             runtime::StreamEvent event;
@@ -412,9 +454,7 @@ public:
         }
         active_ = false;
         resampler_.reset();
-        linear_resampler_.reset();
         stream_rate_ = 0;
-        pending_.clear();
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started_));
         runtime::TaskResult result;
         result.audio_output = runtime::AudioBuffer{assets_->config.sampling_freq, 1, std::move(collected_)};
@@ -425,55 +465,24 @@ public:
     void reset() override {
         active_ = false;
         failed_ = false;
-        if (processor_) processor_->reset();
+        if (framer_) framer_->reset();
+        else if (processor_) processor_->reset();
         resampler_.reset();
-        linear_resampler_.reset();
         stream_rate_ = 0;
-        pending_.clear();
         collected_.clear();
-        warm_outputs_remaining_ = static_cast<size_t>(assets_->config.model_input_ctx_len) + 1;
-        model_samples_received_ = 0;
     }
 
 private:
-    void drain_full_hops(std::vector<float> & output, size_t hop) {
-        const size_t count = pending_.size() / hop;
-        for (size_t index = 0; index < count; ++index) {
-            const auto first = pending_.begin() + static_cast<std::ptrdiff_t>(index * hop);
-            auto frame = process_model_hop(std::vector<float>(first, first + static_cast<std::ptrdiff_t>(hop)), true);
-            output.insert(output.end(), frame.begin(), frame.end());
-        }
-        pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(count * hop));
-    }
-
-    std::vector<float> process_model_hop(const std::vector<float> & hop, bool allow_zero_shortcut) {
-        try {
-            auto output = processor_->process_hop(hop, allow_zero_shortcut);
-            if (warm_outputs_remaining_ > 0) {
-                --warm_outputs_remaining_;
-                return {};
-            }
-            return output;
-        } catch (...) {
-            failed_ = true;
-            if (processor_) processor_->reset();
-            throw;
-        }
-    }
-
     runtime::TaskSpec task_;
     std::shared_ptr<const Assets> assets_;
     std::shared_ptr<const model_spec::ModelContract> contract_;
     std::unique_ptr<Network> network_;
     std::unique_ptr<Processor> processor_;
-    std::vector<float> pending_;
+    std::unique_ptr<FrameStream> framer_;
     std::vector<float> collected_;
     std::unique_ptr<audio::StreamingSoxrResampler> resampler_;
-    std::unique_ptr<audio::StreamingLinearResampler> linear_resampler_;
     runtime::StreamEventCallback sink_;
     int stream_rate_ = 0;
-    int64_t model_samples_received_ = 0;
-    size_t warm_outputs_remaining_ = 0;
     bool active_ = false;
     bool failed_ = false;
     std::chrono::steady_clock::time_point started_;

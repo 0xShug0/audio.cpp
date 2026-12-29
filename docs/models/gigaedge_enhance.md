@@ -125,7 +125,6 @@ cat microphone.s16le | audiocpp_cli --task s2s --mode streaming --family gigaedg
 
 | Option | Where | Default | Meaning |
 |---|---|---|---|
-| `gigaedge_enhance.weight_type` | session | `native` | `native` or `f32`; both load F32 tensors (dequantized F32 for `fast8`) |
 | `gigaedge_enhance.exec_plan` | session | `{}` | JSON component plan for `network`: `ggml` (default) or `rknn` with required `artifacts.main`; RKNN is quality48-only and has no backend field |
 
 ## Rockchip RK3588 RKNN (quality48)
@@ -270,10 +269,11 @@ It can be registered as `gigaedge_enhance_tflite_parity` when an `ai-edge-litert
 environment is configured; TFLite remains outside the native runtime.
 
 CLI, HTTP server (`/v1/tasks/run`) and C API smoke passes were run for all three GGUF
-checkpoints. A 16 kHz stereo input with the shared-library SOXR dependency disabled fell
-back to the linear resampler and produced finite, correctly sized output at 48 kHz or
-8 kHz. All three published packages were installed into a temporary models root with
-`tools/model_manager_v2.py` and loaded with their embedded model specs.
+checkpoints. A 16 kHz stereo input resampled to 48 kHz matches between offline and
+streaming output and matches bit-for-bit in F32. All four published packages were
+installed into a temporary models root with `tools/model_manager_v2.py` and loaded with
+their embedded model specs; the three GGUF packages were regenerated after removing the
+redundant `weight_type` option.
 
 ## Known limits
 
@@ -282,10 +282,12 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   TFLite path.
 - Streaming returns delay-compensated audio (same length as input), not the SDK's raw
   per-call zero-padded stream; the raw SDK frames remain available in the Python reference.
-- The runtime loads F32 weights only; `native` and `f32` behave identically. `fast8` INT8
-  source weights are dequantized to F32 during conversion, and its activation quantization
-  uses CPU custom ops. F16 and quantized GGUF weight storage are not enabled for this
-  family yet.
+- The runtime uses F32 weights only. `fast8` INT8 source weights are dequantized to F32
+  during conversion, and its activation quantization uses CPU custom ops. F16 and
+  quantized GGUF weight storage are not enabled for this family yet.
+- Offline non-native-rate input uses the shared SOXR-or-linear resampling helper.
+  Streaming non-native-rate input requires libsoxr and reports initialization errors
+  instead of silently switching algorithms.
 - The 48 kHz graphs were validated on CPU, CUDA, HIP and Vulkan. CUDA uses `ggml_gru_scan`;
   HIP and Vulkan expand the single-step GRU cell with standard elementwise ops because
   those ggml backends have no `GGML_OP_GRU_SCAN` dispatch. `quality48` additionally has an

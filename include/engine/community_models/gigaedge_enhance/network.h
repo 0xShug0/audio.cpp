@@ -12,7 +12,11 @@ namespace engine::community_models::gigaedge_enhance {
 class Network {
 public:
     Network(std::shared_ptr<const Assets> assets, core::ExecutionContext & execution,
-        assets::TensorStorageType storage, std::string rknn_model_path = {});
+            std::string rknn_model_path = {});
+    // Compatibility overload for existing callers and the prior constructor symbol.
+    // The family supports F32 storage only, so storage is ignored.
+    Network(std::shared_ptr<const Assets> assets, core::ExecutionContext & execution,
+            assets::TensorStorageType storage, std::string rknn_model_path = {});
     ~Network();
 
     void reset();

@@ -174,7 +174,8 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     tests for quality48, hybrid48 and fast8, and graph-mutation converter guard tests,
     enabled when local ONNX models, GGUFs and Python are configured.
   - Done: Linux ASAN build and `gigaedge_enhance` model tests, CLI/server/C API smoke,
-    and no-SOXR resampling fallback for quality48, hybrid48 and fast8.
+    and offline no-SOXR linear resampling fallback for quality48, hybrid48 and fast8;
+    streaming SOXR initialization errors fail explicitly instead of falling back.
   - Done: local CUDA build (RTX 4070 Ti, sm_89); quality48/hybrid48 offline+streaming parity
     max |Δ| 7.41e-7 / 6.18e-7, fast8 cleanly rejected on unsupported CPU custom op.
   - Done: local ROCm/HIP build for RX 6800 (gfx1030) and RX 5700 XT (gfx1010), using
@@ -197,7 +198,7 @@ as an algorithm/reference source and keep model-specific logic local to this fam
   - Done: model-local sidecar `RknnQuality48Network` plus host FP32 mel/SNR/Fourier/film
     prefix graph; `gigaedge_enhance.exec_plan` component `network` accepts `ggml`/`rknn`,
     requires `artifacts.main`, rejects fast8/hybrid48, and never falls back when RKNN is
-    disabled. Old embedded contracts without `exec_plan` still validate.
+    disabled.
   - Done: Chosen seam keeps precision-sensitive Fourier phase on CPU; RKNN receives four
     160-element features and owns hidden/conv histories. On Orange Pi 5 Plus
     (RK3588, librknnrt 2.3.2, driver 0.9.8, 1000 MHz), offline == streaming; 4800-sample
@@ -217,3 +218,14 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     splitting; converter rejects overwriting `--onnx`, atomic-writes `--skip-rknn` output and
     requires Python >= 3.10; RKNN parity gate raised to `1e-2` after quiet/loud/noise and
     30 s stress fixtures (max |Δ| up to 7.37e-3).
+  - Done: source-review cleanup: model-local typed weights use `BackendWeightStore` and
+    `modules::binding`; RKNN loads only its host prefix; native graphs use session-owned
+    `PreparedGraph` persistent tensors initialized on construction and reset,
+    `PointwiseConv1dModule`, `LSTMCellModule`, a shared grouped-convolution helper and
+    consolidated SNR projections; offline and streaming use one `FrameStream` for framing,
+    warm-up, partial-frame padding, flush and output-length checks; streaming errors surface
+    instead of silently padding or falling back to linear resampling; the redundant
+    `weight_type` option and old-contract `exec_plan` validation bypass are removed, and all
+    three GGUF packages are regenerated with the current spec. A compatibility overload
+    preserves the previous `Network` constructor signature; storage is ignored because the
+    family supports F32 only.

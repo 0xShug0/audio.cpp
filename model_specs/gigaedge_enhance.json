@@ -30,17 +30,6 @@
     "request": [],
     "session": [
       {
-        "name": "weight_type",
-        "type": "enum",
-        "description": "Weight storage type. native and f32 both load F32 tensors; fast8 INT8 source weights are dequantized to F32 during conversion.",
-        "values": [
-          "native",
-          "f32"
-        ],
-        "default": "native",
-        "required": false
-      },
-      {
         "name": "exec_plan",
         "type": "string",
         "description": "JSON object of component execution plans. Component: network. Each plan accepts impl, backend, artifacts, and params. impl is default/ggml/rknn. Default keeps existing ggml execution. The GGML impl supports the session backend; RKNN runs only the quality48 fb_model and blender suffix on the RK3588 NPU while the mel/SNR/film prefix stays on CPU, requires artifacts.main and ENGINE_ENABLE_RKNN, and has no backend field. No implementation takes params.",
