@@ -255,6 +255,7 @@ void test_json_config_threads() {
         out << "{\n"
                "  \"backend\": \"cpu\",\n"
                "  \"threads\": 3,\n"
+               "  \"eager_load_thread\": true,\n"
                "  \"ui\": false,\n"
                "  \"ui_management\": true,\n"
                "  \"models\": []\n"
@@ -262,6 +263,7 @@ void test_json_config_threads() {
     }
     try {
         const auto config = minitts::server::load_server_config(config_path);
+        require(config.eager_load_thread, "eager_load_thread was not parsed");
         require(config.threads == 3, "load_server_config did not parse \"threads\": 3");
         minitts::server::ServerState state(config, std::filesystem::current_path());
         test_server_state_worker_threads(3, state);
@@ -289,6 +291,7 @@ int main() {
         test_scoped_guard_semantics();
 
         minitts::server::ServerConfig config;
+        require(!config.eager_load_thread, "temporary loading threads must be opt-in");
         config.backend = engine::core::BackendType::Cpu;
         config.ui_enabled = false;
         config.threads = 2;

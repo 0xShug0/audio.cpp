@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -271,7 +272,13 @@ void ServerState::load_models() {
                           << "' registered but not loaded (max_loaded_models="
                           << config_.max_loaded_models << " reached); it loads on first use\n";
             } else {
-                ensure_model_loaded_locked(*loaded);
+                if (config_.eager_load_thread) {
+                    // Let libgomp release the loader's workers before serving requests.
+                    // Wait here to preserve startup order and propagate load errors.
+                    std::async(std::launch::async, [&] { ensure_model_loaded_locked(*loaded); }).get();
+                } else {
+                    ensure_model_loaded_locked(*loaded);
+                }
                 ++eager_loaded;
                 // Models-completed boundary for trace-log consumers driving a
                 // load progress bar: one step per resident model. The final

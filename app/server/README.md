@@ -511,10 +511,34 @@ file. Starting the full UI without a config enables lazy loading automatically.
 | Config key | Default | What it controls | Startup override |
 |---|---:|---|---|
 | `lazy_load` | `false` | Defer model loading/session creation until the first request. Per-model `lazy` overrides it. | Set in config. |
+| `eager_load_thread` | `false` | Load each eager model on a temporary thread so libgomp can release its workers after loading. CPU only, without `--parallel-jobs`. Models still load sequentially. Lazy loads are unchanged. | `--eager-load-thread` |
 | `max_loaded_models` | `0` | Maximum resident models; `0` disables the limit, `1` keeps one model resident. | `--max-loaded-models <n>` |
 | `idle_unload_ms` | `0` | Unload resident models after the server has had no model load/run activity for this long; `0` disables it. | `--idle-unload-ms <ms>` |
 | `min_free_memory_mb` | `0` | Free-memory headroom in MiB required after an estimated model load; `0` disables the guard. | `--min-free-memory-mb <mb>` |
 | `resample_kernel_cache_mb` | `32` | MiB of resampling kernels kept for reuse across requests, evicting the least recently used first; `0` disables the cache. A kernel larger than the limit, such as the 84.5 MiB one for 44056 Hz to 16 kHz, is rebuilt on every request; raise the limit for such inputs. | `--resample-kernel-cache-mb <mb>` |
+
+**CPU pinning on Linux.** For eager LoRA loading or weight conversion, start
+with **one logical CPU per physical core** and set `--threads` to the number
+of selected CPUs. Neither `--threads` nor `--eager-load-thread` pins CPUs.
+
+```bash
+lscpu -e=CPU,CORE,SOCKET,ONLINE
+taskset -pc $$
+```
+
+From the CPUs allowed by `taskset`, pick one online CPU ID for each distinct
+`(SOCKET, CORE)` pair. Skip SMT siblings that share the same pair. For
+example, if CPUs 0–11 cover 12 distinct cores and CPUs 12–23 are their
+siblings, launch the server with:
+
+```bash
+taskset -c 0-11 ./audiocpp_server --config server.json --backend cpu --threads 12 --eager-load-thread
+```
+
+Use the IDs from your machine. If siblings are adjacent, the list might be
+`0,2,4,6,8,10,12,14,16,18,20,22`. Workers can move within the selected set.
+For the best configuration on your host, compare warmed requests with and
+without `--eager-load-thread` and against your usual unrestricted setup.
 
 > [!WARNING]
 > Lazy loading does not unload a model after each request. Used models stay
