@@ -39,6 +39,13 @@
         ],
         "default": "native",
         "required": false
+      },
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "description": "JSON object of component execution plans. Component: network. Each plan accepts impl, backend, artifacts, and params. impl is default/ggml/rknn. Default keeps existing ggml execution. The GGML impl supports the session backend; RKNN runs only the quality48 fb_model and blender suffix on the RK3588 NPU while the mel/SNR/film prefix stays on CPU, requires artifacts.main and ENGINE_ENABLE_RKNN, and has no backend field. No implementation takes params.",
+        "required": false,
+        "default": "{}"
       }
     ],
     "load": []
@@ -62,6 +69,18 @@
       "files": [
         "gigaedge-enhance-quality48-f32.gguf"
       ]
+    },
+    {
+      "id": "gigaedge_enhance_quality48_rk3588",
+      "display_name": "GigaEdge Enhance quality48 NPU Engine RKNN (RK3588)",
+      "format": "rknn",
+      "precision": "f16",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn"
+      ],
+      "strip_prefix": "rk3588",
+      "description": "Optional RK3588 RKNN engine for the gigaedge_enhance quality48 RKNN suffix (gigaedge_enhance.exec_plan, network.artifacts.main); installs beside the GGUF weights. Built by tools/rknn/prepare_gigaedge_enhance_rknn.py; the mel/SNR/film prefix stays on CPU."
     },
     {
       "id": "gigaedge_enhance_hybrid48_f32",

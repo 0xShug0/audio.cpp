@@ -103,6 +103,25 @@ optional `gigaedge_enhance_tflite_parity` CTest is registered when
 `ai_edge_litert` (optionally via `AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH`).
 Run all checks with `ctest --test-dir build -R gigaedge_enhance`.
 
+The optional RK3588 RKNN path for `quality48` can be checked through the same script by
+passing the execution plan as a session option; the engine is compiled by
+`tools/rknn/prepare_gigaedge_enhance_rknn.py` and the tool's strict ONNX-weight/self-checks
+run during conversion. On an Orange Pi 5 Plus the 4800-sample fixture gave max |Δ| 7.93e-4,
+RMSE 1.90e-4, correlation 0.999894856 (offline/streaming) and a 5 s fixture gave max |Δ|
+6.91e-4, RMSE 8.09e-5, correlation 0.996307740; use tolerance `2e-3`:
+
+```bash
+python3 tests/gigaedge_enhance/check_native_parity.py \
+  --model /path/to/GigaEdge-Enhance/quality48/onnx/model.onnx \
+  --gguf /path/to/gigaedge-enhance-quality48-f32.gguf \
+  --cli /path/to/audiocpp_cli --backend cpu --synthetic 4800 --mode both --tolerance 2e-3 \
+  --session-option 'gigaedge_enhance.exec_plan={"network":{"impl":"rknn","artifacts":{"main":"/path/to/gigaedge-enhance-quality48-rk3588-f16.rknn"}}}'
+```
+
+Set `AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE` at configure time (with an
+`ENGINE_ENABLE_RKNN=ON` build, the test source and quality48 GGUF) to register
+`gigaedge_enhance_quality48_rknn_parity`; the default `ggml` test is unchanged.
+
 To run the TFLite comparison manually:
 
 ```bash

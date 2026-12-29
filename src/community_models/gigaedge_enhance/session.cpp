@@ -7,6 +7,9 @@
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/audio/streaming_resampler.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/io/json.h"
+#include "engine/framework/rknn/engine.h"
+#include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -215,14 +218,36 @@ public:
             std::shared_ptr<const model_spec::ModelContract> contract)
         : runtime::RuntimeSessionBase(options), task_(task), assets_(std::move(assets)),
           contract_(std::move(contract)) {
-        runtime::validate_spec_backed_session_options(options, *contract_, "gigaedge_enhance", "GigaEdge Enhance");
+        auto validation_options = options;
+        // Older embedded GGUF contracts omit exec_plan; parse_exec_plan validates its value.
+        if (contract_->session_option_keys.find("gigaedge_enhance.exec_plan") ==
+            contract_->session_option_keys.end()) {
+            validation_options.options.erase("gigaedge_enhance.exec_plan");
+        }
+        runtime::validate_spec_backed_session_options(
+            validation_options, *contract_, "gigaedge_enhance", "GigaEdge Enhance");
         if (task_.task != runtime::VoiceTaskKind::SpeechToSpeech)
             throw std::runtime_error("GigaEdge Enhance supports the s2s task");
         const auto storage_option = runtime::find_option(options.options, {"gigaedge_enhance.weight_type"})
             .value_or("native");
         if (storage_option != "native" && storage_option != "f32")
             throw runtime::InvalidRequestError("GigaEdge Enhance supports weight_type native or f32");
-        network_ = std::make_unique<Network>(assets_, execution_context(), assets::TensorStorageType::F32);
+        const auto exec_plan = runtime::parse_exec_plan(
+            options.options,
+            "gigaedge_enhance.exec_plan",
+            {{"network", "ggml",
+              {{"ggml", {options.backend.type}, {}, {}, {}},
+               {"rknn", {}, {"main"}, {}, {}}}}});
+            std::string rknn_model_path;
+        if (exec_plan.at("network").impl == "rknn") {
+            if (assets_->config.hybrid) {
+                throw std::runtime_error("GigaEdge Enhance RKNN supports only the quality48 checkpoint");
+            }
+            rknn_model_path = engine::rknn::resolve_engine_path(
+                exec_plan.at("network").artifacts.at("main"), assets_->resources.model_directory());
+        }
+        network_ = std::make_unique<Network>(
+            assets_, execution_context(), assets::TensorStorageType::F32, std::move(rknn_model_path));
         processor_ = std::make_unique<Processor>(*network_, assets_->config, execution_context().config().threads);
     }
 
@@ -449,6 +474,27 @@ private:
 std::shared_ptr<runtime::IVoiceModelLoader> make_gigaedge_enhance_loader() {
     runtime::SpecBackedVoiceModelConfig<Assets> config;
     config.family = "gigaedge_enhance";
+    config.model_resources = [](const std::filesystem::path & path,
+                                const std::unordered_map<std::string, std::string> & options) {
+        const auto option = options.find("gigaedge_enhance.exec_plan");
+        if (option == options.end()) {
+            return runtime::ModelResourcePlan{};
+        }
+        std::vector<std::string> artifacts;
+        try {
+            const auto plan = io::json::parse(option->second);
+            const auto * network = plan.find("network");
+            const auto * impl = network ? network->find("impl") : nullptr;
+            if (!impl || impl->as_string() != "rknn") {
+                return runtime::ModelResourcePlan{};
+            }
+            artifacts.push_back(io::json::require_string(network->require("artifacts"), "main"));
+        } catch (const std::runtime_error &) {
+            // Session loading reports invalid execution plans.
+            return runtime::ModelResourcePlan{};
+        }
+        return rknn::engine_resources(artifacts, path);
+    };
     config.load_assets = load_assets;
     config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,
                                 std::shared_ptr<const Assets> assets,

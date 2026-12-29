@@ -1,5 +1,6 @@
 #include "engine/community_models/gigaedge_enhance/network.h"
 
+#include "engine/community_models/gigaedge_enhance/rknn_quality48.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
@@ -87,41 +88,82 @@ void fast8_fake_quant_fixed_cpu(ggml_tensor * dst, const ggml_tensor * src, int 
     }
 }
 
+struct PrefixValues {
+    std::vector<float> mel_fb_in;
+    std::vector<float> mel_mod;
+    std::vector<float> sb_scale;
+    std::vector<float> sb_bias;
+};
+
+struct GraphPrefix {
+    TensorValue mel_fb_in;
+    TensorValue mel_mod;
+    TensorValue sb_scale;
+    TensorValue sb_bias;
+};
+
 class Graph {
 public:
     Graph(core::ExecutionContext & execution, const TensorMap & weights, ggml_context * state_context,
-          TensorMap & states, std::vector<ggml_backend_buffer_t> & state_buffers, const Config & config)
+          TensorMap & states, std::vector<ggml_backend_buffer_t> & state_buffers, const Config & config,
+          bool prefix_only = false)
         : execution_(execution), weights_(weights), state_context_(state_context), states_(states),
-          state_buffers_(state_buffers), config_(config),
+          state_buffers_(state_buffers), config_(config), prefix_only_(prefix_only),
           context_(ggml_init({16384 * ggml_tensor_overhead() + ggml_graph_overhead_custom(16384, false), nullptr, true}),
                    ggml_free),
           ctx_{context_.get(), "gigaedge_enhance", execution.backend_type()} {
         if (!context_) throw std::runtime_error("GigaEdge Enhance graph allocation failed");
         const auto started = std::chrono::steady_clock::now();
         const int64_t freqs = config_.num_freqs;
-        if (config_.hybrid) {
-            input_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape2(freqs, 2)).tensor;
-            ggml_set_input(input_);
-            auto ri = core::wrap_tensor(input_, shape2(freqs, 2));
-            auto result = hybrid_frame(ri);
-            outputs_ = {core::ensure_backend_addressable_layout(ctx_, result)};
-        } else if (config_.fast8) {
-            input_ = core::make_tensor(ctx_, GGML_TYPE_F32, TensorShape::from_dims({freqs})).tensor;
-            ggml_set_input(input_);
-            auto mag = core::wrap_tensor(input_, TensorShape::from_dims({freqs}));
-            outputs_ = {core::ensure_backend_addressable_layout(ctx_, fast8_mask(mag))};
-        } else {
-            input_ = core::make_tensor(ctx_, GGML_TYPE_F32, TensorShape::from_dims({freqs})).tensor;
-            ggml_set_input(input_);
-            auto mag = core::wrap_tensor(input_, TensorShape::from_dims({freqs}));
-            outputs_ = {core::ensure_backend_addressable_layout(ctx_, discriminative_mask(mag))};
-        }
-        if (outputs_.front().shape.last_dim() != 2 || outputs_.front().shape.dims[0] != freqs) {
-            throw std::runtime_error("GigaEdge Enhance unexpected output shape");
-        }
         graph_ = ggml_new_graph_custom(ctx_.ggml, 16384, false);
-        ggml_set_output(outputs_.front().tensor);
-        ggml_build_forward_expand(graph_, outputs_.front().tensor);
+        if (prefix_only_) {
+            if (config_.hybrid || config_.fast8) {
+                throw std::runtime_error("GigaEdge Enhance RKNN prefix graph requires quality48");
+            }
+            input_ = core::make_tensor(ctx_, GGML_TYPE_F32, TensorShape::from_dims({freqs})).tensor;
+            ggml_set_input(input_);
+            auto mag = core::wrap_tensor(input_, TensorShape::from_dims({freqs}));
+            auto prefix = discriminative_prefix(mag);
+            const auto materialize = [&](const TensorValue & value) {
+                return tv(ggml_cont(ctx_.ggml, value.tensor), value.shape);
+            };
+            prefix_outputs_ = {
+                materialize(prefix.mel_fb_in),
+                materialize(prefix.mel_mod),
+                materialize(prefix.sb_scale),
+                materialize(prefix.sb_bias),
+            };
+            for (auto & output : prefix_outputs_) {
+                if (ggml_nelements(output.tensor) != config_.num_mels) {
+                    throw std::runtime_error("GigaEdge Enhance unexpected prefix output shape");
+                }
+                ggml_set_output(output.tensor);
+                ggml_build_forward_expand(graph_, output.tensor);
+            }
+        } else {
+            if (config_.hybrid) {
+                input_ = core::make_tensor(ctx_, GGML_TYPE_F32, shape2(freqs, 2)).tensor;
+                ggml_set_input(input_);
+                auto ri = core::wrap_tensor(input_, shape2(freqs, 2));
+                auto result = hybrid_frame(ri);
+                outputs_ = {core::ensure_backend_addressable_layout(ctx_, result)};
+            } else if (config_.fast8) {
+                input_ = core::make_tensor(ctx_, GGML_TYPE_F32, TensorShape::from_dims({freqs})).tensor;
+                ggml_set_input(input_);
+                auto mag = core::wrap_tensor(input_, TensorShape::from_dims({freqs}));
+                outputs_ = {core::ensure_backend_addressable_layout(ctx_, fast8_mask(mag))};
+            } else {
+                input_ = core::make_tensor(ctx_, GGML_TYPE_F32, TensorShape::from_dims({freqs})).tensor;
+                ggml_set_input(input_);
+                auto mag = core::wrap_tensor(input_, TensorShape::from_dims({freqs}));
+                outputs_ = {core::ensure_backend_addressable_layout(ctx_, discriminative_mask(mag))};
+            }
+            if (outputs_.front().shape.last_dim() != 2 || outputs_.front().shape.dims[0] != freqs) {
+                throw std::runtime_error("GigaEdge Enhance unexpected output shape");
+            }
+            ggml_set_output(outputs_.front().tensor);
+            ggml_build_forward_expand(graph_, outputs_.front().tensor);
+        }
         for (auto * update : updates_) ggml_build_forward_expand(graph_, update);
         core::validate_backend_graph_supported(execution_.backend(), graph_, "GigaEdge Enhance");
         allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
@@ -135,6 +177,7 @@ public:
     }
 
     std::vector<float> run_quality(const std::vector<float> & magnitude) {
+        if (prefix_only_) throw std::runtime_error("GigaEdge Enhance prefix graph has no full output");
         const auto freqs = config_.num_freqs;
         if (magnitude.size() != static_cast<size_t>(freqs))
             throw std::runtime_error("GigaEdge Enhance magnitude input size mismatch");
@@ -147,6 +190,7 @@ public:
     }
 
     std::vector<float> run_hybrid(const std::vector<float> & noisy_ri) {
+        if (prefix_only_) throw std::runtime_error("GigaEdge Enhance prefix graph has no hybrid output");
         const auto freqs = config_.num_freqs;
         if (noisy_ri.size() != static_cast<size_t>(freqs) * 2)
             throw std::runtime_error("GigaEdge Enhance complex input size mismatch");
@@ -156,6 +200,31 @@ public:
         std::vector<float> out(static_cast<size_t>(freqs) * 2);
         ggml_backend_tensor_get(outputs_.front().tensor, out.data(), 0, out.size() * sizeof(float));
         return out;
+    }
+
+    PrefixValues run_prefix(const std::vector<float> & magnitude) {
+        if (!prefix_only_) throw std::runtime_error("GigaEdge Enhance graph is not the RKNN prefix graph");
+        const auto freqs = config_.num_freqs;
+        if (magnitude.size() != static_cast<size_t>(freqs) ||
+            prefix_outputs_.size() != 4) {
+            throw std::runtime_error("GigaEdge Enhance prefix input or output size mismatch");
+        }
+        ggml_backend_tensor_set(input_, magnitude.data(), 0, magnitude.size() * sizeof(float));
+        if (core::compute_backend_graph(execution_.backend(), graph_) != GGML_STATUS_SUCCESS)
+            throw std::runtime_error("GigaEdge Enhance prefix graph execution failed");
+        const auto read = [&](const TensorValue & value) {
+            if (ggml_nelements(value.tensor) != config_.num_mels)
+                throw std::runtime_error("GigaEdge Enhance prefix output shape mismatch");
+            std::vector<float> out(static_cast<size_t>(config_.num_mels));
+            ggml_backend_tensor_get(value.tensor, out.data(), 0, out.size() * sizeof(float));
+            return out;
+        };
+        return {
+            read(prefix_outputs_[0]),
+            read(prefix_outputs_[1]),
+            read(prefix_outputs_[2]),
+            read(prefix_outputs_[3]),
+        };
     }
 
 private:
@@ -425,7 +494,7 @@ private:
         return cont(reshape(permuted, shape2(freqs, 2)));
     }
 
-    TensorValue discriminative_mask(TensorValue magnitude) {
+    GraphPrefix discriminative_prefix(TensorValue magnitude) {
         const auto freqs = config_.num_freqs;
         const auto mel_bins = config_.num_mels;
         auto mel_raw = linear(magnitude, "mel_scale.fb", freqs, mel_bins);
@@ -462,11 +531,16 @@ private:
         auto gamma_fb = slice(film_fb, 0, 0, mel_bins);
         auto beta_fb = slice(film_fb, 0, mel_bins, mel_bins);
         auto mel_fb_in = add(mul(mel, scale_bias(gamma_fb, 1.0f, 1.0f)), beta_fb);
-        auto fb_out = sequence_model(mel_fb_in);
+        auto sb_scale = scale_bias(gamma_sb, 1.0f, 1.0f);
+        auto mel_mod = add(mul(mel, sb_scale), beta_sb);
+        return {mel_fb_in, mel_mod, sb_scale, beta_sb};
+    }
 
-        auto mel_mod = add(mul(mel, scale_bias(gamma_sb, 1.0f, 1.0f)), beta_sb);
-        auto fb_mod = add(mul(fb_out, scale_bias(gamma_sb, 1.0f, 1.0f)), beta_sb);
-        return blender(mel_mod, fb_mod);
+    TensorValue discriminative_mask(TensorValue magnitude) {
+        auto prefix = discriminative_prefix(magnitude);
+        auto fb_out = sequence_model(prefix.mel_fb_in);
+        auto fb_mod = add(mul(fb_out, prefix.sb_scale), prefix.sb_bias);
+        return blender(prefix.mel_mod, fb_mod);
     }
 
     TensorValue generator(TensorValue noisy_ri, TensorValue stage1_ri) {
@@ -659,12 +733,14 @@ private:
     TensorMap & states_;
     std::vector<ggml_backend_buffer_t> & state_buffers_;
     const Config & config_;
+    bool prefix_only_ = false;
     std::unique_ptr<ggml_context, decltype(&ggml_free)> context_{nullptr, ggml_free};
     core::ModuleBuildContext ctx_;
     std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_{nullptr, ggml_gallocr_free};
     ggml_cgraph * graph_ = nullptr;
     ggml_tensor * input_ = nullptr;
     std::vector<TensorValue> outputs_;
+    std::vector<TensorValue> prefix_outputs_;
     std::vector<ggml_tensor *> updates_;
     std::deque<Fast8FakeQuantParams> fake_quant_params_;
 };
@@ -674,11 +750,18 @@ private:
 class Network::Impl {
 public:
     Impl(std::shared_ptr<const Assets> assets, core::ExecutionContext & execution,
-         assets::TensorStorageType requested_storage)
+         assets::TensorStorageType requested_storage, std::string rknn_model_path)
         : config(assets->config), execution(execution),
           store(execution.backend(), execution.backend_type(), "gigaedge_enhance.weights", 16 * 1024 * 1024),
           state_context(ggml_init({4 * 1024 * 1024, nullptr, true}), ggml_free) {
         if (!state_context) throw std::runtime_error("GigaEdge Enhance state context allocation failed");
+        if (!rknn_model_path.empty()) {
+            if (config.hybrid || config.fast8)
+                throw std::runtime_error("GigaEdge Enhance RKNN supports only the quality48 checkpoint");
+            if (execution.backend_type() != core::BackendType::Cpu)
+                throw std::runtime_error("GigaEdge Enhance RKNN requires the CPU backend for its host prefix");
+            rknn = std::make_unique<RknnQuality48Network>(rknn_model_path);
+        }
         const auto & source = *assets->tensors;
         for (const auto & tensor : source.tensors()) {
             weights.emplace(tensor.name, store.load_tensor(source, tensor.name,
@@ -695,7 +778,8 @@ public:
         assets->tensors->release_storage();
         core::set_backend_threads(execution.backend(), execution.config().threads);
         try {
-            graph = std::make_unique<Graph>(execution, weights, state_context.get(), states, state_buffers, config);
+            graph = std::make_unique<Graph>(
+                execution, weights, state_context.get(), states, state_buffers, config, rknn != nullptr);
         } catch (...) {
             release_state_buffers();
             throw;
@@ -723,6 +807,7 @@ public:
     std::vector<float> fb_norm_gamma;
     std::vector<float> fb_norm_beta;
     std::unique_ptr<Graph> graph;
+    std::unique_ptr<RknnQuality48Network> rknn;
     bool initialized = false;
 
     void reset() {
@@ -730,7 +815,21 @@ public:
             ggml_backend_tensor_memset(entry.second.tensor, 0, 0, ggml_nbytes(entry.second.tensor));
         }
         ggml_backend_synchronize(execution.backend());
+        if (rknn) rknn->reset();
         initialized = false;
+    }
+
+    std::vector<float> run_magnitude(const std::vector<float> & magnitude) {
+        if (rknn) {
+            auto prefix = graph->run_prefix(magnitude);
+            return rknn->run(prefix.mel_fb_in, prefix.mel_mod, prefix.sb_scale, prefix.sb_bias);
+        }
+        return graph->run_quality(magnitude);
+    }
+
+    std::vector<float> run_complex(const std::vector<float> & noisy_ri) {
+        if (rknn) throw std::runtime_error("GigaEdge Enhance RKNN supports only quality48");
+        return graph->run_hybrid(noisy_ri);
     }
 
     void initialize_first_frame(const std::vector<float> & magnitude) {
@@ -763,8 +862,8 @@ public:
 };
 
 Network::Network(std::shared_ptr<const Assets> assets, core::ExecutionContext & execution,
-                 assets::TensorStorageType storage)
-    : impl_(std::make_unique<Impl>(std::move(assets), execution, storage)) {}
+                 assets::TensorStorageType storage, std::string rknn_model_path)
+    : impl_(std::make_unique<Impl>(std::move(assets), execution, storage, std::move(rknn_model_path))) {}
 
 Network::~Network() = default;
 
@@ -778,11 +877,11 @@ void Network::initialize_first_frame(const std::vector<float> & magnitude, int n
 }
 
 std::vector<float> Network::run_magnitude(const std::vector<float> & magnitude) {
-    return impl_->graph->run_quality(magnitude);
+    return impl_->run_magnitude(magnitude);
 }
 
 std::vector<float> Network::run_complex(const std::vector<float> & noisy_ri) {
-    return impl_->graph->run_hybrid(noisy_ri);
+    return impl_->run_complex(noisy_ri);
 }
 
 }  // namespace engine::community_models::gigaedge_enhance

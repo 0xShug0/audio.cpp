@@ -2117,6 +2117,8 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
         "fast8 GGUF for the GigaEdge Enhance parity test")
     set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON "" CACHE FILEPATH
         "Python with numpy, onnx, onnxruntime and PyYAML for the GigaEdge Enhance parity tests")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE "" CACHE FILEPATH
+        "Optional RK3588 RKNN engine for the quality48 board parity test")
     set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON "" CACHE FILEPATH
         "Python with ai_edge_litert for the optional GigaEdge Enhance TFLite parity test")
     set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH "" CACHE PATH
@@ -2158,6 +2160,18 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
                     --cli "$<TARGET_FILE:audiocpp_cli>"
                     --synthetic 4800 --mode both)
             set_tests_properties(gigaedge_enhance_quality48_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (ENGINE_ENABLE_RKNN AND AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF AND
+            AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE)
+            add_test(NAME gigaedge_enhance_quality48_rknn_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --backend cpu --synthetic 4800 --mode both --tolerance 2e-3
+                    --session-option "gigaedge_enhance.exec_plan={\"network\":{\"impl\":\"rknn\",\"artifacts\":{\"main\":\"${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE}\"}}}")
+            set_tests_properties(gigaedge_enhance_quality48_rknn_parity PROPERTIES TIMEOUT 600)
         endif()
         if (AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF)
             add_test(NAME gigaedge_enhance_hybrid48_parity

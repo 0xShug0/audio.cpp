@@ -189,3 +189,24 @@ as an algorithm/reference source and keep model-specific logic local to this fam
   - Done: published `wOvANAI/GigaEdge-Enhance-GGUF` with README/license and three F32
     GGUF files; `package_defaults`/`packages` added to the model spec and all three
     packages installed via `tools/model_manager_v2.py` with embedded-spec CLI loads.
+- [x] Optional Rockchip RK3588 RKNN offload for `quality48`:
+  - Done: `tools/rknn/prepare_gigaedge_enhance_rknn.py` validates the quality48 topology
+    and ONNX weight mapping, exports only the fixed `T=1` `fb_model` + `blender` suffix
+    (7 inputs / 4 outputs), rejects unsupported ops/domains, checks full/trimmed PyTorch
+    and ONNX parity within `1e-4`, and compiles a non-quantized FP16 RK3588 engine.
+  - Done: model-local sidecar `RknnQuality48Network` plus host FP32 mel/SNR/Fourier/film
+    prefix graph; `gigaedge_enhance.exec_plan` component `network` accepts `ggml`/`rknn`,
+    requires `artifacts.main`, rejects fast8/hybrid48, and never falls back when RKNN is
+    disabled. Old embedded contracts without `exec_plan` still validate.
+  - Done: Chosen seam keeps precision-sensitive Fourier phase on CPU; RKNN receives four
+    160-element features and owns hidden/conv histories. On Orange Pi 5 Plus
+    (RK3588, librknnrt 2.3.2, driver 0.9.8, 1000 MHz), offline == streaming; 4800-sample
+    parity max |Δ| 7.93e-4, RMSE 1.90e-4, corr 0.999894856; 5 s fixture max |Δ| 6.91e-4,
+    RMSE 8.09e-5, corr 0.996307740. Median of 3 CLI runs, 4 threads: offline wall 0.834 s
+    / CPU 1.409 s user+sys for RKNN vs 1.008 s / 3.207 s for CPU; streaming 0.907 s /
+    1.424 s vs 1.035 s / 3.324 s, demonstrating CPU offload with ~2.3x lower CPU time.
+  - Done: published RK3588 engine at
+    `wOvANAI/GigaEdge-Enhance-GGUF/rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn`;
+    package `gigaedge_enhance_quality48_rk3588` validated by `tools/model_manager_v2.py`;
+    optional `gigaedge_enhance_quality48_rknn_parity` CTest and `--session-option` parity
+    forwarding documented.

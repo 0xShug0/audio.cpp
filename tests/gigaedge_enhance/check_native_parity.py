@@ -81,6 +81,8 @@ def main() -> None:
     parser.add_argument("--mode", choices=("offline", "streaming", "both"), default="both")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--tolerance", type=float, default=None, help="max abs difference threshold (model/backend-specific default)")
+    parser.add_argument("--session-option", action="append", default=[], metavar="KEY=VALUE",
+                        help="pass a session option through to audiocpp_cli; may be repeated")
     parser.add_argument("--zero-gap-hops", type=int, default=0, metavar="HOPS",
                         help="insert this many silent hops in the middle of the synthetic signal")
     args = parser.parse_args()
@@ -137,6 +139,8 @@ def main() -> None:
             ]
             if mode == "streaming":
                 command[3:3] = ["--mode", "streaming"]
+            for option in args.session_option:
+                command[3:3] = ["--session-option", option]
             subprocess.run(command, check=True)
             maximum = compare(mode, read_wave_float32(output), expected)
             if maximum > tolerance:

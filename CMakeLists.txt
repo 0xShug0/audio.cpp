@@ -1579,6 +1579,7 @@ audiocpp_add_model(gigaedge_enhance
     SOURCES
         src/community_models/gigaedge_enhance/assets.cpp
         src/community_models/gigaedge_enhance/network.cpp
+        src/community_models/gigaedge_enhance/rknn_quality48.cpp
         src/community_models/gigaedge_enhance/session.cpp
     INCLUDES
         engine/community_models/gigaedge_enhance/session.h

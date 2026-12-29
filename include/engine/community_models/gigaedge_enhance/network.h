@@ -4,6 +4,7 @@
 #include "engine/framework/core/execution_context.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace engine::community_models::gigaedge_enhance {
@@ -11,7 +12,7 @@ namespace engine::community_models::gigaedge_enhance {
 class Network {
 public:
     Network(std::shared_ptr<const Assets> assets, core::ExecutionContext & execution,
-        assets::TensorStorageType storage);
+        assets::TensorStorageType storage, std::string rknn_model_path = {});
     ~Network();
 
     void reset();

@@ -5,7 +5,7 @@
 
 | Checkpoint | Internal type | Output | Runtime |
 |---|---|---|---|
-| `quality48` | `denoiser_discr_web_model` | Compressed complex cIRM mask | GGUF F32 |
+| `quality48` | `denoiser_discr_web_model` | Compressed complex cIRM mask | GGUF F32; optional RK3588 RKNN suffix |
 | `hybrid48` | `denoiser_hybrid_web_model` | Enhanced complex spectrum | GGUF F32 |
 | `fast8` | `denoiser_discr_hq_model` | 8 kHz compressed magnitude mask | GGUF F32 with Q/DQ metadata (CPU) |
 
@@ -126,6 +126,71 @@ cat microphone.s16le | audiocpp_cli --task s2s --mode streaming --family gigaedg
 | Option | Where | Default | Meaning |
 |---|---|---|---|
 | `gigaedge_enhance.weight_type` | session | `native` | `native` or `f32`; both load F32 tensors (dequantized F32 for `fast8`) |
+| `gigaedge_enhance.exec_plan` | session | `{}` | JSON component plan for `network`: `ggml` (default) or `rknn` with required `artifacts.main`; RKNN is quality48-only and has no backend field |
+
+## Rockchip RK3588 RKNN (quality48)
+
+`quality48` has an optional model-local RKNN path that offloads the 2-layer GRU
+`fb_model` and `blender` convolution stack to the RK3588 NPU while leaving the
+precision-sensitive mel/SNR/Fourier/film prefix on the CPU in FP32. Putting the whole
+ONNX graph on RKNN is not viable: it contains Loop/sequence/`If`/`ReduceL2` constructs,
+and a non-quantized FP16 Fourier phase has a ~0.031 spacing near magnitude 42, producing
+~0.03 cosine/sine error and ~0.02 mask error. The trimmed suffix avoids that prefix and
+consumes four 160-element host feature vectors per hop together with explicit hidden and
+two convolution-history states.
+
+Install the prebuilt RK3588 engine beside the GGUF and select it with the session option:
+
+```bash
+python3 tools/model_manager_v2.py install gigaedge_enhance_quality48_rk3588 --models-root models
+
+audiocpp_cli --task s2s --family gigaedge_enhance \
+  --model models/GigaEdge-Enhance-GGUF/gigaedge-enhance-quality48-f32.gguf \
+  --backend cpu --threads 4 \
+  --session-option 'gigaedge_enhance.exec_plan={"network":{"impl":"rknn","artifacts":{"main":"gigaedge-enhance-quality48-rk3588-f16.rknn"}}}' \
+  --audio noisy.wav --out enhanced.wav --log
+```
+
+The engine is a non-quantized FP16 RKNN image with 7 inputs and 4 outputs compiled for
+RK3588. It is rejected for `hybrid48` and `fast8`. Explicit RKNN selection in a build
+without `ENGINE_ENABLE_RKNN` fails without falling back to ggml; the default ggml path is
+unchanged. Conversion needs the training source checkout and an RKNN Toolkit 2.x venv:
+
+```bash
+python3 tools/rknn/prepare_gigaedge_enhance_rknn.py \
+  --onnx GigaEdge-Enhance/quality48/onnx/model.onnx \
+  --train-src giga-edge-enhance/train \
+  --output gigaedge-enhance-quality48-rk3588-f16.rknn
+```
+
+The tool validates the quality48 topology, strict-maps the ONNX weights into the
+streaming PyTorch model (full-model and trimmed checks within `1e-4`), exports only the
+suffix, rejects unsupported operators/custom domains, and builds with
+`do_quantization=False`. `--skip-rknn` stops after ONNX export/checks.
+
+On an Orange Pi 5 Plus (RK3588, librknnrt 2.3.2, RKNPU driver 0.9.8, 1000 MHz OPP),
+offline and streaming outputs are identical and finite. Against the FP32 ONNX reference
+with one thread:
+
+| Fixture | Max abs difference | RMSE | Correlation |
+|---|---|---|---|
+| 4800 samples, 48 kHz | 7.93e-4 | 1.90e-4 | 0.999894856 |
+| 5 s, 48 kHz synthetic | 6.91e-4 | 8.09e-5 | 0.996307740 |
+
+The parity checker uses `--tolerance 2e-3` and optional `--session-option` forwarding for
+this path. The residual is FP16 recurrent state/accumulation drift, not an exact FP32
+match. Median of three complete CLI runs on the 5 s fixture with `--threads 4`:
+
+| Path | Wall | CPU user + sys |
+|---|---|---|
+| CPU offline | 1.008 s | 3.207 s |
+| RKNN offline | 0.834 s | 1.409 s |
+| CPU streaming | 1.035 s | 3.324 s |
+| RKNN streaming | 0.907 s | 1.424 s |
+
+The NPU path cuts CPU time by roughly 2.3x while also lowering wall time; exact figures
+vary with cold cache runs and board load. The engine is compiled per SoC and this path is
+not validated on other Rockchip targets.
 
 ## Validation
 
@@ -213,9 +278,12 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   family yet.
 - The 48 kHz graphs were validated on CPU, CUDA, HIP and Vulkan. CUDA uses `ggml_gru_scan`;
   HIP and Vulkan expand the single-step GRU cell with standard elementwise ops because
-  those ggml backends have no `GGML_OP_GRU_SCAN` dispatch. `fast8` uses CPU-only custom
+  those ggml backends have no `GGML_OP_GRU_SCAN` dispatch. `quality48` additionally has an
+  optional RK3588 RKNN suffix engine whose host mel/SNR/film prefix stays on the CPU;
+  RKNN uses non-quantized FP16 and is tolerance-based (`2e-3` parity threshold), supports
+  only `quality48`, and does not cover `hybrid48` or `fast8`. `fast8` uses CPU-only custom
   ops for half-to-even Q/DQ and dynamic uint8 LSTM quantization, so CUDA/HIP/Vulkan reject
-  its graph; other backends are not validated.
+  its graph; other backends and RKNN targets are not validated.
 - `s2s` only. Loudness, dynamics and AEC are not part of this model port.
 - `model_input_ctx_len` in the embedded config is limited to 0..64 hops; the supplied
   checkpoints use 0.
