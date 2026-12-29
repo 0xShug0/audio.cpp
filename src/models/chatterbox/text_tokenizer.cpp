@@ -3,7 +3,6 @@
 #include "engine/framework/text/codepoints.h"
 
 #include "engine/framework/text/pronunciation/japanese_kanji.h"
-#include "engine/framework/text/transliteration/korean_hangul.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/preparation.h"
 #include "unicode.h"
@@ -416,7 +415,10 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
     }
     prepared = lower_and_normalize_nfkd(prepared);
     if (normalized_language == "ko") {
-        prepared = io::trim_ascii_whitespace(engine::text::hangul_to_jamo(prepared));
+        namespace prep = engine::text::normalization;
+        // NFKD already decomposes modern Hangul into conjoining Jamo.
+        prepared = prep::prepare_text(prepared,
+                                      {prep::UnicodeForm::Preserve, prep::Whitespace::Trim});
     } else if (normalized_language == "zh") {
         const auto cangjie = lazy_resource(tokenizer.cangjie, load_cangjie_table);
         if (!cangjie) {

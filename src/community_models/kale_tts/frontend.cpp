@@ -16,8 +16,8 @@ namespace {
 constexpr audio::EspeakOptions kWordIpa{{}, audio::EspeakIpa::Plain, false};
 constexpr int32_t kSpaceId = 16;
 
-// word<TAB>IPA lines; '#' starts a comment; "word#v" (the form before a vowel) is not used here
-void read_table(const std::string & text, std::unordered_map<std::string, std::string> & out) {
+// Technical terms are case-sensitive text substitutions before pronunciation.
+void read_terms(const std::string & text, std::unordered_map<std::string, std::string> & out) {
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
@@ -162,13 +162,14 @@ std::vector<std::string> kokoro_native(const std::vector<std::string> & chars, b
 KaleFrontend::KaleFrontend(const KaleAssets & assets, std::filesystem::path espeak_library, std::filesystem::path espeak_data)
     : assets_(assets) {
     const auto & r = assets.resources;
-    read_table(r.read_text("words_lexicon"), words_us_);
-    read_table(r.read_text("words_override"), words_us_);
-    read_table(r.read_text("words_terms"), terms_);
-    if (r.has_file("words_gb_lexicon")) {
-        read_table(r.read_text("words_gb_lexicon"), words_gb_);
-        read_table(r.read_text("words_gb_override"), words_gb_);
-    }
+    const auto load = [&](const std::string & prefix) {
+        using Config = text::LexiconConfig;
+        return text::PronunciationLexicon({text::LexiconFormat::IpaTsv, Config::Inflection::PossessiveBySound,
+            Config::Keys::AsciiLower}, {r.read_text(prefix + "lexicon"), r.read_text(prefix + "override")});
+    };
+    words_us_ = load("words_");
+    if (r.has_file("words_gb_lexicon")) words_gb_ = load("words_gb_");
+    read_terms(r.read_text("words_terms"), terms_);
     if (assets.config.ettin) {
         ettin_ = std::make_unique<EttinTokenizer>(r.read_text("ettin_tokenizer"));
     }
@@ -179,59 +180,23 @@ KaleFrontend::KaleFrontend(const KaleAssets & assets, std::filesystem::path espe
 
 KaleFrontend::~KaleFrontend() = default;
 
-std::string KaleFrontend::word_ipa(const std::string & word, bool british) const {
-    // a word = letters with punctuation around it; the list has the letters
-    const auto spans = text::codepoint_spans(word);
-    const auto in_word = [](const auto & span) { return is_word_char(text::first_codepoint(span.text)); };
-    const auto first = std::find_if(spans.begin(), spans.end(), in_word);
-    const auto last = std::find_if(spans.rbegin(), spans.rend(), in_word);
-    const auto begin = first == spans.end() ? 0 : first->start;
-    const auto end = last == spans.rend() ? 0 : last->end;
-    const auto core = std::string_view(word).substr(begin, end - begin);
-    const auto after = std::string_view(word).substr(end);
-    std::string keep;
-    for (const char c : after) {
-        if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':') keep += c;
-    }
-    if (core.empty()) return keep;
-    // numbers go to eSpeak-ng whole, with their signs and units ($1,299.99  -12  0.5%  2½)
-    const bool number = std::any_of(word.begin(), word.end(), text::is_ascii_digit);
-    const auto & table = (british && !words_gb_.empty()) ? words_gb_ : words_us_;
-    const auto key = io::lowercase_ascii(core);
-    if (const auto found = table.find(key); !number && found != table.end()) return found->second + keep;
-    // hyphenated words: every part from the list
-    if (!number && key.find('-') != std::string::npos) {
-        std::string out;
-        std::istringstream parts(key);
-        std::string part;
-        bool all = true;
-        while (std::getline(parts, part, '-')) {
-            const auto found = table.find(part);
-            if (part.empty() || found == table.end()) {
-                all = false;
-                break;
-            }
-            out += (out.empty() ? "" : " ") + found->second;
-        }
-        if (all && !out.empty()) return out + keep;
-    }
+std::string KaleFrontend::fallback_ipa(const std::string & word, bool british) const {
     auto & espeak = british ? espeak_gb_ : espeak_us_;
     if (!espeak) {
         espeak = std::make_unique<engine::audio::EspeakPhonemizer>(espeak_library_, espeak_data_,
                                                                    british ? std::vector<std::string>{"en-gb", "en"} : std::vector<std::string>{"en-us"});
     }
-    // Keep numeric prefixes and units up to the first trailing punctuation mark.
-    const auto spoken = number ? word.substr(0, word.find_first_of(".,!?;:", end)) : std::string(core);
-    return espeak->phonemize(spoken, kWordIpa) + keep;
+    return espeak->phonemize(word, kWordIpa);
 }
 
 std::vector<int32_t> KaleFrontend::ids(const std::string & ipa, bool british) const {
-    std::vector<std::string> chars;
-    for (const auto & c : engine::text::split_codepoints(ipa)) {
-        if (assets_.config.vocab.count(c) || c == "ɚ" || c == "ɝ" || c == "ɾ" || c == "ː") chars.push_back(c);
-    }
+    auto chars = text::split_codepoints(ipa);
+    chars.erase(std::remove_if(chars.begin(), chars.end(), [&](const auto & c) {
+        return !assets_.config.vocab.count(c) && c != "ɚ" && c != "ɝ" && c != "ɾ" && c != "ː";
+    }), chars.end());
     if (assets_.config.kokoro_native) chars = kokoro_native(chars, british);
     std::vector<int32_t> out;
+    out.reserve(chars.size());
     for (const auto & c : chars) {
         if (const auto found = assets_.config.vocab.find(c); found != assets_.config.vocab.end()) out.push_back(found->second);
     }
@@ -243,12 +208,15 @@ std::vector<KaleFrontend::Sentence> KaleFrontend::sentences(const std::string & 
     std::vector<Sentence> out;
     for (const std::string & raw : split_sentences(apply_terms(text, terms_))) {
         Sentence sentence;
-        std::istringstream words(raw);
-        for (std::string word; words >> word;) {
-            auto phones = ids(word_ipa(word, british), british);
+        const auto & lexicon = british && words_gb_ ? *words_gb_ : words_us_;
+        for (auto & word : lexicon.resolve(raw)) {
+            if (word.kind == text::PronunciationSpan::Kind::Unresolved)
+                word.value = fallback_ipa(word.value, british);
+            word.value += word.punctuation;
+            auto phones = ids(word.value, british);
             if (phones.empty()) continue;
             if (!sentence.text.empty()) sentence.text += ' ';
-            sentence.text += word;
+            sentence.text.append(raw, word.begin, word.end - word.begin);
             sentence.word_ids.push_back(std::move(phones));
         }
         for (size_t w = 0; w < sentence.word_ids.size(); ++w) {

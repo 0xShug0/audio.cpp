@@ -1,4 +1,19 @@
 {
+  "tinyasr": [
+    {"name":"num_beams","type":"number","label":"Beam count","default":4,"minimum":1,"maximum":16,"step":1},
+    {"name":"return_timestamps","type":"bool","label":"Word timestamps","default":false}
+  ],
+  "voxtream3": [
+    {"name":"temperature","type":"number","label":"Temperature","default":0.9,"minimum":0,"step":0.05},
+    {"name":"top_k","type":"number","label":"Top K","default":50,"minimum":1,"step":1},
+    {"name":"top_p","type":"number","label":"Top P","default":0.9,"minimum":0,"maximum":1,"step":0.05},
+    {"name":"guidance_scale","type":"number","label":"Guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"acoustic_guidance_scale","type":"number","label":"Acoustic guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"mog_guidance_scale","type":"number","label":"MoG guidance scale","default":2,"minimum":0,"step":0.1},
+    {"name":"duration_sec","type":"number","label":"Maximum audio duration (seconds)","default":300,"minimum":0,"maximum":300,"step":1},
+    {"name":"speaking_rate","type":"number","label":"Speaking rate (syllables per second)","info":"Use zero for natural timing.","default":0,"minimum":0,"step":0.1},
+    {"name":"normalize_reference","type":"bool","label":"Normalize reference","default":true}
+  ],
   "deformer": [
     {"name":"audio_chunk_overlap_sec","type":"number","label":"Window overlap (seconds)","minimum":0,"maximum":3.9,"step":0.1,"default":2}
   ],

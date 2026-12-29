@@ -271,9 +271,29 @@ int main(int argc, char ** argv) {
         namespace model = engine::models::kale_tts;
         const auto assets = model::load_kale_assets(argv[3]);
         const model::KaleFrontend frontend(*assets, {}, {});
+        using namespace engine::text;
+        const PronunciationLexicon words({LexiconFormat::IpaTsv, LexiconConfig::Inflection::PossessiveBySound,
+            LexiconConfig::Keys::AsciiLower}, {"AI\tˌeɪˈaɪ\nai\tˈaɪ\ncat\tkæt\n", "cat\tkˈæt\n"});
+        const auto spans = words.resolve("AI ai cat's");
+        engine::test::require(spans.at(0).value == "ˌeɪˈaɪ" && spans.at(1).value == "ˈaɪ" &&
+            spans.at(2).value == "kˈæts", "Kale exact spelling and overrides before inflection");
         for (const auto * accent : {"en-us", "en-gb"}) {
             engine::test::require(frontend.sentences(u8"🎵 🎵", accent).empty(),
                 "Kale skips emoji-only sentences");
+            const auto first_ids = [&](const std::string & input) {
+                return frontend.sentences(input, accent).at(0).word_ids.at(0);
+            };
+            engine::test::require(first_ids("The hour") == frontend.phoneme_ids("ðɪ") &&
+                first_ids("the apple") == frontend.phoneme_ids("ðɪ") &&
+                first_ids("the university") == frontend.phoneme_ids("ðə") &&
+                first_ids("the car") == frontend.phoneme_ids("ðə"), "Kale selects #v by sound, including silent h");
+            engine::test::require(first_ids("the, apple") == frontend.phoneme_ids("ðə,"),
+                "Kale lookahead stops at punctuation");
+            engine::test::require(first_ids("GPS") != first_ids("gps"), "Kale distinguishes uppercase dictionary entries");
+            const auto compound = frontend.sentences("hello-world", accent);
+            const auto separate = frontend.sentences("hello world", accent);
+            engine::test::require(compound.size() == 1 && separate.size() == 1 &&
+                compound.front().ids == separate.front().ids, "known compound uses both dictionary readings");
             const auto number = frontend.sentences(u8"12!€", accent);
             const auto twelve = frontend.sentences("12!", accent);
             engine::test::require(number.size() == 1 && twelve.size() == 1 && number[0].ids == twelve[0].ids,

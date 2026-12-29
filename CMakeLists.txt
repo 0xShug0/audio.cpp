@@ -619,6 +619,9 @@ add_library(engine_core OBJECT
     src/framework/text/chinese_normalization.cpp
     src/framework/text/chinese_variant.cpp
     src/framework/text/pronunciation/japanese_kanji.cpp
+    src/framework/text/pronunciation/japanese.cpp
+    src/framework/text/pronunciation/lexicon.cpp
+    src/framework/text/pronunciation/phoneme_alignment.cpp
     src/framework/text/pronunciation/jieba_segmenter.cpp
     src/framework/text/pronunciation/mandarin_pinyin.cpp
     src/framework/text/pronunciation/mecab_reader.cpp

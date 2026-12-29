@@ -2,6 +2,7 @@
 #include "engine/framework/model_spec/package.h"
 #include "../unittests/test_assert.h"
 
+#include "engine/framework/text/pronunciation/lexicon.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -11,6 +12,18 @@ int main(int argc, char ** argv) {
             "usage: magpie_codepoints_test MODEL_GGUF --log");
         auto resources = engine::model_spec::load_resource_bundle_for_family(argv[1], "magpie_tts");
         engine::models::magpie_tts::MagpieTextTokenizer tokenizer(resources.model_root());
+        using namespace engine::text;
+        const PronunciationLexicon variants({LexiconFormat::CmuIpa, LexiconConfig::Inflection::None,
+            LexiconConfig::Keys::LatinUpper}, {"AARONSON  ˈɛ ɹ ə n s ə n\nAARONSON(2)  ˈɑɹənsən\nREAD  ɹiːd\n", {}, " read\r\n"});
+        const auto resolved = variants.resolve("aaronson read");
+        engine::test::require(resolved.at(0).value == "ˈɛɹənsən" &&
+            resolved.at(2).kind == PronunciationSpan::Kind::Unresolved, "first pronunciation and heteronym priority");
+        engine::models::magpie_tts::MagpieTTSGenerationOptions german;
+        german.language = "de";
+        german.seed = 7;
+        const auto upper = tokenizer.tokenize("ABFLUSS", german).tokens;
+        engine::test::require(upper == tokenizer.tokenize("Abfluß", german).tokens &&
+            upper != tokenizer.tokenize("Abfluss", german).tokens, "German uppercase alias and original spellings");
         struct Case {
             std::string language;
             std::string text;
@@ -72,6 +85,18 @@ int main(int argc, char ** argv) {
             {"es", "  ¡¿Hola?!   perro—gato, niñas y niños…  ", 16},
             {"ar-MSA", "  أهلاً  🙂  بكم؟  hello’world!  ", 12},
         });
+        // Compare NeMo's suffix against the dictionary stem before EOS.
+        const auto possessive = [&](const std::string & stem, std::initializer_list<int32_t> suffix) {
+            engine::models::magpie_tts::MagpieTTSGenerationOptions options;
+            options.language = "en";
+            options.seed = 7;
+            auto expected = tokenizer.tokenize(stem, options).tokens;
+            engine::test::require(expected.size() > 1, "missing English dictionary stem");
+            expected.insert(expected.end() - 1, suffix);
+            cases.push_back({"en", stem + "'s", 300, std::move(expected)});
+        };
+        possessive("airport", {64});   // s
+        possessive("Jones", {84, 69}); // ɪz
         for (size_t i = 0; i < cases.size(); ++i) {
             engine::models::magpie_tts::MagpieTTSGenerationOptions options;
             options.language = cases[i].language;

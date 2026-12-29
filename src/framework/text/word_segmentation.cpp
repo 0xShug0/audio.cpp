@@ -88,4 +88,45 @@ bool is_trailing_punctuation(std::string_view piece) noexcept {
     return true;
 }
 
+std::vector<SpeechWord> split_speech_words(std::string_view input) {
+    const auto chars = utf8_to_utf32(input);
+    std::vector<SpeechWord> words;
+    std::u32string token;
+    bool field = false;
+    auto flush = [&](bool separator = false) {
+        if (token.empty()) return;
+        words.push_back({utf32_to_utf8(token), 0, {}, field || separator});
+        field = separator;
+        token.clear();
+    };
+    for (size_t i = 0; i < chars.size(); ++i) {
+        auto c = chars[i];
+        const auto prev = i ? chars[i - 1] : 0;
+        const auto next = i + 1 < chars.size() ? chars[i + 1] : 0;
+        const bool numeric = is_ascii_digit(prev) && is_ascii_digit(next);
+        if (!c) continue;
+        if (c == ' ' || std::u32string_view(U"\"“”„«»()[]{}<>*#•|~^_\\/@¡¿·").find(c) != std::u32string_view::npos ||
+            (numeric && (c == ':' || c == '-'))) {
+            flush(numeric && (c == ':' || c == '-'));
+            continue;
+        }
+        if (c == '\'' && !(is_unicode_letter(prev) && is_unicode_letter(next))) continue;
+        if (c == 0x200b || c == 0xfeff || c == 0xad || c == 0xfe0f ||
+            utf8proc_get_property(c)->boundclass == UTF8PROC_BOUNDCLASS_EXTENDED_PICTOGRAPHIC) continue;
+        if (c == '.' && next == '.') {
+            while (i + 1 < chars.size() && chars[i + 1] == '.') ++i;
+            c = ',';
+        }
+        if (c == ':' || c == ';' || c == U'…' || (c == '-' && (!next || next == ' '))) c = ',';
+        if (c == '!' || c == '?' || ((c == '.' || c == ',') && !numeric)) {
+            flush();
+            if (!words.empty() && !words.back().mark) words.back().mark = static_cast<char>(c);
+        } else {
+            token += c;
+        }
+    }
+    flush();
+    return words;
+}
+
 }  // namespace engine::text

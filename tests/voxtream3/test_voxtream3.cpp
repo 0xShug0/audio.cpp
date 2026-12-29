@@ -116,6 +116,68 @@ int test_frontend(int argc, char ** argv) {
             throw std::runtime_error("unsupported language was accepted without IPA mode");
         } catch (const runtime::InvalidRequestError &) {}
     }
+    for (bool streaming : {false, true}) {
+        const auto mandarin = [&](const char * input) { return frontend.encode(input, "cmn", false, streaming).phones; };
+        for (const auto & [input, reference] : std::initializer_list<std::pair<const char *, const char *>>{
+                 {"温度是-3度", "温度是 -3度"}, {"最低−12.5度", "最低 -12.5度"},
+                 {"还有1-2天就到。", "还有1 2天就到。"}, {"3-5%", "3 5%"}, {"GPT-5", "GPT 5"}})
+            if (mandarin(input) != mandarin(reference))
+                throw std::runtime_error(std::string("Mandarin numeric boundary mismatch: ") + input);
+        // Compare complete rows, including word boundaries, tones and pause marks.
+        for (const auto & [input, reference] : std::initializer_list<std::pair<const char *, const char *>>{
+                 {"比分为12:18", "比分为十二比十八"}, {"配比为4:15", "配比为四比十五"},
+                 {"按照1:10稀释", "按照一比十稀释"}, {"以3:20的比例混合", "以三比二十的比例混合"},
+                 {"按20:45配送", "按二十点四十五分配送"}, {"比分为3:20:15", "比分为三点二十分十五秒"},
+                 {"明天早上8:30见。", "明天早上八点三十分见。"},
+                 {"2024/10/01早上8:30见。", "二零二四年十月一日早上八点三十分见。"},
+                 {"会议定于2024-10-01。", "会议定于二零二四年十月一日。"},
+                 {"版本2.1.3", "版本2.1 3"}, {"今天12:30出发", "今天十二点三十分出发"}, {"3/4的人", "3 4的人"},
+                 {"(-3)", "-3"}, {"3 -5米", "3 5米"}, {"1 234人", "1234人"}, {"X100Pro", "X 100 Pro"},
+                 {"请访问www.example.com", "请访问www example com"},
+                 {"你好？！世界", "你好？世界"}, {"你好！？世界", "你好！世界"},
+                 {"他说：明天见", "他说，明天见"}, {"等一下……好了", "等一下，好了"}})
+            if (mandarin(input) != mandarin(reference))
+                throw std::runtime_error(std::string("Mandarin clause boundary mismatch: ") + input);
+        // Upstream phone sequences, independent of our normalization and segmentation.
+        for (const auto & [input, ipa] : std::initializer_list<std::pair<const char *, const char *>>{
+                 {"3.14", "s|a˥|n|t|j|ɛ˨˩˦|n|i˥|s|ɹ̩˥˩"},
+                 {"-3%", "f|u˥˩|p|ai˨˩˦|f|ə˥|n|ʈʂ|ɻ̩˥|s|a˥|n"},
+                 {"2个", "l|j|ɑ˨˩˦|ŋ k|ɤ˥˩"},
+                 {"2024年", "ɚ˥˩|l|i˧˥|ŋ|ɚ˥˩|s|ɹ̩˥˩ n|j|ɛ˧˥|n"},
+                 {"版本2.1.3", "p|a˧˥|n|p|ə˨˩˦|n ɚ˥˩|t|j|ɛ˨˩˦|n|i˥ s|a˥|n"}})
+            if (mandarin(input) != frontend.encode(ipa, "cmn", true).phones)
+                throw std::runtime_error(std::string("Mandarin pronunciation mismatch: ") + input);
+        if (mandarin("温度是-3度") == mandarin("温度是3度"))
+            throw std::runtime_error("Mandarin dropped the negative sign");
+    }
+    if (frontend.encode("还有1-2天就到。", "cmn", false, true).last_word != "还有1-2天就到.")
+        throw std::runtime_error("Mandarin range changed streaming history");
+    if (frontend.encode("还剩 3/4", "cmn", false, true).last_word != "3/4")
+        throw std::runtime_error("Mandarin normalization changed the previous streaming word");
+    // Open JTalk dictionary pronunciations distinguish long vowels from hiatus.
+    for (const auto & [word, ipa] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"映画", "eː|ɡ|a"}, {"時計", "t|o|k|eː"}, {"先生", "s|e|ɴ|s|eː"},
+             {"エイ", "e|i"}, {"メイン", "m|e|i|ɴ"}, {"追う", "o|ɯ"}}) {
+        const auto expected = frontend.encode(ipa, "ja", true).phones;
+        for (bool streaming : {false, true})
+            if (frontend.encode(word, "ja", false, streaming).phones != expected)
+                throw std::runtime_error(std::string("Japanese vowel length mismatch: ") + word);
+    }
+    // Compare complete phone rows after upstream TN and Open JTalk, including
+    // symbols folded to ASCII before IPAdic lookup.
+    for (const auto & [expression, reading] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"3+5", "3タス5"}, {"3＋5", "3タス5"}, {"3×5", "3カケル5"}, {"3÷5", "3ワル5"},
+             {"3&5", "3アンド5"}, {"3@5", "3 5"}}) {
+        const auto actual = frontend.encode(expression, "ja");
+        if (actual.phones != frontend.encode(reading, "ja").phones)
+            throw std::runtime_error(std::string("Japanese symbol reading mismatch: ") + expression);
+    }
+    const auto percentage = frontend.encode("20%", "ja").phones;
+    auto spoken = frontend.encode("20パーセント", "ja").phones;
+    if (spoken.empty()) throw std::runtime_error("missing spoken percentage");
+    for (auto & phone : spoken) phone[4] = 0;
+    spoken.back()[4] = 1;
+    if (percentage != spoken) throw std::runtime_error("Japanese percentage must be one word");
     const auto fixtures = io::json::parse_file(argv[2]);
     size_t failed = 0;
     for (const auto & item : fixtures.as_array()) {

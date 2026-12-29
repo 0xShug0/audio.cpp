@@ -127,7 +127,173 @@
       }
     }
   ],
-  "packages": [],
+  "packages": [
+    {
+      "id": "tinyasr_ar_q4_0",
+      "display_name": "TinyASR AR Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-ar-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_es_it_pt_q4_0",
+      "display_name": "TinyASR EN-ES-IT-PT Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-es-it-pt-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_fa_q4_0",
+      "display_name": "TinyASR EN-FA Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-fa-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_km_q4_0",
+      "display_name": "TinyASR EN-KM Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-km-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_ru_uk_f16",
+      "display_name": "TinyASR EN-RU-UK F16",
+      "format": "gguf",
+      "precision": "f16",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-ru-uk-f16.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_ru_uk_f32",
+      "display_name": "TinyASR EN-RU-UK F32",
+      "format": "gguf",
+      "precision": "f32",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-ru-uk-f32.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_ru_uk_q4_0",
+      "display_name": "TinyASR EN-RU-UK Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": true,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-ru-uk-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_en_ru_uk_q8_0",
+      "display_name": "TinyASR EN-RU-UK Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-en-ru-uk-q8_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_fr_de_q4_0",
+      "display_name": "TinyASR FR-DE Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-fr-de-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_hi_mr_ur_q4_0",
+      "display_name": "TinyASR HI-MR-UR Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-hi-mr-ur-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_id_ms_q4_0",
+      "display_name": "TinyASR ID-MS Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-id-ms-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_pl_cs_sk_q4_0",
+      "display_name": "TinyASR PL-CS-SK Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-pl-cs-sk-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_tr_az_q4_0",
+      "display_name": "TinyASR TR-AZ Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-tr-az-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_uz_q4_0",
+      "display_name": "TinyASR UZ Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-uz-q4_0.gguf"
+      ]
+    },
+    {
+      "id": "tinyasr_zh_q4_0",
+      "display_name": "TinyASR ZH Q4_0",
+      "format": "gguf",
+      "precision": "q4_0",
+      "default": false,
+      "target_directory": "TinyASR-GGUF",
+      "files": [
+        "tinyasr-zh-q4_0.gguf"
+      ]
+    }
+  ],
   "dependencies": [],
   "ui": {
     "tags": [
@@ -136,6 +302,15 @@
     ],
     "docs": [
       "docs/models/tinyasr.md"
-    ]
+    ],
+    "recommended_package": "tinyasr_en_ru_uk_q4_0"
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "amx-community/TinyASR-GGUF",
+      "revision": "56a6230b4e486b5cd00caff028644a8051bc3992",
+      "gated": false
+    }
   }
 }

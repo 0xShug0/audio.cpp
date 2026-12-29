@@ -4,6 +4,13 @@
 
 #include "engine/framework/text/codepoints.h"
 
+#include "pronunciation/contextual_phones.h"
+#include "engine/framework/runtime/errors.h"
+
+#include <algorithm>
+#include <iterator>
+#include <sstream>
+#include <unordered_map>
 #include <array>
 #include <memory>
 #include <mutex>
@@ -357,4 +364,126 @@ std::string syllabic_to_schwa(std::string ipa) {
     symbols.resize(written);
     return text::utf32_to_utf8(symbols);
 }
+
+namespace {
+using Phones = std::vector<std::string>;
+using Groups = std::vector<Phones>;
+constexpr std::u32string_view vowels = U"aeiouyɑɐɒæəɘɚɛɜɝɞɨɪɔøœɶʉʊʌɯɤʏ";
+
+// eSpeak's language voices sometimes emit mnemonic spellings rather than IPA.
+std::string clean_espeak_phone(std::string phone) {
+    std::string stress;
+    while (phone.rfind("ˈ", 0) == 0 || phone.rfind("ˌ", 0) == 0) {
+        stress = phone.substr(0, 2);
+        phone.erase(0, 2);
+    }
+    static const std::unordered_map<std::string, std::string> mnemonics{
+        {"S", "ʃ"}, {"Z", "ʒ"}, {"N", "ŋ"}, {"X", "χ"}, {"A", "ɑ"},
+        {"tS", "tʃ"}, {"dZ", "dʒ"}, {"oe", "ø"}, {"r.", "ɽ"},
+        {"u\"", "ʉ"}, {"u\"ː", "ʉː"}, {"ʦ", "ts"}};
+    if (const auto found = mnemonics.find(phone); found != mnemonics.end()) return stress + found->second;
+    if (!phone.empty() && std::all_of(phone.begin(), phone.end(), text::is_ascii_digit)) return {};
+    auto symbols = text::decode_codepoints(phone);
+    if (!symbols.empty() && symbols.back() == '-') symbols.pop_back();
+    const bool vowel = !symbols.empty() && vowels.find(symbols.front()) != vowels.npos;
+    std::vector<uint32_t> ipa;
+    for (auto c : symbols) {
+        if (c == '`') { if (!vowel) ipa.push_back(U'ʼ'); }
+        else ipa.push_back(c == '#' ? 0x0325 : c == '^' ? U'ʲ' : c == '[' ? 0x032A :
+                           c == ':' ? U'ː' : c == '?' ? U'ʔ' : c == '+' ? U'˦' : c);
+    }
+    return ipa.empty() ? std::string{} : stress + text::encode_codepoints(ipa);
+}
+
+Groups read_groups(const EspeakPhonemizer & reader, const std::string & value) {
+    EspeakOptions options{};
+    options.phone_separator = "|";
+    std::istringstream input(reader.phonemize(value, options));
+    Groups groups;
+    for (std::string word; input >> word;) {
+        Phones phones;
+        std::istringstream parts(word);
+        for (std::string phone; std::getline(parts, phone, '|');) {
+            auto clean = clean_espeak_phone(std::move(phone));
+            if (!clean.empty()) phones.push_back(std::move(clean));
+        }
+        if (!phones.empty()) groups.push_back(std::move(phones));
+    }
+    return groups;
+}
+
+Phones flatten(Groups groups) {
+    Phones phones;
+    for (auto & group : groups)
+        phones.insert(phones.end(), std::make_move_iterator(group.begin()), std::make_move_iterator(group.end()));
+    return phones;
+}
+
+Groups pronounce_clause(const EspeakPhonemizer & reader, const std::vector<std::string_view> & words,
+                        size_t max_phones) {
+    if (words.empty()) return {};
+    std::string clause;
+    bool plain = true;
+    for (auto word : words) {
+        if (!clause.empty()) clause += ' ';
+        clause += word;
+        for (auto c : text::decode_codepoints(word))
+            if (!text::is_unicode_letter(c) && c != '\'' && c != '-') plain = false;
+    }
+    auto groups = read_groups(reader, clause);
+    size_t count = 0;
+    for (const auto & group : groups) count += group.size();
+    if (count > max_phones)
+        throw runtime::InvalidRequestError("Text exceeds " + std::to_string(max_phones) + " phoneme rows");
+    if (groups.size() == words.size() && (plain || words.size() == 1)) return groups;
+    if (words.size() == 1) {
+        Groups result;
+        result.push_back(flatten(std::move(groups)));
+        return result;
+    }
+    Groups standalone;
+    bool one_per_word = true;
+    for (auto word : words) {
+        auto spoken = read_groups(reader, std::string(word));
+        one_per_word &= spoken.size() == 1;
+        standalone.push_back(flatten(std::move(spoken)));
+    }
+    if (groups.size() == words.size() && one_per_word) return groups;
+    return text::align_phone_words(flatten(std::move(groups)), std::move(standalone));
+}
+
+} // namespace
+
+std::vector<text::SpeechWord> EspeakPhonemizer::phonemize_words(
+    std::vector<text::SpeechWord> words, size_t max_phones, EspeakWordMode mode) const {
+    std::vector<std::string_view> clause;
+    for (size_t i = 0; i < words.size();) {
+        if (!words[i].phones.empty()) {
+            ++i;
+            continue;
+        }
+        const auto start = i;
+        clause.clear();
+        do {
+            clause.push_back(words[i++].form);
+        } while (mode == EspeakWordMode::Contextual && !words[i - 1].mark &&
+                 i < words.size() && words[i].phones.empty());
+        auto groups = pronounce_clause(*this, clause, max_phones);
+        for (size_t j = 0; j < groups.size(); ++j)
+            words[start + j].phones = std::move(groups[j]);
+    }
+    // Silent words leave their punctuation on the preceding spoken word.
+    size_t kept = 0;
+    for (auto & word : words) {
+        if (!word.phones.empty()) {
+            if (&words[kept] != &word) words[kept] = std::move(word);
+            ++kept;
+        } else if (kept && word.mark && !words[kept - 1].mark) {
+            words[kept - 1].mark = word.mark;
+        }
+    }
+    words.resize(kept);
+    return words;
+}
+
 } // namespace engine::audio

@@ -1,4 +1,5 @@
 #include "mandarin_reference.h"
+#include "engine/framework/text/TN/languages.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
 #include "engine/framework/debug/profiler.h"
 #include "test_assert.h"
@@ -89,7 +90,7 @@ int main(int argc, char ** argv) try {
     std::ofstream(character_path) << "# codepoints\n94F6\tyin2\r\n884C\txing2\n5BB6\tjia1\n957F\tchang2\n5927\tda4\n8863\tyi1\n0x20000\the1\n4E00\t\n";
     std::ofstream(phrase_path) << "银行\tyin2 hang2\r\n长大\tzhang3 da4\n长大衣\tchang2 da4 yi1\n";
     const MandarinPinyinReader reader(character_path, phrase_path);
-    std::ofstream(character_path) << "4F60\tni3\n597D\thao3\n4E0D\tbu4\n662F\tshi4\n4E00\tyi1\n5929\ttian1\n";
+    std::ofstream(character_path) << "4F60\tni3\n597D\thao3\n4E0D\tbu4\n662F\tshi4\n4E00\tyi1\n5929\ttian1\n4E24\tliang3\n4E8C\ter4\n767E\tbai3\n5206\tfen1\n4E4B\tzhi1\n5341\tshi2\n70B9\tdian3\n4E94\twu3\n8FD8\thai2\n6709\tyou3\n5C31\tjiu4\n5230\tdao4\n";
     std::ofstream(phrase_path) << "你好\tni3 hao3\n";
     const MandarinPinyinReader mandarin(character_path, phrase_path);
     std::ofstream(character_path) << "516D\tliu6\n";
@@ -117,6 +118,73 @@ int main(int argc, char ** argv) try {
     std::filesystem::remove(root / "duplicates");
     require(copied.cut("长江大桥") == std::vector<std::string>{"长江大桥"},
         "Copied Jieba owns dictionary data and uses the last duplicate frequency");
+    const auto inventory = engine::io::json::parse(
+        R"({"zhang3":"ʈʂɑŋ³","da4":"ta⁴","yi1":"i¹","ni3":"ni³","hao3":"xau³"})");
+    const auto & ipa = inventory.as_object();
+    require(reader.ipa_text("长大衣，AI 𠀀!", jieba, ipa, HanCoverage::UnifiedIdeographs) ==
+        "ʈʂɑŋ³ta⁴ i¹，AI 𠀀!", "dictionary IPA respects word boundaries, coverage and literals");
+    require(mandarin.ipa_text("你!好", jieba, ipa) == "ni³!xau³", "no word space across punctuation");
+    rejects([&] { reader.ipa_text("兙", jieba, ipa); }, "unresolved Han character");
+    rejects([&] { reader.ipa_text("银行", jieba, ipa); }, "missing IPA mapping");
+    const MandarinPinyinReader::PhoneInventory phones{{"ni", {"n", "i"}}, {"hao", {"h", "ao"}}};
+    std::vector<std::pair<std::string, char>> toned;
+    mandarin.pronounce("你!好", jieba, phones, [&](const auto & phone, char tone) {
+        toned.emplace_back(phone, tone);
+    });
+    require(toned == std::vector<std::pair<std::string, char>>{
+        {"n", 0}, {"i", '3'}, {"!", 0}, {"h", 0}, {"ao", '3'}},
+        "separate tones and preserve literal symbols");
+    require(mandarin.pinyin_text("你好。", jieba) == "ni3 hao3.", "pinyin spacing and sentence ending");
+    namespace tn = engine::text::normalization;
+    tn::ChineseOptions chinese_options;
+    chinese_options.numerals = tn::ChineseNumerals::Spoken;
+    chinese_options.numeric_classes = {tn::NumericClass::Number, tn::NumericClass::Measurement};
+    chinese_options.units = {{"%", {"百分之", ""}}};
+    const tn::Frontend numerals(tn::chinese(chinese_options));
+    auto mixed_rules = tn::chinese(chinese_options);
+    mixed_rules.add_rules({{normalization::Regex, 10, "AI", "人工智能"}});
+    const normalization::Frontend mixed_frontend(std::move(mixed_rules));
+    const auto quantities = mixed_frontend.analyze("AI增长13%和4倍");
+    require(quantities.output == "人工智能增长百分之十三和四倍" &&
+            quantities.output == mixed_frontend.normalize("AI增长13%和4倍"), "lexical expansion and quantities");
+    std::vector<std::string> readings;
+    for (const auto & span : quantities.spans)
+        if (span.quantity) readings.push_back(span.text);
+    require(readings == std::vector<std::string>{"百分之十三", "四"}, "verbalized quantity boundaries");
+    const auto spoken = reader.ipa_words(numerals.analyze("长大衣 AI").spans, jieba);
+    require(spoken.size() == 3 && spoken[0].form == "长大" && spoken[0].phones.front() == "ʈʂʰ" &&
+        spoken[1].form == "衣" && spoken[2].form == "AI" && spoken[2].phones.empty(),
+        "phrase lookup spans words and keeps the foreign run intact");
+    const auto foreign_words = mandarin.ipa_words(numerals.analyze("你好! AI+audio, world?").spans, jieba);
+    require(foreign_words.size() == 5 && foreign_words[1].mark == '!' &&
+            foreign_words[2].form == "AI" && foreign_words[3].form == "audio" &&
+            foreign_words[3].mark == ',' && foreign_words[4].form == "world" &&
+            foreign_words[4].mark == '?', "separate foreign words and retain clause marks");
+    require(tn::Frontend(tn::chinese()).normalize("200") == "两百" && numerals.normalize("200") == "二百",
+            "standard and spoken numeral readings");
+    require(numerals.normalize("温度是-3度，最低−12.5度") == "温度是负三度，最低负十二点五度",
+            "retain unary minus after unspaced Chinese text");
+    require(numerals.normalize("-20.5%") == "负百分之二十点五", "sign before percent");
+    require(numerals.normalize("2024年2月2日 2年级 2个人 02 2,000") ==
+        "二零二四年二月二日 二年级 两个人 零二 两千", "calendar, grade, counter, ID and grouping");
+    for (const auto & [input, expected] : std::initializer_list<std::pair<const char *, const char *>>{
+            {"还有1 2天就到。", "还有一两天就到"}, {"20.5%!", "百分之二十点五"}}) {
+        const auto words = mandarin.ipa_words(numerals.analyze(input).spans, jieba);
+        std::string spoken;
+        for (const auto & word : words) {
+            require(!word.phones.empty(), "Mandarin numerals must not reach the English voice");
+            spoken += word.form;
+        }
+        require(spoken == expected, "retain numeric readings");
+    }
+    const auto percent = mandarin.ipa_words(numerals.analyze("20.5%!").spans, jieba);
+    require(percent.size() == 1 && percent.front().mark == '!', "percentage is a single word with clause punctuation");
+    const auto greeting = mandarin.ipa_words(numerals.analyze("你好").spans, jieba);
+    require(greeting.front().phones[1] == "i˧˥", "third-tone sandhi across a clause");
+    const auto negation = mandarin.ipa_words(numerals.analyze("不是").spans, jieba);
+    require(negation.front().phones.back() == "u˧˥", "bu before fourth tone");
+    const auto repeated = mandarin.ipa_words(numerals.analyze("是不是").spans, jieba);
+    require(repeated[1].phones.back() == "u", "neutral bu between repetitions");
     const auto mixed = reader.pronounce("银行家，AI😀", jieba);
     std::vector<std::string> values;
     for (const auto & reading : mixed) values.push_back(reading.value);

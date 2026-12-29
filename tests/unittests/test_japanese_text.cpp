@@ -1,6 +1,6 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
-#include "engine/framework/text/pronunciation/mecab_reader.h"
+#include "engine/framework/text/pronunciation/japanese.h"
 #include "engine/framework/text/transliteration/japanese_kana.h"
 #include "test_assert.h"
 
@@ -61,6 +61,91 @@ int main(int argc, char ** argv) try {
     if (argc == 5 && std::string(argv[2]) == "--reference") {
         reference(argv[3], std::filesystem::u8path(argv[4]));
     } else {
+        std::vector<JapaneseToken> words(2);
+        words[0].inflection_form = "未然ウ接続";
+        words[0].surface = "しょ";
+        words[0].pronunciation = "ショ";
+        words[1].surface = "う";
+        words[1].pronunciation = "*";
+        require(japanese_spoken_kana(words) == "しょー", "volitional lengthening");
+        require(japanese_ipa_words(words).front().phones == std::vector<std::string>{"ɕ", "oː"}, "spoken long vowel");
+        words[0].inflection_form.clear();
+        require(japanese_spoken_kana(words) == "しょ う", "literal unknown");
+        words[0].surface = "行っ";
+        words[1].surface = "た";
+        words[0].pronunciation = "イッ";
+        words[1].pronunciation = "タ";
+        const auto geminate = japanese_ipa_words(words);
+        require(geminate[1].phones == std::vector<std::string>{"tː", "a"}, "cross-word gemination");
+        std::vector<JapaneseToken> mixed(5);
+        mixed[0].surface = "声";
+        mixed[0].pronunciation = "コエ";
+        mixed[1].surface = "!";
+        mixed[2].surface = "hello";
+        mixed[3].surface = "★";
+        mixed[4].surface = "AI";
+        mixed[4].pronunciation = "エーアイ";
+        const auto foreign = japanese_ipa_words(mixed);
+        require(foreign.size() == 3 && !foreign[0].phones.empty() && foreign[0].mark == '!' &&
+                foreign[1].form == "hello" && foreign[1].phones.empty() && !foreign[2].phones.empty(),
+                "unresolved Latin words need fallback, retain acronym readings");
+        // 価格は20%上がった。 can reach the reader with a separate percent token.
+        std::vector<JapaneseToken> price(4);
+        price[0].surface = "価格は";
+        price[0].pronunciation = "カカクワ";
+        price[1].surface = "20";
+        price[2].surface = "％";
+        price[2].pronunciation = "パーセント";
+        price[3].surface = "上がった";
+        price[3].pronunciation = "アガッタ";
+        const auto spoken = japanese_ipa_words(price);
+        require(spoken.size() == 4 && spoken[1].form == "20" && spoken[1].phones.empty() &&
+                spoken[2].form == "％" && !spoken[2].phones.empty(), "keep number fallback and dictionary symbol reading");
+        std::vector<JapaneseToken> counter(2);
+        counter[0].part_of_speech = "名詞,数,*,*";
+        counter[1].part_of_speech = "名詞,接尾,助数詞,*";
+        counter[1].surface = "時";
+        counter[1].pronunciation = "ジ";
+        counter[0].surface = "九";
+        counter[0].pronunciation = "キュー";
+        require(japanese_spoken_kana(counter) == "く じ", "hour counter");
+        counter[1].surface = "人";
+        counter[1].pronunciation = "ニン";
+        require(japanese_spoken_kana(counter) == "きゅー にん", "person counter");
+        counter[0].surface = "七";
+        counter[0].pronunciation = "ナナ";
+        require(japanese_spoken_kana(counter) == "しち にん", "alternative numeral before people");
+        counter[1].surface = "日";
+        counter[1].pronunciation = "ニチ";
+        require(japanese_spoken_kana(counter) == "なのか", "irregular day");
+        auto ten = counter.front();
+        ten.surface = "十";
+        ten.pronunciation = "ジュー";
+        require(japanese_spoken_kana({ten, counter.front(), counter.back()}) == "じゅー しち にち",
+                "day readings must match the entire numeral");
+        counter[1].surface = "頁";
+        counter[1].pronunciation = "ページ";
+        require(japanese_spoken_kana({ten, counter[1]}) == "じゅっ ぺーじ", "counter lexical class");
+        counter[1].surface = "ピース";
+        counter[1].pronunciation = "ピース";
+        require(japanese_spoken_kana({ten, counter[1]}) == "じゅー ぴーす", "p onset alone cannot select gemination");
+        JapaneseToken verb;
+        verb.surface = "追う";
+        verb.pronunciation = "オウ";
+        require(japanese_ipa_words({verb}).front().phones == std::vector<std::string>{"o", "ɯ"},
+                "separate vowels are not a long vowel");
+        verb.surface = "ます";
+        verb.pronunciation = "マス";
+        verb.part_of_speech = "助動詞,*,*,*";
+        require(japanese_ipa_words({verb}).front().phones.back() == "ɯ̥", "auxiliary devoicing");
+        verb.surface = "升";
+        verb.part_of_speech = "名詞,一般,*,*";
+        require(japanese_ipa_words({verb}).front().phones.back() == "ɯ", "noun retains its vowel");
+        JapaneseLexicon lexicon{{"新聞"}, {{U"し", U"ɕi"}, {U"ぶ", U"bɯ"}, {U"しょ", U"ɕo"}}};
+        require(japanese_ipa_text({{"新", U"しん", 0, 6, false}, {"聞", U"ぶん", 3, 6, false}}, lexicon)
+                == "ɕimbɯɴ", "lexical grouping before nasal assimilation");
+        require(japanese_ipa_text({{"書", U"しょっ", 0, 6, false}}, lexicon) == "ɕoʔ", "lexical digraph and glottal stop");
+        require(japanese_ipa_text({{"新", U"しん", 0, 6, false}}, lexicon) == "ɕiɴ", "word-final nasal");
         require(to_hiragana("スーパー") == "すうぱあ", "long vowels");
         require(to_katakana("がっこう") == "ガッコウ", "katakana");
         require(romaji_to_kana("onaji BUTTSUUJI") == "おなじ ブッツウジ", "case by mora");

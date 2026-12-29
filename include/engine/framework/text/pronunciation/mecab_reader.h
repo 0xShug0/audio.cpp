@@ -20,6 +20,14 @@ public:
         size_t offset;
         int character_type;
         bool unknown;
+
+        // UniDic char.def categories. Known entries already carry kana readings.
+        enum class ReadingClass { Kana, Symbol, Other };
+        ReadingClass reading_class() const noexcept {
+            constexpr int symbol = 3, hiragana = 6, katakana = 7;
+            if (!unknown || character_type == hiragana || character_type == katakana) return ReadingClass::Kana;
+            return character_type == symbol ? ReadingClass::Symbol : ReadingClass::Other;
+        }
     };
 
     // A missing shared library is the only recoverable condition for callers

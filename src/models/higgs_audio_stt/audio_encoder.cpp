@@ -14,10 +14,12 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
 
+#include "attention_mask.h"
 #include "../../framework/modules/attention/attention_internal.h"
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -197,8 +199,8 @@ std::vector<float> attention_mask_values(
         }
         const int64_t valid_tokens = higgs_audio_stt_conv_frames(valid);
         for (int64_t row = 0; row < tokens; ++row) {
-            for (int64_t col = 0; col < valid_tokens; ++col) {
-                values[static_cast<size_t>((b * tokens + row) * tokens + col)] = 1.0F;
+            for (int64_t col = valid_tokens; col < tokens; ++col) {
+                values[static_cast<size_t>((b * tokens + row) * tokens + col)] = -std::numeric_limits<float>::infinity();
             }
         }
     }

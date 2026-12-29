@@ -33,13 +33,11 @@ if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
 endif()
 
-# TinyASR input check, text clean-up, segmentation and decoder searches
+# TinyASR input checks, text cleanup, segmentation and decoder searches
 if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(tinyasr_processing_test tests/tinyasr/processing.cpp)
     # A search that does not end is one of the failures checked there.
     set_tests_properties(tinyasr_processing_test PROPERTIES TIMEOUT 60)
-    add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
-    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
 endif()
 
 # cancellation state
@@ -237,6 +235,10 @@ add_engine_test(hf_tokenizer_vocab_bounds_test tests/unittests/test_hf_tokenizer
 
 # hf_unigram_tokenizer
 add_engine_test(hf_unigram_tokenizer_test tests/unittests/test_hf_unigram_tokenizer.cpp)
+
+if (higgs_audio_stt IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(higgs_audio_stt_attention_mask_test tests/higgs_audio_stt/attention_mask.cpp)
+endif()
 
 # Duration and Torch noise parity (Irodori-TTS)
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)

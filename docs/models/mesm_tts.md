@@ -1,123 +1,89 @@
 # mesm-tts
 
-`mesm_tts` provides native GGML inference for mesm-tts
-(https://huggingface.co/mesmertech/mesm-tts), a family of tiny English
-text-to-speech voices distilled from Kokoro-82M (the "Heart" line) and
-gradium/phonon-31m-en (the Phonon voices). Output is mono 24 kHz. The
-frontend is the framework's shared espeak-ng phonemizer folded into the
-models' misaki alphabet; no Python or ONNX Runtime is needed at inference.
-The implementation runs against the pinned exports and is parity-verified
-stage-by-stage against onnxruntime.
+[mesm-tts](https://huggingface.co/mesmertech/mesm-tts) synthesizes English speech using compact models distilled from Kokoro-82M and Phonon-31M. Each voice or variant has its own GGUF.
 
-## Model
+| Field | Value |
+|---|---|
+| Family | `mesm_tts` (experimental community model) |
+| Task | `tts` |
+| Mode | `offline` |
+| Language | English |
+| Voices | Three Heart variants and nine Phonon voices |
+| Output | Mono 24 kHz audio |
 
-| Family | Task | Lang | Variants | Package |
-|---|---|---|---|---|
-| `mesm_tts` | TTS | en | Heart v2f, v2f_lite, v2g; 9 Phonon voices | local GGUF FP32/F16/Q8 |
+## Weights
 
-One GGUF per variant/voice (12-33 MB); a build serves every variant — the
-converter records the architecture and head depth in the package. There is no model-manager package yet: convert the pinned
-export yourself (below).
-
-## Build and convert
-
-Build `audiocpp_gguf` and `audiocpp_cli` with `mesm_tts` in the model set
-(`AUDIOCPP_MODEL_SET=full`, or `-DAUDIOCPP_MODELS=mesm_tts`). The converter
-needs Python with `onnx` and `numpy`, plus the repository's `tokenizer.json`
-from the mesm-tts checkout:
-
-```bash
-pip install onnx numpy
-
-# One GGUF per pinned source; the converter validates each file by sha256
-# and rejects anything else. Sources (rev 40a3b2a of mesmertech/mesm-tts):
-#   onnx/heart/v2f_noint8.onnx | v2f_lite_noint8.onnx | v2g_noint8.onnx
-#   onnx/voices/<voice>.onnx  (bryony edwin everly hadley hugh maeve miles trevor wren)
-python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
-    --source onnx/voices/trevor.onnx --tokenizer tokenizer.json \
-    --converter build/bin/audiocpp_gguf \
-    --output models/mesm-tts/mesm-phonon-trevor-f32.gguf
-```
-
-The converter embeds the voice gain and, for Phonon, the sentence join settings
-from upstream `voices.json`.
+[Convert a supported export](#conversion) locally. The model manager does not offer prebuilt packages. The examples use the Trevor voice. Inference runs without Python or ONNX Runtime.
 
 ## Quick Start
 
-Install espeak-ng when it is not part of the build (or point the session at
-it with `AUDIOCPP_ESPEAK_LIBRARY`/`AUDIOCPP_ESPEAK_DATA`):
-
-```bash
-sudo apt install espeak-ng libespeak-ng1
-
-audiocpp_cli --task tts --family mesm_tts \
-    --model models/mesm-tts/mesm-phonon-trevor-f32.gguf \
-    --backend cpu --text "The quick brown fox jumps over the lazy dog." \
-    --out trevor.wav
-```
-
-Long text is split into sentences (then into <=500-codepoint phoneme chunks
-that fit the 512-position window) and synthesized in order. Raw text goes
-through espeak-ng; supplying upstream misaki phonemes instead bypasses G2P:
+For text input, install eSpeak NG if your build does not bundle it. On Debian or Ubuntu, run `sudo apt install espeak-ng libespeak-ng1`. For a custom installation, set `AUDIOCPP_ESPEAK_LIBRARY` and `AUDIOCPP_ESPEAK_DATA`.
 
 ```bash
 audiocpp_cli --task tts --family mesm_tts \
-    --model models/mesm-tts/mesm-tts-v2f-f32.gguf --backend cpu \
-    --request-option 'phonemes=["hɛl oʊ wɜɹld"]' --out out.wav
+  --model models/mesm-tts/mesm-phonon-trevor-f32.gguf \
+  --backend cpu --text "The quick brown fox jumps over the lazy dog." \
+  --out trevor.wav --log
 ```
 
-The model
-draws its own excitation noise, so two runs differ slightly in the noisy
-parts; `--seed` makes a run reproducible.
+Text is split into sentences and then into chunks of up to 500 phoneme code points. To bypass phonemization and chunking, supply a list of Misaki phoneme strings.
+
+```bash
+audiocpp_cli --task tts --family mesm_tts \
+  --model models/mesm-tts/mesm-phonon-trevor-f32.gguf --backend cpu \
+  --request-option 'phonemes=["hɛl oʊ wɜɹld"]' --out out.wav --log
+```
 
 ## Voices
 
-The Phonon voices are separate GGUFs with distinct characters (gain values
-are applied automatically from the embedded metadata):
+Choose a voice by loading its GGUF. The package applies the voice gain automatically. Phonon packages also include the silence and fade settings for joining sentences.
 
-| voice | gender/accent | character | head | gain |
-|---|---|---|---|---:|
-| bryony | female, uk | Warm — full, mid-range, brisk | 160x4 | +0.1 dB |
-| edwin | male, uk | Crisp — efficient, firm articulation | 256x6 | −1.8 dB |
-| everly | female, us | Soft — rounded, gentle phrase lifts | 160x4 | +1.7 dB |
-| hadley | female, us | Calm — settled, even, crisp consonants | 160x4 | +2.2 dB |
-| hugh | male, uk | Gentle — soft, airy, lively pitch | 160x4 | −1.8 dB |
-| maeve | female, uk | Bright — sparky, to the point | 160x4 | +1.4 dB |
-| miles | male, us | Resonant — decisive, wide dynamics | 160x4 | +2.8 dB |
-| trevor | male, us | Lively — buoyant over a mid-low core | 160x4 | +1.2 dB |
-| wren | female, us | Phonon's built-in default voice | 160x4 | +1.4 dB |
+| Phonon voice | Gender and accent | Character | Gain |
+|---|---|---|---:|
+| bryony | female, UK | Warm — full, mid-range, brisk | +0.1 dB |
+| edwin | male, UK | Crisp — efficient, firm articulation | −1.8 dB |
+| everly | female, US | Soft — rounded, gentle phrase lifts | +1.7 dB |
+| hadley | female, US | Calm — settled, even, crisp consonants | +2.2 dB |
+| hugh | male, UK | Gentle — soft, airy, lively pitch | −1.8 dB |
+| maeve | female, UK | Bright — sparky, to the point | +1.4 dB |
+| miles | male, US | Resonant — decisive, wide dynamics | +2.8 dB |
+| trevor | male, US | Lively — buoyant over a mid-low core | +1.2 dB |
+| wren | female, US | Phonon's built-in default voice | +1.4 dB |
 
-The Heart variants are not separate voices of one checkpoint: v2f is the
-af_heart distillation, v2f_lite the same architecture at narrower widths, and
-v2g a structurally distinct re-export.
+For Heart, choose `v2f` for the original `af_heart` distillation, `v2f_lite` for a smaller model or `v2g` for the alternative architecture.
 
 ## Request Options (use with `--request-option`)
 
-| option | type | default | meaning |
-|---|---|---|---|
-| `phonemes` | string_list | — | prephonemized misaki English strings, one per sentence, up to 510 vocabulary symbols each; bypasses G2P and chunking |
-| `language` | string | `en` | English only (`en`, `en-us`, `en-GB`) |
-| `speed` | float | `1` | speech rate multiplier; finite and positive |
-| `seed` | int | random | vocoder noise seed |
+| Option | Default | Meaning |
+|---|---|---|
+| `phonemes` | Omitted | List of Misaki strings, up to 510 vocabulary symbols each. |
+| `language` | `en` | English only. Accepts `en`, `en-us` and `en-GB`. |
+| `speed` | `1` | Positive, finite speech rate multiplier. |
+| `seed` | Random | Set `--seed` for reproducible vocoder noise. |
 
-## Notes and limitations
+## Limitations
 
-- The frontend is plain espeak-ng folded into the misaki alphabet, not full
-  misaki 0.9.4 G2P: numbers and abbreviations can differ from Kokoro ("Dr."
-  is pronounced "doctor", "1990" may be read as "nineteen hundred"), worth
-  roughly 1 pp WER.
-- Phonon adjusts silence and fades between sentences using each voice’s join settings.
+The eSpeak NG frontend can pronounce numbers and abbreviations differently from Kokoro's full Misaki frontend. Supply phonemes for precise control.
 
-## Quantized packages
+## Conversion
 
-The converter accepts `--type orig|f16|q8_0` (default `orig`). Smaller packages
-are dequantized at load time. Rounding can change the waveform and duration.
+Build `audiocpp_gguf` and `audiocpp_cli` with the full model set or include `mesm_tts` in a custom build. The converter checks each ONNX export against the [pinned revision](https://huggingface.co/mesmertech/mesm-tts/tree/40a3b2aa25ac9f1eea64b7ecb1da39891590820e).
 
-| package | Heart v2f | Phonon (typical) | notes |
-|---|---:|---:|---|
-| `orig` (fp32) | 17.4 MB | 23.8 MB | reference |
-| `f16` | 8.7 MB | 12.0 MB | the sine-bank frequency tensors stay fp32 (they exceed f16's range); the converter rejects anything else out of range up front |
-| `q8_0` | 10.3 MB | 16.3 MB | rank-2 linear weights only; the packed convolutions and vocoder matrices stay fp32 |
+```bash
+python3 -m pip install onnx numpy safetensors huggingface_hub
+hf download mesmertech/mesm-tts onnx/voices/trevor.onnx tokenizer.json \
+  --revision 40a3b2aa25ac9f1eea64b7ecb1da39891590820e --local-dir models/mesm-source
+python3 tools/gguf/mesm_tts/mesm_tts_convert.py \
+  --source models/mesm-source/onnx/voices/trevor.onnx \
+  --tokenizer models/mesm-source/tokenizer.json \
+  --converter build/debug/bin/audiocpp_gguf \
+  --output models/mesm-tts/mesm-phonon-trevor-f32.gguf
+```
 
-There is no Q4 package: under the framework's quantization policy Q4_K would
-qualify almost nothing here and produce a file *larger* than q8_0.
+For another voice, change the download path, source path and output filename together. Phonon uses `onnx/voices/<voice>.onnx`. Heart uses `onnx/heart/<variant>_noint8.onnx`.
+
+The default `--type orig` keeps F32 weights. Use `--type f16` or `--type q8_0` for smaller files. Both expand at load time, and rounding can change waveform and duration.
+
+## License
+
+The weights use Apache-2.0. Retain the [upstream notices](../model_licenses.md) when redistributing converted packages.

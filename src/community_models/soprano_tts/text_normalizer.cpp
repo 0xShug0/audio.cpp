@@ -1,3 +1,4 @@
+#include "engine/framework/text/transliteration/ascii.h"
 #include "engine/framework/text/preparation.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/community_models/soprano_tts/text_normalizer.h"
@@ -54,30 +55,6 @@ std::string regex_replace_literal(
 // ---------------------------------------------------------------------------
 
 #include "soprano_unidecode_table.inc"
-
-std::string convert_to_ascii(const std::string & text) {
-    if (std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 128; })) return text;
-    const auto table_end = std::end(kUnidecodeTable);
-    std::string out;
-    out.reserve(text.size());
-    for (const auto codepoint : text::utf8_to_utf32(text)) {
-        if (codepoint < 0x80U) {
-            out.push_back(static_cast<char>(codepoint));
-            continue;
-        }
-        const auto it = std::lower_bound(
-            std::begin(kUnidecodeTable), table_end, codepoint,
-            [](const auto & entry, uint32_t value) {
-                return entry.codepoint < value;
-            });
-        if (it != table_end && it->codepoint == codepoint) {
-            out += it->ascii;
-        }
-        // Unmapped non-ASCII codepoints are dropped here; the character
-        // whitelist stage would strip them anyway.
-    }
-    return out;
-}
 
 // ---------------------------------------------------------------------------
 // inflect.number_to_words equivalent (andword='', hyphenated compounds,
@@ -880,7 +857,8 @@ std::string collapse_triple_letters(const std::string & text) {
 
 std::string clean_soprano_text(const std::string & text) {
     std::string out = expand_preunicode_special_characters(text);
-    out = convert_to_ascii(std::move(out));
+    static const text::AsciiTransliteration ascii{text::UnmappedCharacter::Remove, {}, kUnidecodeTable};
+    out = text::transliterate_ascii(out, ascii);
     out = normalize_newlines(std::move(out));
     out = normalize_numbers(std::move(out));
     out = normalize_special(std::move(out));

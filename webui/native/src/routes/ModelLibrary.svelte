@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tinyAsrPack } from '$lib/catalog';
   import { onMount } from 'svelte';
   import type { CatalogEntry, InstallPackageChoice } from '$lib/types';
   import { History, ChevronDown } from '@lucide/svelte';
@@ -172,6 +173,7 @@
           ? entry.install_packages?.filter((p) => hasUpdate(packageSizes[p.id])) || []
           : entry.install_packages || []}
         {@const choice = packages.find((p) => p.id === choices[entry.id]) || packages.find((p) => packageSizes[p.id]?.installed) || packages[0]}
+        {@const pack = entry.family === 'tinyasr' && choice ? tinyAsrPack(choice.path) : ''}
         {@const job = choice ? installJobs[choice.id] : undefined}
         {@const installed = choice && packageSizes[choice.id]?.installed}
         {@const busy = group.entries.some((e) => e.install_packages?.some((p) => active(installJobs[p.id])))}
@@ -179,8 +181,20 @@
         <div class="model-row">
           <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if addedBadge}<span class="added-meta">{addedBadge}</span>{/if}{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
           {#if choice}
-            <div class="package"><label for={`package-${entry.id}`}>Package ({installation === 'updates' ? packages.length : packageCount})</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
-              {#each packages as p}<option value={p.id}>{p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
+            <div class="package">
+              {#if pack}
+                <label for="tinyasr-pack">Language pack</label>
+                <select id="tinyasr-pack" value={pack} on:change={(event) => {
+                  const variants = packages.filter(p => tinyAsrPack(p.path) === event.currentTarget.value);
+                  choices = { ...choices, [entry.id]: (variants.find(p => packageSizes[p.id]?.installed) || variants[0]).id };
+                }}>
+                  {#each [...new Set(packages.map(p => tinyAsrPack(p.path)))] as name}
+                    <option value={name}>{name.toUpperCase()}</option>
+                  {/each}
+                </select>
+              {/if}
+              <label for={`package-${entry.id}`}>{pack ? 'Precision' : `Package (${installation === 'updates' ? packages.length : packageCount})`}</label><select id={`package-${entry.id}`} value={choice.id} on:change={(event) => choices = { ...choices, [entry.id]: event.currentTarget.value }}>
+              {#each packages.filter(p => !pack || tinyAsrPack(p.path) === pack) as p}<option value={p.id}>{pack ? p.precision.toUpperCase() : p.label} · {packageStatus(p, packageSizes, installJobs, packageSizeState)}</option>{/each}
             </select><span class:size-warning={packageSizes[choice.id]?.state === 'gated' || packageSizes[choice.id]?.state === 'error'}>{packageSizeNote(packageSizes[choice.id])}</span></div>
             <div class="state" class:installed><strong>{installed ? '✓ Installed' : packageStatus(choice, packageSizes, installJobs, packageSizeState)}</strong>{#if hasUpdate(packageSizes[choice.id])}<span>Update available</span>{/if}</div>
             <div class="actions"><button class="primary" disabled={!installed && (active(job) || !packageSizes[choice.id])} on:click={() => installed ? openModel(entry, choice) : installPackage(entry, choice)}>{installed ? 'Open in Studio' : 'Download'}</button>
