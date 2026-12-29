@@ -10,7 +10,6 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
-#include <condition_variable>
 #include <cctype>
 #include <ctime>
 #include <cstdlib>
@@ -665,24 +664,15 @@ struct PackageManager::Impl {
     std::filesystem::path repository_root;
     std::filesystem::path models_root;
     std::vector<Package> packages;
-    std::mutex install_locks_mutex;
-    struct InstallLock {
-        std::mutex mutex;
-        std::condition_variable available;
-        bool held = false;
-    };
-    std::map<std::string, std::weak_ptr<InstallLock>> install_locks;
+    // Sibling packages share staging prefixes and may reuse installed sidecars.
+    std::map<std::filesystem::path, std::timed_mutex> destination_locks;
 
-    std::shared_ptr<InstallLock> install_lock_for(const Package & package) {
-        std::lock_guard<std::mutex> lock(install_locks_mutex);
-        const auto key = package.target_directory.generic_string();
-        auto & weak_lock = install_locks[key];
-        auto install_lock = weak_lock.lock();
-        if (!install_lock) {
-            install_lock = std::make_shared<InstallLock>();
-            weak_lock = install_lock;
+    std::unique_lock<std::timed_mutex> try_lock_destination(const Package & package) {
+        std::unique_lock lock(destination_locks.at(package.target_directory), std::try_to_lock);
+        if (!lock) {
+            throw std::runtime_error("package destination is busy: " + package.target_directory.generic_string());
         }
-        return install_lock;
+        return lock;
     }
 
     const Package & require_package(const std::string & id) const {
@@ -720,6 +710,9 @@ PackageManager::PackageManager(
     impl_->repository_root = std::filesystem::absolute(std::move(repository_root)).lexically_normal();
     impl_->models_root = std::filesystem::absolute(std::move(models_root)).lexically_normal();
     impl_->packages = parse_specs(load_specs(impl_->repository_root));
+    for (const auto & package : impl_->packages) {
+        impl_->destination_locks.try_emplace(package.target_directory);
+    }
     std::filesystem::create_directories(impl_->models_root);
 }
 
@@ -731,26 +724,12 @@ std::string PackageManager::install(
     const std::shared_ptr<std::atomic_bool> & cancelled,
     const std::function<void(const PackageProgress &)> & progress) {
     const auto & package = impl_->require_package(package_id);
-    // Packages that share a target directory can also share sidecar files.
-    // Serialize their full install transactions so simultaneous library
-    // downloads cannot race while publishing those files.
-    const auto install_lock = impl_->install_lock_for(package);
-    {
-        std::unique_lock<std::mutex> lock(install_lock->mutex);
-        while (install_lock->held) {
-            if (cancelled && cancelled->load()) throw Cancelled();
-            install_lock->available.wait_for(lock, std::chrono::milliseconds(50));
-        }
+    std::unique_lock lock(impl_->destination_locks.at(package.target_directory), std::defer_lock);
+    while (!lock.try_lock_for(std::chrono::milliseconds(50))) {
         if (cancelled && cancelled->load()) throw Cancelled();
-        install_lock->held = true;
     }
-    const auto release_install_lock = std::shared_ptr<void>(nullptr, [install_lock](void *) {
-        {
-            std::lock_guard<std::mutex> lock(install_lock->mutex);
-            install_lock->held = false;
-        }
-        install_lock->available.notify_one();
-    });
+    if (cancelled && cancelled->load()) throw Cancelled();
+
     const auto final_root = impl_->models_root / package.target_directory;
     std::vector<std::pair<std::string, std::filesystem::path>> plan;
     for (const auto & remote : package.files) plan.emplace_back(remote, final_root / stripped_path(package, remote));
@@ -864,6 +843,7 @@ std::string PackageManager::install(
 
 std::string PackageManager::clean_partial(const std::string & package_id) {
     const auto & package = impl_->require_package(package_id);
+    const auto lock = impl_->try_lock_destination(package);
     std::string prefix = "." + package.target_directory.generic_string() + ".";
     std::replace(prefix.begin(), prefix.end(), '/', '_');
     size_t removed = 0;
@@ -879,6 +859,7 @@ std::string PackageManager::clean_partial(const std::string & package_id) {
 
 std::string PackageManager::remove(const std::string & package_id) {
     const auto & package = impl_->require_package(package_id);
+    const auto lock = impl_->try_lock_destination(package);
     if (!package_installed(package, impl_->models_root)) {
         throw std::runtime_error("package is not installed: " + package.id);
     }
