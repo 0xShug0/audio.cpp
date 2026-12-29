@@ -202,7 +202,8 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     160-element features and owns hidden/conv histories. On Orange Pi 5 Plus
     (RK3588, librknnrt 2.3.2, driver 0.9.8, 1000 MHz), offline == streaming; 4800-sample
     parity max |Δ| 7.93e-4, RMSE 1.90e-4, corr 0.999894856; 5 s fixture max |Δ| 6.91e-4,
-    RMSE 8.09e-5, corr 0.996307740. Median of 3 CLI runs, 4 threads: offline wall 0.834 s
+    RMSE 8.09e-5, corr 0.996307740; stress fixtures max |Δ| up to 7.37e-3 (random noise 5 s),
+    all finite, so parity uses a 1e-2 gate. Median of 3 CLI runs, 4 threads: offline wall 0.834 s
     / CPU 1.409 s user+sys for RKNN vs 1.008 s / 3.207 s for CPU; streaming 0.907 s /
     1.424 s vs 1.035 s / 3.324 s, demonstrating CPU offload with ~2.3x lower CPU time.
   - Done: published RK3588 engine at
@@ -210,3 +211,9 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     package `gigaedge_enhance_quality48_rk3588` validated by `tools/model_manager_v2.py`;
     optional `gigaedge_enhance_quality48_rknn_parity` CTest and `--session-option` parity
     forwarding documented.
+  - Done: review hardening: RKNN requires `fb_hidden_size=256`; validates exact engine
+    rank/dims/type/format; streaming inference errors mark the stream failed and reset
+    processor/RKNN states; resource accounting prices the single artifact path without comma
+    splitting; converter rejects overwriting `--onnx`, atomic-writes `--skip-rknn` output and
+    requires Python >= 3.10; RKNN parity gate raised to `1e-2` after quiet/loud/noise and
+    30 s stress fixtures (max |Δ| up to 7.37e-3).

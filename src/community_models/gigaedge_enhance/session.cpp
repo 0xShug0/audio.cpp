@@ -9,7 +9,6 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/rknn/engine.h"
-#include "engine/framework/rknn/engine_resources.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -20,6 +19,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -323,6 +323,7 @@ public:
     }
 
     runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk & chunk) override {
+        if (failed_) throw std::runtime_error("GigaEdge Enhance stream failed; restart the stream");
         if (!active_) throw std::runtime_error("GigaEdge Enhance stream has not started");
         if (chunk.channels < 1 || chunk.sample_rate <= 0)
             throw std::runtime_error("GigaEdge Enhance streaming requires audio with sample rate and channels");
@@ -366,6 +367,7 @@ public:
     void set_stream_event_sink(runtime::StreamEventCallback sink) override { sink_ = std::move(sink); }
 
     runtime::TaskResult finalize() override {
+        if (failed_) throw std::runtime_error("GigaEdge Enhance stream failed; restart the stream");
         if (!active_) throw std::runtime_error("GigaEdge Enhance stream has not started");
         const size_t hop = static_cast<size_t>(assets_->config.sampling_freq * assets_->config.frame_stride_ms / 1000);
         const size_t context_frames = static_cast<size_t>(assets_->config.model_input_ctx_len) + 1;
@@ -422,6 +424,7 @@ public:
 
     void reset() override {
         active_ = false;
+        failed_ = false;
         if (processor_) processor_->reset();
         resampler_.reset();
         linear_resampler_.reset();
@@ -444,12 +447,18 @@ private:
     }
 
     std::vector<float> process_model_hop(const std::vector<float> & hop, bool allow_zero_shortcut) {
-        auto output = processor_->process_hop(hop, allow_zero_shortcut);
-        if (warm_outputs_remaining_ > 0) {
-            --warm_outputs_remaining_;
-            return {};
+        try {
+            auto output = processor_->process_hop(hop, allow_zero_shortcut);
+            if (warm_outputs_remaining_ > 0) {
+                --warm_outputs_remaining_;
+                return {};
+            }
+            return output;
+        } catch (...) {
+            failed_ = true;
+            if (processor_) processor_->reset();
+            throw;
         }
-        return output;
     }
 
     runtime::TaskSpec task_;
@@ -466,6 +475,7 @@ private:
     int64_t model_samples_received_ = 0;
     size_t warm_outputs_remaining_ = 0;
     bool active_ = false;
+    bool failed_ = false;
     std::chrono::steady_clock::time_point started_;
 };
 
@@ -480,7 +490,7 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_gigaedge_enhance_loader() {
         if (option == options.end()) {
             return runtime::ModelResourcePlan{};
         }
-        std::vector<std::string> artifacts;
+        std::string artifact;
         try {
             const auto plan = io::json::parse(option->second);
             const auto * network = plan.find("network");
@@ -488,12 +498,29 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_gigaedge_enhance_loader() {
             if (!impl || impl->as_string() != "rknn") {
                 return runtime::ModelResourcePlan{};
             }
-            artifacts.push_back(io::json::require_string(network->require("artifacts"), "main"));
+            artifact = io::json::require_string(network->require("artifacts"), "main");
         } catch (const std::runtime_error &) {
             // Session loading reports invalid execution plans.
             return runtime::ModelResourcePlan{};
         }
-        return rknn::engine_resources(artifacts, path);
+        // This component is one engine, not a comma-separated ladder, and a Linux
+        // filename may contain commas; account for the exact path the session loads.
+        std::error_code ec;
+        const auto root = std::filesystem::is_directory(path, ec) ? path : path.parent_path();
+        const std::filesystem::path resolved_path =
+            engine::rknn::resolve_engine_path(artifact, root);
+        if (!std::filesystem::is_regular_file(resolved_path, ec)) {
+            return runtime::ModelResourcePlan{};
+        }
+        const auto canonical = std::filesystem::weakly_canonical(resolved_path);
+        const auto mib = engine::rknn::engine_memory_mib(resolved_path.string(), "model resources");
+        const auto bytes = mib > 0
+            ? static_cast<size_t>(mib) * (size_t{1024} * 1024)
+            : static_cast<size_t>(std::filesystem::file_size(resolved_path));
+        runtime::ModelResourcePlan resources;
+        resources.engines.push_back({canonical, bytes});
+        resources.resident_bytes = bytes;
+        return resources;
     };
     config.load_assets = load_assets;
     config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,

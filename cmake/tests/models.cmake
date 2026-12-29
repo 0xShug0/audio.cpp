@@ -2169,7 +2169,7 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
                     --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/onnx/model.onnx"
                     --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}"
                     --cli "$<TARGET_FILE:audiocpp_cli>"
-                    --backend cpu --synthetic 4800 --mode both --tolerance 2e-3
+                    --backend cpu --synthetic 4800 --mode both --tolerance 1e-2
                     --session-option "gigaedge_enhance.exec_plan={\"network\":{\"impl\":\"rknn\",\"artifacts\":{\"main\":\"${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE}\"}}}")
             set_tests_properties(gigaedge_enhance_quality48_rknn_parity PROPERTIES TIMEOUT 600)
         endif()

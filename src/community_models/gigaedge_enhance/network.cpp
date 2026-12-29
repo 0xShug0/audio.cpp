@@ -758,6 +758,9 @@ public:
         if (!rknn_model_path.empty()) {
             if (config.hybrid || config.fast8)
                 throw std::runtime_error("GigaEdge Enhance RKNN supports only the quality48 checkpoint");
+            if (config.fb_hidden_size != 256)
+                throw std::runtime_error(
+                    "GigaEdge Enhance RKNN requires the shipped quality48 topology (fb_hidden_size 256)");
             if (execution.backend_type() != core::BackendType::Cpu)
                 throw std::runtime_error("GigaEdge Enhance RKNN requires the CPU backend for its host prefix");
             rknn = std::make_unique<RknnQuality48Network>(rknn_model_path);

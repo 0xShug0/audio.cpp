@@ -26,12 +26,19 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import shutil
 import sys
 import tempfile
 import types
 from collections import Counter
 from pathlib import Path
+
+if sys.version_info < (3, 10):
+    raise SystemExit(
+        "ERROR: GigaEdge Enhance RKNN conversion requires Python >= 3.10 "
+        "(the training streaming modules use PEP 604 annotations)"
+    )
 
 try:
     import numpy as np
@@ -469,6 +476,8 @@ def main() -> int:
     expected_suffix = ".onnx" if args.skip_rknn else ".rknn"
     if output.suffix != expected_suffix:
         parser.error(f"--output must end in {expected_suffix}")
+    if output.resolve() == onnx_path or (output.exists() and os.path.samefile(output, onnx_path)):
+        parser.error("--output must not overwrite the input --onnx checkpoint")
 
     model = _load_model(onnx_path, train_src)
     wrapper = TrimmedSuffix(model).eval()
@@ -492,7 +501,12 @@ def main() -> int:
 
         output.parent.mkdir(parents=True, exist_ok=True)
         if args.skip_rknn:
-            shutil.copyfile(trimmed_path, output)
+            temporary_output = output.with_name(f".{output.name}.{os.getpid()}.tmp")
+            try:
+                shutil.copyfile(trimmed_path, temporary_output)
+                os.replace(temporary_output, output)
+            finally:
+                temporary_output.unlink(missing_ok=True)
             report_engine(output)
         else:
             from rknn_build import build_engine

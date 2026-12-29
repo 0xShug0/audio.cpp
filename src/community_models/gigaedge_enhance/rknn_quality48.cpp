@@ -49,6 +49,30 @@ constexpr const char * kOutputNames[kOutputCount] = {
 constexpr size_t kOutputSizes[kOutputCount] = {
     kHiddenSize, kConvBufferSize, kConvBufferSize, kMaskSize,
 };
+constexpr uint32_t kInputRanks[kInputCount] = {3, 3, 3, 3, 3, 3, 3};
+constexpr uint32_t kInputDims[kInputCount][4] = {
+    {1, 160, 1, 0},
+    {1, 160, 1, 0},
+    {1, 160, 1, 0},
+    {1, 160, 1, 0},
+    {2, 1, 256, 0},
+    {1, 320, 2, 0},
+    {1, 320, 2, 0},
+};
+constexpr rknn_tensor_format kInputFormats[kInputCount] = {
+    RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED,
+    RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED,
+};
+constexpr uint32_t kOutputRanks[kOutputCount] = {3, 3, 3, 4};
+constexpr uint32_t kOutputDims[kOutputCount][4] = {
+    {2, 1, 256, 0},
+    {1, 320, 2, 0},
+    {1, 320, 2, 0},
+    {1, 769, 1, 2},
+};
+constexpr rknn_tensor_format kOutputFormats[kOutputCount] = {
+    RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_UNDEFINED, RKNN_TENSOR_NCHW,
+};
 #endif
 
 }  // namespace
@@ -69,28 +93,48 @@ struct RknnQuality48Network::Impl {
                 std::to_string(engine.output_count()) +
                 "; compile it with tools/rknn/prepare_gigaedge_enhance_rknn.py");
         }
+        const auto is_float_type = [](rknn_tensor_type type) {
+            return type == RKNN_TENSOR_FLOAT16 || type == RKNN_TENSOR_FLOAT32;
+        };
+        const auto matches_dims = [](const rknn_tensor_attr & attr, const uint32_t * dims, uint32_t rank) {
+            if (attr.n_dims != rank) return false;
+            for (uint32_t axis = 0; axis < rank; ++axis) {
+                if (attr.dims[axis] != dims[axis]) return false;
+            }
+            return true;
+        };
         for (uint32_t index = 0; index < kInputCount; ++index) {
             const auto & attr = engine.input_attr(index);
             if (std::string(attr.name) != kInputNames[index] ||
-                static_cast<size_t>(attr.n_elems) != kInputSizes[index]) {
+                static_cast<size_t>(attr.n_elems) != kInputSizes[index] ||
+                !is_float_type(attr.type) ||
+                attr.fmt != kInputFormats[index] ||
+                !matches_dims(attr, kInputDims[index], kInputRanks[index])) {
                 throw std::runtime_error(
-                    std::string(kLabel) + ": input " + std::to_string(index) + " is '" +
-                    std::string(attr.name) + "' with " + std::to_string(attr.n_elems) +
-                    " elements, expected '" + kInputNames[index] + "' with " +
-                    std::to_string(kInputSizes[index]) +
-                    "; compile it with tools/rknn/prepare_gigaedge_enhance_rknn.py");
+                    std::string(kLabel) + ": input " + std::to_string(index) + " ('" +
+                    std::string(attr.name) + "', " + std::to_string(attr.n_elems) +
+                    " elements, rank " + std::to_string(attr.n_dims) +
+                    ", type " + std::to_string(attr.type) + ", fmt " +
+                    std::to_string(attr.fmt) + ") does not match the quality48 contract '" +
+                    kInputNames[index] + "' with " + std::to_string(kInputSizes[index]) +
+                    " elements; compile it with tools/rknn/prepare_gigaedge_enhance_rknn.py");
             }
         }
         for (uint32_t index = 0; index < kOutputCount; ++index) {
             const auto & attr = engine.output_attr(index);
             if (std::string(attr.name) != kOutputNames[index] ||
-                static_cast<size_t>(attr.n_elems) != kOutputSizes[index]) {
+                static_cast<size_t>(attr.n_elems) != kOutputSizes[index] ||
+                !is_float_type(attr.type) ||
+                attr.fmt != kOutputFormats[index] ||
+                !matches_dims(attr, kOutputDims[index], kOutputRanks[index])) {
                 throw std::runtime_error(
-                    std::string(kLabel) + ": output " + std::to_string(index) + " is '" +
-                    std::string(attr.name) + "' with " + std::to_string(attr.n_elems) +
-                    " elements, expected '" + kOutputNames[index] + "' with " +
-                    std::to_string(kOutputSizes[index]) +
-                    "; compile it with tools/rknn/prepare_gigaedge_enhance_rknn.py");
+                    std::string(kLabel) + ": output " + std::to_string(index) + " ('" +
+                    std::string(attr.name) + "', " + std::to_string(attr.n_elems) +
+                    " elements, rank " + std::to_string(attr.n_dims) +
+                    ", type " + std::to_string(attr.type) + ", fmt " +
+                    std::to_string(attr.fmt) + ") does not match the quality48 contract '" +
+                    kOutputNames[index] + "' with " + std::to_string(kOutputSizes[index]) +
+                    " elements; compile it with tools/rknn/prepare_gigaedge_enhance_rknn.py");
             }
         }
     }

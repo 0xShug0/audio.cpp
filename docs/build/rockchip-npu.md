@@ -502,7 +502,11 @@ ReduceL2 operators, and FP16 phase rounding near magnitude 42 (spacing ~0.031) g
 tensors (`gee_mel_fb_in`, `gee_mel_mod`, `gee_sb_scale`, `gee_sb_bias`) plus hidden,
 conv1 and conv3 state; the engine returns the updated states and compressed mask.
 Explicit RKNN selection needs `ENGINE_ENABLE_RKNN` and fails without fallback when
-disabled; `hybrid48` and `fast8` reject the RKNN plan.
+disabled; `hybrid48` and `fast8` reject the RKNN plan. The runtime enforces
+`fb_hidden_size=256` and the exact 7-input/4-output shapes, layouts and floating types;
+mismatched checkpoint weights are not a supported configuration. If an inference error
+occurs during a stream, the stream is marked failed and its processor states are reset,
+so reset/restart it before reuse.
 
 Compile the engine with the RKNN Toolkit venv and the training source checkout:
 
@@ -515,12 +519,14 @@ Compile the engine with the RKNN Toolkit venv and the training source checkout:
 
 The tool validates the quality48 topology, maps ONNX weights into the streaming model,
 checks full/trimmed PyTorch and ONNX outputs within `1e-4`, rejects unsupported ops and
-custom domains, and compiles non-quantized FP16 (`do_quantization=False`) for RK3588.
+custom domains, and compiles non-quantized FP16 (`do_quantization=False`) for RK3588. It
+requires Python >= 3.10 because it imports the training streaming modules.
 
 Measured on this board (librknnrt 2.3.2, RKNPU driver 0.9.8, 1000 MHz OPP): offline and
 streaming output are identical and finite. Against the FP32 ONNX reference, the
 4800-sample fixture gives max |Δ| 7.93e-4, RMSE 1.90e-4, correlation 0.999894856; a 5 s
-48 kHz fixture gives max |Δ| 6.91e-4, RMSE 8.09e-5, correlation 0.996307740. With
+48 kHz fixture gives max |Δ| 6.91e-4, RMSE 8.09e-5, correlation 0.996307740; stress
+fixtures (quiet/loud/noise 5 s and 30 s tones) give max |Δ| up to 7.37e-3, all finite. With
 `--threads 4`, medians of three complete CLI runs on the 5 s fixture:
 
 | Path | Wall | CPU user + sys |
@@ -530,8 +536,8 @@ streaming output are identical and finite. Against the FP32 ONNX reference, the
 | CPU streaming | 1.035 s | 3.324 s |
 | RKNN streaming | 0.907 s | 1.424 s |
 
-The NPU suffix lowers CPU time ~2.3x while reducing wall time; parity is tolerance-based
-(`2e-3`) because recurrent states cross the NPU in FP16. Only quality48 has an RKNN path.
+The NPU suffix lowers CPU time ~2.3x while reducing wall time; parity uses a `1e-2`
+gate because recurrent states cross the NPU in FP16. Only quality48 has an RKNN path.
 
 ## Verified
 

@@ -106,15 +106,16 @@ Run all checks with `ctest --test-dir build -R gigaedge_enhance`.
 The optional RK3588 RKNN path for `quality48` can be checked through the same script by
 passing the execution plan as a session option; the engine is compiled by
 `tools/rknn/prepare_gigaedge_enhance_rknn.py` and the tool's strict ONNX-weight/self-checks
-run during conversion. On an Orange Pi 5 Plus the 4800-sample fixture gave max |Δ| 7.93e-4,
-RMSE 1.90e-4, correlation 0.999894856 (offline/streaming) and a 5 s fixture gave max |Δ|
-6.91e-4, RMSE 8.09e-5, correlation 0.996307740; use tolerance `2e-3`:
+run during conversion (Python >= 3.10). On an Orange Pi 5 Plus the 4800-sample fixture gave max |Δ| 7.93e-4,
+RMSE 1.90e-4, correlation 0.999894856 (offline/streaming), and a 5 s fixture gave max |Δ|
+6.91e-4, RMSE 8.09e-5, correlation 0.996307740; stress fixtures gave up to max |Δ|
+7.37e-3 (random noise 5 s), so use tolerance `1e-2`:
 
 ```bash
 python3 tests/gigaedge_enhance/check_native_parity.py \
   --model /path/to/GigaEdge-Enhance/quality48/onnx/model.onnx \
   --gguf /path/to/gigaedge-enhance-quality48-f32.gguf \
-  --cli /path/to/audiocpp_cli --backend cpu --synthetic 4800 --mode both --tolerance 2e-3 \
+  --cli /path/to/audiocpp_cli --backend cpu --synthetic 4800 --mode both --tolerance 1e-2 \
   --session-option 'gigaedge_enhance.exec_plan={"network":{"impl":"rknn","artifacts":{"main":"/path/to/gigaedge-enhance-quality48-rk3588-f16.rknn"}}}'
 ```
 
