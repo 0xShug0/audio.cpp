@@ -1952,18 +1952,25 @@ static void ggml_cuda_op_mul_mat_cublas(
         const float * src0_ddf_i = src0->type == GGML_TYPE_F32 ? (const float *) src0_dd_i : src0_ddq_as_f32.get();
         const float * src1_ddf1_i = src1->type == GGML_TYPE_F32 ? (const float *) src1_ddf_i : src1_ddq_as_f32.get();
 
+#if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
+        // Only honor the SGEMM hint on gfx1150. Keep converted inputs and
+        // explicitly selected backend implementations on their usual path.
+        const bool use_sgemm = ggml_get_op_params_i32(dst, 1) == GGML_MUL_MAT_LOWERING_HIP_F32_SGEMM &&
+            cc == GGML_CUDA_CC_RDNA3_5 && ctx.impl == nullptr && dst->op == GGML_OP_MUL_MAT &&
+            src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && ggml_is_matrix(dst) &&
+            row_diff == ne0 && row_diff <= INT_MAX && src1_ncols <= INT_MAX && ne10 <= INT_MAX;
+        if (!use_sgemm) {
+            ggml_hipblaslt_gemm(ctx, stream,
+                    row_diff, src1_ncols, ne10,
+                    src0_ddf_i,  CUDA_R_32F, ne00, 0,
+                    src1_ddf1_i, CUDA_R_32F, ne10, 0,
+                    dst_dd_i,    CUDA_R_32F, ldc,  0,
+                    1);
+            return;
+        }
+#endif
         const float alpha = 1.0f;
         const float beta = 0.0f;
-
-#if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
-        GGML_UNUSED_VARS(alpha, beta);
-        ggml_hipblaslt_gemm(ctx, stream,
-                row_diff, src1_ncols, ne10,
-                src0_ddf_i,  CUDA_R_32F, ne00, 0,
-                src1_ddf1_i, CUDA_R_32F, ne10, 0,
-                dst_dd_i,    CUDA_R_32F, ldc,  0,
-                1);
-#else
         CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(id), stream));
         CUBLAS_CHECK(
             cublasSgemm(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
@@ -1971,7 +1978,6 @@ static void ggml_cuda_op_mul_mat_cublas(
                     &alpha, src0_ddf_i,  ne00,
                             src1_ddf1_i, ne10,
                     &beta,  dst_dd_i,    ldc));
-#endif // defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
     }
 
     GGML_UNUSED_VARS(dst, src1_ddq_i, src1_padded_row_size);

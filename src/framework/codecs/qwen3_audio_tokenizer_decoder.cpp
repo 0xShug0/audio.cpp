@@ -1,4 +1,5 @@
 #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
+#include "qwen3_decoder_lowering.h"
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -879,7 +880,8 @@ public:
         core::ConstantTensorCache & constants,
         size_t graph_arena_bytes,
         bool flash_attention,
-        Qwen3SpeechDecoderStreamState * stream_state = nullptr)
+        Qwen3SpeechDecoderStreamState * stream_state = nullptr,
+        bool prefer_hip_sgemm = false)
         : weights_(std::move(weights)),
           stream_state_(stream_state),
           code_frames_(code_frames),
@@ -947,6 +949,7 @@ public:
             hidden = causal_conv_transpose1d(build_ctx, hidden, stage.upconv, stream_.get());
             hidden = convnext(build_ctx, hidden, stage.convnext, constants, stream_.get());
         }
+        const auto * waveform_input = hidden.tensor;
         hidden = causal_conv1d(build_ctx, hidden, weights_->decoder_input_conv, stream_.get());
         for (const auto & block : weights_->decoder_blocks) {
             hidden = snake_beta(
@@ -969,6 +972,8 @@ public:
         output_ = ggml_clamp(build_ctx.ggml, causal_conv1d(build_ctx, hidden, weights_->output_conv, stream_.get()).tensor, -1.0F, 1.0F);
         ggml_set_output(output_);
         ggml_build_forward_expand(plan_.graph(), output_);
+        apply_qwen3_decoder_lowering(
+            plan_.graph(), waveform_input, execution_context.backend_type(), execution_context.config().impl, prefer_hip_sgemm);
         if (stream_ != nullptr) {
             stream_->expand(build_ctx, plan_.graph());
             stream_state_->allocate(execution_context.backend());
@@ -1199,7 +1204,9 @@ runtime::AudioBuffer Qwen3SpeechTokenizerDecoderRuntime::decode(const Qwen3Speec
                 *execution_context_,
                 *constants_,
                 graph_arena_bytes_,
-                flash_attention_);
+                flash_attention_,
+                nullptr,
+                weights_->config.prefer_hip_sgemm);
             graph_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
             graph = std::move(replacement);
             ++graph_rebuilds;
