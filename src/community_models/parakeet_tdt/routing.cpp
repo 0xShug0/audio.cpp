@@ -37,15 +37,11 @@ std::unique_ptr<WindowFrontend> create_bark_frontend(std::shared_ptr<const Parak
     return std::make_unique<BarkStreamingFrontend>(std::move(assets));
 }
 
-const auto default_encoder_options = +[](runtime::GraphOptimizationBackend backend) {
-    return runtime::graph_optimization_options_for_backend(backend);
-};
-
 }  // namespace
 
 const ParakeetImplementation kParakeetImplementation{
     create_session<ParakeetTDTOfflineSession>, create_session<ParakeetTDTStreamingSession>,
-    load_lstm_predictor, default_encoder_options};
+    load_lstm_predictor};
 
 const ParakeetImplementation kPhononImplementation = [] {
     auto impl = kParakeetImplementation;
@@ -58,7 +54,6 @@ const ParakeetImplementation kBarkImplementation = [] {
     auto impl = kParakeetImplementation;
     impl.offline = create_bark_offline;
     impl.streaming = create_bark_streaming;
-    impl.encoder_graph_options = bark3_encoder_graph_options;
     impl.window_frontend = create_bark_frontend;
     impl.input_prefix_samples = kBark3InputPrefixSamples;
     impl.hotwords = true;
