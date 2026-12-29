@@ -68,15 +68,15 @@ runtime::ModelCliInterface cli(const PocketTTSAssets &) {
     runtime::ModelCliInterface out;
     out.request_options = {
         {"frames_after_eos", "int", "Extra frames after EOS; -1 uses the model-derived value.", false, "-1", "-1"},
-        {"max_frames", "int", "Maximum generated audio frames; zero estimates the cap from text length. Captured during session preparation.", false, "0", "0"},
+        {"max_frames", "int", "Maximum generated audio frames; zero estimates the cap from text length. Can be overridden per request.", false, "0", "0"},
         {"text_chunk_tokens", "int", "Tokenizer tokens per text chunk; must be positive, default 50. Set during preparation and overridable per request.", false, "50", "1"},
-        {"temperature", "float", "Positive flow noise temperature; defaults to the model configuration. Captured during session preparation.", false},
-        {"seed", "int", "Noise seed; omitted chooses a random seed. Captured during session preparation.", false, std::nullopt, "0", "4294967295"},
-        {"noise_clamp", "float", "Noise clamp; a negative value disables clamping. Captured during session preparation.", false, "-1"},
-        {"eos_threshold", "float", "EOS detection threshold. Captured during session preparation.", false, "-4"},
-        {"noise_file", "path", "Precomputed noise schedule file. Captured during session preparation.", false},
-        {"voice_embedding_file", "path", "Precomputed voice-state embedding path. Captured during session preparation.", false},
-        {"truncate_clone_audio", "bool", "Truncate voice clone audio. Captured during session preparation.", false, "false"},
+        {"temperature", "float", "Positive flow noise temperature; defaults to the model configuration. Can be overridden per request.", false},
+        {"seed", "int", "Noise seed; omitted chooses a random seed. Can be overridden per request.", false, std::nullopt, "0", "4294967295"},
+        {"noise_clamp", "float", "Noise clamp; a negative value disables clamping. Can be overridden per request.", false, "-1"},
+        {"eos_threshold", "float", "EOS detection threshold. Can be overridden per request.", false, "-4"},
+        {"noise_file", "path", "Precomputed noise schedule file. Can be overridden per request.", false},
+        {"voice_embedding_file", "path", "Precomputed voice-state embedding path. Can be overridden per request.", false},
+        {"truncate_clone_audio", "bool", "Truncate voice clone audio. Can be overridden per request.", false, "false"},
         {"text_chunk_size", "int", "Optional per-request character chunk size; otherwise use sentence/token budgeting.", false},
         {"export_voice_state_file", "path", "Export the prepared voice state during session preparation.", false},
     };

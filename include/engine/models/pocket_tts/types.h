@@ -56,6 +56,7 @@ struct GenerationRequest {
     uint32_t seed = 1234;
     std::vector<float> noise_schedule;
     std::filesystem::path noise_schedule_path;
+    std::optional<bool> truncate_clone_audio;
 };
 
 struct GenerationResult {
