@@ -171,6 +171,7 @@ void print_help() {
         << "  --peak-policy <policy>           hard_clip (default) or lookahead\n"
         << "  --ceiling-dbfs <dBFS>            Lookahead ceiling; default -1\n"
         << "  --threads <n>                    GGML and OpenMP threads; default 4, matching the CLI\n"
+        << "  --eager-load-thread              load each startup model on a temporary thread (serial CPU server only)\n"
         << "  --busy-timeout-ms <ms>           fail a request with 503 when the model has been\n"
         << "                                   busy this long; default 300000, 0 disables\n"
         << "  --max-loaded-models <n>          keep at most n models resident in memory, unloading\n"
@@ -391,6 +392,12 @@ int main(int argc, char ** argv) {
         }
         minitts::server::apply_model_cli_options(config, argc, argv);
         minitts::server::resolve_server_devices(config);
+        if (has_arg(argc, argv, "--eager-load-thread")) {
+            config.eager_load_thread = true;
+        }
+        if (config.eager_load_thread && (parallel_jobs || config.backend != engine::core::BackendType::Cpu)) {
+            throw std::runtime_error("eager_load_thread requires the CPU backend without --parallel-jobs");
+        }
         if (config.frontend_listener.empty() && !config.frontend_options.empty()) {
             throw std::runtime_error("--frontend-option requires --frontend-listener");
         }
