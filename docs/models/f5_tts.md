@@ -142,4 +142,9 @@ The safetensors source layout stays supported for development; the packaged/defa
 | F5-TTS Base (en/zh) | `SWivid/F5-TTS` | cc-by-nc-4.0 |
 | Habibi Unified (ar) | `SWivid/Habibi-TTS` | cc-by-nc-sa-4.0 |
 
+The prompt follows the `vocab.txt` beside the checkpoint. Only Habibi Unified has the dialect
+tokens and the brackets around the text; F5-TTS, its finetunes and the specialized Habibi
+checkpoints get the plain reference transcript and text, like in the official code, and ignore
+`dialect`.
+
 Both are non-commercial licenses; keep that in mind before shipping anything built on them.
