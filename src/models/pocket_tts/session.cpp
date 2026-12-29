@@ -143,7 +143,7 @@ void apply_generation_options(
         generation_request.voice.clone_prompt_text = *clone_text;
     }
     if (const auto truncate = runtime::find_option(options, {"truncate_clone_audio", "pocket_tts.truncate_clone_audio"})) {
-        generation_request.voice.truncate_clone_audio = runtime::parse_bool_option(*truncate, "truncate_clone_audio");
+        generation_request.truncate_clone_audio = runtime::parse_bool_option(*truncate, "truncate_clone_audio");
     }
     if (const auto max_steps = runtime::parse_int_option(options, {"max_frames", "max_steps", "pocket_tts.max_steps"})) {
         generation_request.max_steps = *max_steps;
@@ -304,7 +304,7 @@ VoiceConditioningPlan resolve_voice_conditioning_plan(
     }
 
     VoiceConditioningPlan plan;
-    plan.truncate_clone_audio = voice.truncate_clone_audio;
+    plan.truncate_clone_audio = request.truncate_clone_audio.value_or(voice.truncate_clone_audio);
     if (voice.clone_audio.has_value()) {
         plan.source = VoiceSourceKind::CloneAudio;
         plan.clone_audio = voice.clone_audio;
@@ -761,7 +761,9 @@ void PocketTTSSession::prepare(const runtime::SessionPreparationRequest & reques
     if (const auto export_path = runtime::find_option(
             request.options,
             {"export_voice_state_file", "pocket_tts.export_voice_state_file", "pocket_tts.export_voice_state_path", "export_voice_state_path"})) {
-        export_voice_state(prepared_session_request_.voice, *export_path);
+        auto voice = prepared_session_request_.voice;
+        voice.truncate_clone_audio = prepared_session_request_.truncate_clone_audio.value_or(voice.truncate_clone_audio);
+        export_voice_state(voice, *export_path);
     }
     prepare_generation(prepared_session_request_);
     mark_prepared();

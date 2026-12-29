@@ -12,6 +12,7 @@ def main():
     parser.add_argument("cli")
     parser.add_argument("model", help="PocketTTS English GGUF")
     parser.add_argument("voice_ref", help="reference WAV for the second voice")
+    parser.add_argument("--long-voice-ref", help="reference WAV longer than 30 seconds for truncation checks")
     args = parser.parse_args()
     text = "This is a short test."
     first = {"text": text, "voice_id": "alba", "seed": 7}
@@ -27,7 +28,7 @@ def main():
             args.cli, "--task", "tts", "--family", "pocket_tts", "--model", args.model,
             "--backend", "cpu", "--threads", "4", "--request-sequence", str(sequence),
             "--out-dir", str(directory),
-        ], check=True, timeout=120)
+        ], check=True, timeout=180)
         return [(directory / f"clip{i}.wav").read_bytes() for i in range(len(requests))]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -49,6 +50,19 @@ def main():
         ])
         if by_chars == by_tokens or by_tokens != clips[0] or again != by_chars:
             raise RuntimeError("token budget did not override the prepared character budget for one clip")
+
+        if args.long_voice_ref:
+            long_clone = dict(clone, seed=7, voice_ref=str(Path(args.long_voice_ref).resolve()))
+            truncated, inherited, full, again = run(root / "truncation", [
+                dict(long_clone, options={"truncate_clone_audio": "true"}),
+                long_clone,
+                dict(long_clone, options={"truncate_clone_audio": "false"}),
+                long_clone,
+            ])
+            if truncated == full:
+                raise RuntimeError("use a reference with distinct audio beyond 30 seconds")
+            if inherited != truncated or again != truncated:
+                raise RuntimeError("selecting a voice lost the prepared truncation setting")
 
 
 if __name__ == "__main__":

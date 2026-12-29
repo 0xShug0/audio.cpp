@@ -821,7 +821,8 @@ request separately from the first `seed=-1` onward, so specify a voice on each
 of those requests. An explicit `text_chunk_tokens` replaces a prepared character
 budget. If both options appear on the same request, `text_chunk_size` wins.
 A new voice replaces the prepared voice. Switching from a preset to reference
-audio does not mix both.
+audio does not mix both. A new reference inherits `truncate_clone_audio`
+unless the request explicitly overrides it.
 A new seed clears the prepared noise schedule unless the request supplies a
 `noise_file`. Voice state export still runs only during preparation.
 
