@@ -112,27 +112,7 @@ Please read [Welcoming Community Models & Using Model Spec v1 for New Models](ht
 
 New models should use model spec v1 and follow existing model and package naming conventions.
 
-### Framework reuse checklist
-
-Start with the [framework guides](docs/framework/README.md). Check that each component matches the model's math, tensor layout, precision and ownership requirements.
-
-- **[Loading and weight binding](docs/framework/model_loading.md)** — Use `TensorSource` for checkpoint access, `BackendWeightStore` for backend weights and [`modules::binding`](include/engine/framework/modules/weight_binding.h) helpers to construct typed weights at load time. Keep checkpoint name lookups and weight transformations out of inference loops.
-- **[Graph lifecycle](docs/framework/graph_lifecycle.md)** — Use `ExecutionContext` for backend execution. Keep large or frequently used graphs in session-owned `PreparedGraph` instances. Reuse compatible graphs across steps and requests, refreshing inputs on every run.
-- **[Backend execution and teardown](include/engine/framework/core/backend.h)** — If a model submits graphs directly, use `core::compute_backend_graph`, `core::compute_backend_graph_async` or `core::compute_backend_sched_graph` as appropriate. Release model-owned backends with `core::free_backend`. Direct GGML calls bypass these shared control points for cancellation.
-- **[Runtimes](docs/framework/reusable_runtimes.md) and [neural modules](docs/framework/neural_modules.md)** — Check for an existing architecture runtime first. For custom blocks, compose shared modules before implementing equivalent GGML operations locally. **The following examples are not exhaustive.**
-  - **Decoding and sampling** — `CausalDecoderRuntime`, `DitRuntime`, `FlowSamplerRuntime`, `DeviceDenoiserRuntime`.
-  - **Encoders and codecs** — `T5EncoderRuntime`, `ModernBertEncoderRuntime`, `Wav2Vec2EncoderRuntime`, `MimiEncoderRuntime`, `MimiDecoderRuntime`, `SemanticDacVaeRuntime`, `OobleckAudioVaeRuntime`.
-  - **Attention and transformer blocks** — `ScaledDotProductAttentionModule`, `CrossAttentionModule`, `RoPEModule`, `FeedForwardModule`, `TransformerEncoderBlockModule`, `ConformerBlockModule`.
-  - **Projections and convolutions** — `EmbeddingModule`, `LinearModule`, `Conv1dModule`, `PointwiseConv1dModule`, `DepthwiseConv1dModule`, `ConvTranspose1dModule`, `Conv2dModule`.
-  - **Normalization, activations and arithmetic** — `LayerNormModule`, `RMSNormModule`, `GroupNormModule`, `GeluModule`, `MatMulModule`.
-- **[Text frontends](include/engine/framework/text/)** — Check each stage separately. Use only the stages the model needs, and keep checkpoint-specific rules local.
-  - Use the shared [language mapping](include/engine/framework/text/language.h) and [codepoint helpers](include/engine/framework/text/codepoints.h) for language aliases, UTF-8 decoding and Unicode classification.
-  - Use `prepare_text` for Unicode normalization, whitespace and casing. Keep linguistic [text normalization](docs/framework/text_normalization.md), such as expanding numbers and dates, separate.
-  - Check `EspeakPhonemizer`, pronunciation and transliteration helpers before implementing phoneme or script conversion. Reuse the shared text chunker and [tokenizers](include/engine/framework/tokenizers/) where compatible.
-  - Compare final phonemes or token IDs with upstream on representative inputs, including mixed-language text when supported.
-- **Audio frontends and streaming** — Reuse shared [audio frontends](docs/framework/audio_frontends.md), [chunking and DSP helpers](docs/framework/shared_helpers.md), and [streaming controllers](docs/framework/streaming_audio.md) where applicable.
-- **[Option naming](docs/maintainers/model_specs.md)** — Check [existing model specs](model_specs/) before introducing a new option. Reuse established names, types, units and meanings, such as `duration_sec`, `guidance_scale`, `num_inference_steps` and `max_tokens`. Declare local names in the spec. Keep public request options unprefixed and expose model-specific session and load options as `<family>.<name>`.
-- **Implementation selection** — Use [component execution plans](docs/framework/execution_plans.md) for backend choices and [routing tables](docs/framework/internal_routing.md) for model variants and tasks.
+Use the [model port checklist](MODEL_PORT_CHECKLIST.md) to identify reusable runtimes and modules before implementation and verify the port before requesting review.
 
 If you implement a component locally when a similar framework component exists, briefly explain in the PR which requirement the shared implementation cannot meet.
 
