@@ -677,24 +677,9 @@ runtime::AudioBuffer Qwen3TTSSession::generate_audio(
     return audio;
 }
 
-runtime::TaskRequest Qwen3TTSSession::with_normalized_text(const runtime::TaskRequest & request) {
-    auto out = request;
-    const auto enabled = runtime::find_option(request.options, {"text_normalization"});
-    if (!request.text_input.has_value() || !enabled || !runtime::parse_bool_option(*enabled, "text_normalization")) {
-        return out;
-    }
-    const auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
-    const auto start = Clock::now();
-    out.text_input->text = text_normalizer_.normalize(request.text_input->text, language);
-    debug::timing_log_scalar("qwen3_tts.text_normalization_ms", engine::debug::elapsed_ms(start));
-    debug::trace_log_scalar("qwen3_tts.text_normalization.text", out.text_input->text);
-    return out;
-}
-
-runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & raw_request, bool streaming) {
+runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
     require_prepared("Qwen3 TTS run");
     const auto wall_start = Clock::now();
-    const auto request = with_normalized_text(raw_request);
     const int64_t stream_frames = streaming
         ? runtime::parse_int_option(request.options, {"stream_frames_per_event"}).value_or(12) : 0;
     if (streaming && stream_frames <= 0) {
@@ -707,7 +692,19 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & raw
     TalkerCachedStepReleaseGuard release_talker_cached_step_graph(talker_step_.get(), mem_saver_);
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
-    const auto chunk_requests = runtime::chunk_text_request(request, text_chunk_size);
+    std::vector<runtime::TaskRequest> chunk_requests;
+    if (const auto enabled = runtime::find_option(request.options, {"text_normalization"});
+        request.text_input && enabled && runtime::parse_bool_option(*enabled, "text_normalization")) {
+        const auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
+        auto spoken = request;
+        const auto start = Clock::now();
+        spoken.text_input->text = text_normalizer_.normalize(request.text_input->text, language);
+        debug::timing_log_scalar("qwen3_tts.text_normalization_ms", engine::debug::elapsed_ms(start));
+        debug::trace_log_scalar("qwen3_tts.text_normalization.text", spoken.text_input->text);
+        chunk_requests = runtime::chunk_text_request(spoken, text_chunk_size);
+    } else {
+        chunk_requests = runtime::chunk_text_request(request, text_chunk_size);
+    }
     if (assets_->config.variant == Qwen3TTSVariant::VoiceDesign) {
         Qwen3TTSVoiceDesignPromptBuilder prompt_builder(
             text_tokenizer_,
