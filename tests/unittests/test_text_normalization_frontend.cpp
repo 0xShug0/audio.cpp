@@ -458,6 +458,16 @@ void test_languages() {
     require_eq(n::Frontend(n::chinese()).normalize("H3 DS4 H264 R2D2 GPT-5 iPhone15"),
         std::string("H3 DS4 H264 R2D2 GPT-5 iPhone15"), "explicit Chinese identifier splitting leaves defaults unchanged");
     const n::Frontend chinese(n::chinese());
+    require_eq(chinese.normalize("共￥86.40，另付¥5。"), std::string("共八十六点四零元，另付五元。"),
+               "Chinese yuan signs preserve decimal precision and attach to surrounding prose");
+    const std::vector<std::pair<std::string, std::string>> yuan_amounts = {
+        {"100元", "一百元"}, {"100万元", "一百万元"}, {"3.5亿", "三点五亿"}, {"1000日元", "一千日元"},
+        {"100 萬元", "一百 萬元"}, {"3.5億", "三点五億"}, {"86.40", "八十六点四零元"}
+    };
+    for (const auto sign : {"¥", "￥"}) {
+        for (const auto & entry : yuan_amounts)
+            require_eq(chinese.normalize(sign + entry.first), entry.second, "Chinese currency suffix " + (sign + entry.first));
+    }
     const std::vector<std::pair<std::string, std::string>> chinese_cardinals = {
         {"10000", "一万"}, {"1000000", "一百万"}, {"10001", "一万零一"},
         {"10010", "一万零一十"}, {"1010", "一千零一十"}, {"100000001", "一亿零一"},
@@ -725,7 +735,7 @@ void test_cjk_class_selection() {
         if (rule.name == "pronunciation.pinyin") pinyin_heuristic = rule.basis == n::RuleBasis::ContextHeuristic;
     require_eq(pinyin_heuristic, true, "pinyin inference declares its contextual basis");
     chinese.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Money};
-    require_eq(n::Frontend(n::chinese(chinese)).normalize("价值$50，编号12"), std::string("价值五十美元，编号12"), "Chinese money-only grammar shares semantic selection");
+    require_eq(n::Frontend(n::chinese(chinese)).normalize("价值$50，合¥360，编号12"), std::string("价值五十美元，合三百六十元，编号12"), "Chinese money-only grammar shares semantic selection");
 }
 
 void test_english_class_selection() {
