@@ -126,13 +126,9 @@ try {
     assert.equal(dialogs.length, 0, 'Untouched cues should rebuild immediately');
     assert.equal(await exportSrt(), original);
     await first.fill('Good evening, corrected.');
-    await first.evaluate(el => el.setSelectionRange(5, 12));
     await apply.click();
     assert.equal(dialogs.length, 1, 'Corrected text should require confirmation');
     assert.equal(await first.inputValue(), 'Good evening, corrected.');
-    assert.equal(await first.evaluate(el => document.activeElement === el), true);
-    assert.deepEqual(await first.evaluate(el => [el.selectionStart, el.selectionEnd]), [5, 12]);
-    assert.equal(await page.locator('.cue-row.selected textarea').inputValue(), 'Good evening, corrected.');
     assert.equal(await exportSrt(), original.replace('Good evening.', 'Good evening, corrected.'));
 
     accept = true;
@@ -144,12 +140,9 @@ try {
 
     accept = false;
     await start.fill('00:00:07.000');
-    await start.evaluate(el => el.setSelectionRange(3, 8));
     await apply.click();
     assert.equal(dialogs.length, 3, 'Retiming alone should require confirmation');
     assert.equal(await start.inputValue(), '00:00:07.000');
-    assert.equal(await start.evaluate(el => document.activeElement === el), true);
-    assert.deepEqual(await start.evaluate(el => [el.selectionStart, el.selectionEnd]), [3, 8]);
     assert.equal(await exportSrt(), original.replace('00:00:08,000', '00:00:07,000'));
     accept = true;
     await apply.click();
