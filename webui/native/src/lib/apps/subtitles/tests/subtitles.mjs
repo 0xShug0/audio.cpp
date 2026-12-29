@@ -160,6 +160,30 @@ import {
   console.log('PASS long lines are not split inside a number');
 }
 
+// 4c. Text without spaces is not cut between a sign and its number, nor inside a character.
+{
+  const lines = (text, maxChars) => buildCuesFromTranscript({ text, timing: { audio_duration_ms: 8000 } },
+    { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text);
+  assert.deepEqual(lines('Low:-12°C', 6), ['Low:', '-12°C']);
+  assert.deepEqual(lines('今天最低气温−12°C左右', 7), ['今天最低气温', '−12°C左右']);
+  assert.deepEqual(lines('这件衣服价格$19.99元', 7), ['这件衣服价格', '$19.99元']);
+  assert.deepEqual(lines('亏损大约是-$500万元', 7), ['亏损大约是', '-$500万元']);
+  // A sign and number that do not fit in one line are cut between them, as the number still fits.
+  assert.deepEqual(lines('$19.99', 5), ['$', '19.99']);
+  // A hyphen or a range is not a sign.
+  assert.deepEqual(lines('感染了COVID-19病毒的人', 9), ['感染了COVID-', '19病毒的人']);
+  assert.deepEqual(lines('从2020-2024年一共五年', 7), ['从2020-', '2024年一共', '五年']);
+
+  assert.deepEqual(lines('Hello🌞World', 6), ['Hello', '🌞Worl', 'd']);
+  assert.deepEqual(lines('大家点赞👍🏽一下吧', 5), ['大家点赞', '👍🏽一', '下吧']);
+  assert.deepEqual(lines('我们来自🇻🇳🇺🇦两国', 6), ['我们来自', '🇻🇳', '🇺🇦两国']);
+  assert.deepEqual(lines('นี่คือน้ำดื่ม', 5), ['นี่คื', 'อน้ำ', 'ดื่ม']);
+  // An emoji longer than the line is cut into whole parts.
+  assert.deepEqual(lines('👨‍👩‍👧‍👦', 11), ['👨‍👩‍👧‍👦']);
+  assert.deepEqual(lines('👨‍👩‍👧‍👦', 5), ['👨‍👩', '👧‍👦']);
+  console.log('PASS signs stay with their number and characters stay whole');
+}
+
 // 5. Split at cursor (Enter) and no-op at boundaries.
 {
   const cues = [{ id: 'c1', start: 1, end: 5, text: 'Hello world' }];
@@ -179,6 +203,10 @@ import {
   assert.equal(split.cues[1].end, 5);
   assert.equal(split.focusIndex, 1);
   assert.equal(split.focusCursor, 0);
+
+  // The split button cuts in the middle, which can be inside an emoji.
+  const emoji = splitCueAtCursor([{ id: 'c1', start: 0, end: 4, text: 'Hello🌞World' }], 0, 6);
+  assert.deepEqual(emoji.cues.map((c) => c.text), ['Hello', '🌞World']);
   console.log('PASS splitCueAtCursor');
 }
 

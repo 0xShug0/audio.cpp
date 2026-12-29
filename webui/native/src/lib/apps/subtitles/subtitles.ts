@@ -110,6 +110,27 @@ function cutsNumber(text: string, position: number): boolean {
   return /\d[.,:]?$/.test(text.slice(0, position)) && /^[.,:]?\d/.test(text.slice(position));
 }
 
+// Whether a cut at this position would take the sign or the currency off a number. A minus
+// after another number or a letter with upper and lower case, as in 2020-2024 and COVID-19,
+// is not a sign. After a Chinese letter it is.
+function cutsSign(text: string, position: number): boolean {
+  const before = text.slice(Math.max(0, position - 3), position);
+  const after = text.slice(position, position + 2);
+  return (/\p{Sc}$/u.test(before) && /^\d/.test(after)) ||
+    (/(^|[^\p{Lu}\p{Ll}\p{N}\p{Sc}%°+-])[-+−±]$/u.test(before) && /^\p{Sc}?\d/u.test(after));
+}
+
+const graphemes = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined;
+
+// Moves a cut out of the middle of a character, such as an emoji or a letter with its accents.
+// One that starts the text is only kept from being cut inside a surrogate pair.
+function characterBoundary(text: string, position: number): number {
+  const boundary = graphemes?.segment(text).containing(position)?.index || position;
+  return (text.codePointAt(boundary - 1) ?? 0) > 0xffff ? boundary - 1 : boundary;
+}
+
 function splitTextIntoChunks(text: string, maxChars: number): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
@@ -138,13 +159,20 @@ function splitTextIntoChunks(text: string, maxChars: number): string[] {
     }
     // Hard split for long CJK or unbroken tokens, before a number rather than inside it.
     if (splitAt <= 0) {
-      splitAt = maxChars;
+      const longest = characterBoundary(remaining, maxChars);
+      splitAt = longest;
       while (splitAt > 0 && cutsNumber(remaining, splitAt)) splitAt -= 1;
-      if (splitAt === 0) splitAt = maxChars;
+      if (splitAt === 0) splitAt = longest;
+      // The sign goes with the number unless the line starts with it.
+      const start = normalized.length - remaining.length;
+      let signAt = splitAt;
+      while (signAt > 0 && cutsSign(normalized, start + signAt)) signAt -= 1;
+      if (signAt > 0) splitAt = signAt;
     }
     const piece = remaining.slice(0, splitAt).trim();
     if (piece) chunks.push(piece);
-    remaining = remaining.slice(splitAt).trim();
+    // An emoji longer than the line is cut into its parts. Drop the joiner between them.
+    remaining = remaining.slice(splitAt).replace(/^\u200d/, '').trim();
   }
   if (remaining) chunks.push(remaining);
   return chunks;
@@ -335,7 +363,7 @@ export function splitCueAtCursor(
     return { cues: [...cues], focusIndex: index, focusCursor: cursorPos, changed: false };
   }
   const cue = cues[index];
-  const clampedCursor = Math.max(0, Math.min(cue.text.length, cursorPos));
+  const clampedCursor = characterBoundary(cue.text, Math.max(0, Math.min(cue.text.length, cursorPos)));
   const leftText = cue.text.slice(0, clampedCursor).trimEnd();
   const rightText = cue.text.slice(clampedCursor).trimStart();
   if (!leftText || !rightText) {
