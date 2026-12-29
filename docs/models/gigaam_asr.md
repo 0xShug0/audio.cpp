@@ -214,8 +214,9 @@ Send JSON to `/v1/audio/transcriptions/details` with the configured model ID:
 
 The response contains `words`, and `segments` for chunked longform audio.
 Their `start_sample` and `end_sample` values use the response's `sample_rate`.
-The multipart transcription route does not forward custom `options`; use the
-JSON request above to select timestamp or chunking options.
+For non-streaming multipart requests to `/v1/audio/transcriptions/details`, send
+`model`, a WAV `file`, and an `options` field containing a JSON object (for example,
+`{"return_timestamps": true}`).
 
 ## Request Options (use with `--request-option`)
 

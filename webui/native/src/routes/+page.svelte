@@ -2604,7 +2604,7 @@
           text: context,
           options
         };
-        const detail = ['tinyasr', 'owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe', 'cohere_asr2'].includes(selected.family) &&
+        const detail = ['tinyasr', 'owsm', 'crisperwhisper', 'haas_asr', 'fluid_speech', 'phonon2_asr', 'underdog_bark3', 'nemotron_transcribe', 'cohere_asr2', 'gigaam_asr'].includes(selected.family) &&
           (options.return_timestamps === true || options.diarization === true);
         const streamBody = { model: selected.id, request: { text: context, audio, language, options } };
         submittedRequests.push({
