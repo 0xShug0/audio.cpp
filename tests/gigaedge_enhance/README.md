@@ -68,11 +68,17 @@ the silent gap they give max |Δ| 0.00935918093, RMSE 0.0016520631 and
 correlation 0.992117702607. The residual is dominated by ONNX Runtime's AVX2
 U8xS8 QGEMM int16 pair saturation; native uses full integer-equivalent
 accumulation. The script fails when max absolute difference exceeds `--tolerance`
-(default `1e-5` for 48 kHz models, `0.02` for `fast8`); RMSE and correlation are
-reported for information only. `--zero-gap-hops` inserts silent hops in the middle
-of a synthetic signal to exercise the `skip_zeroed_chunks` bypass. `--backend cuda` or `--backend hip` selects the matching GPU build for
-`quality48`/`hybrid48`; `fast8` is intentionally rejected there because its
-quantized CPU custom ops are not available on CUDA/HIP. The native
+(default `1e-5` for 48 kHz CPU/CUDA/HIP models, `2e-4` for Vulkan, `0.02` for
+`fast8`); RMSE and correlation are reported for information only. `--zero-gap-hops`
+inserts silent hops in the middle of a synthetic signal to exercise the
+`skip_zeroed_chunks` bypass. `--backend cuda`, `--backend hip` or `--backend vulkan`
+selects the matching GPU build for `quality48`/`hybrid48`; `fast8` is intentionally
+rejected there because its quantized CPU custom ops are not available on CUDA/HIP/Vulkan.
+On a Vulkan build (Mesa RADV) for RX 6800 (RADV NAVI21) and RX 5700 XT (RADV NAVI10),
+passing `--backend vulkan` and selecting either device gave offline/streaming max |Δ|
+6.69e-5 / 4.69e-5 on RX 6800 and 8.88e-5 / 5.92e-5 on RX 5700 XT for
+`quality48`/`hybrid48`; Vulkan lacks `GGML_OP_GRU_SCAN` and uses the same equivalent
+elementwise GRU fallback as HIP. The native
 streaming session returns delay-compensated audio trimmed to the input length;
 the NPZ `streaming` and `streaming_tail` arrays retain the raw SDK call output for
 inspection.

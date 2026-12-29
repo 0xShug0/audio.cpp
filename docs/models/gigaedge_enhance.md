@@ -148,6 +148,13 @@ either device gave offline and streaming max |Δ| at most 1.11e-6 for `quality48
 and 8.87e-7 for `hybrid48`; `fast8` is rejected on HIP for the same CPU custom
 op. HIP lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step` uses an
 equivalent single-step sequence of standard elementwise GRU ops on that backend.
+On a Vulkan build (Mesa RADV) for RX 6800 (`RADV NAVI21`) and RX 5700 XT
+(`RADV NAVI10`), passing `--backend vulkan` and selecting either device gave offline
+and streaming max |Δ| 6.69e-5 / 4.69e-5 on RX 6800 and 8.88e-5 / 5.92e-5 on
+RX 5700 XT for `quality48`/`hybrid48`; `fast8` is rejected on Vulkan for the same
+CPU custom op. Vulkan lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step`
+uses the same equivalent elementwise GRU fallback as HIP. The Vulkan residual is larger than CUDA/HIP,
+is deterministic across runs, and offline and streaming outputs agree.
 Using the F32 GGUFs and one CPU thread:
 
 | Model | Input | Max abs difference | RMSE | Correlation |
@@ -204,11 +211,11 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   source weights are dequantized to F32 during conversion, and its activation quantization
   uses CPU custom ops. F16 and quantized GGUF weight storage are not enabled for this
   family yet.
-- The 48 kHz graphs were validated on CPU, CUDA and HIP. CUDA uses `ggml_gru_scan`;
-  HIP expands the single-step GRU cell with standard elementwise ops because `ggml` HIP
-  has no `GGML_OP_GRU_SCAN` dispatch. `fast8` uses CPU-only custom ops for half-to-even
-  Q/DQ and dynamic uint8 LSTM quantization, so CUDA/HIP reject its graph; other backends
-  are not validated.
+- The 48 kHz graphs were validated on CPU, CUDA, HIP and Vulkan. CUDA uses `ggml_gru_scan`;
+  HIP and Vulkan expand the single-step GRU cell with standard elementwise ops because
+  those ggml backends have no `GGML_OP_GRU_SCAN` dispatch. `fast8` uses CPU-only custom
+  ops for half-to-even Q/DQ and dynamic uint8 LSTM quantization, so CUDA/HIP/Vulkan reject
+  its graph; other backends are not validated.
 - `s2s` only. Loudness, dynamics and AEC are not part of this model port.
 - `model_input_ctx_len` in the embedded config is limited to 0..64 hops; the supplied
   checkpoints use 0.

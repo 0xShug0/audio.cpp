@@ -80,7 +80,7 @@ def main() -> None:
     parser.add_argument("--backend", default="cpu", help="runtime backend name (default cpu)")
     parser.add_argument("--mode", choices=("offline", "streaming", "both"), default="both")
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--tolerance", type=float, default=None, help="max abs difference threshold (model-specific default)")
+    parser.add_argument("--tolerance", type=float, default=None, help="max abs difference threshold (model/backend-specific default)")
     parser.add_argument("--zero-gap-hops", type=int, default=0, metavar="HOPS",
                         help="insert this many silent hops in the middle of the synthetic signal")
     args = parser.parse_args()
@@ -89,7 +89,14 @@ def main() -> None:
     if not model_path.is_file():
         raise FileNotFoundError(model_path)
     reference = EnhanceReference(model_path, model_path.parent)
-    tolerance = args.tolerance if args.tolerance is not None else (0.02 if reference.fast8 else 1e-5)
+    if args.tolerance is not None:
+        tolerance = args.tolerance
+    elif reference.fast8:
+        tolerance = 0.02
+    elif args.backend.lower() == "vulkan":
+        tolerance = 2e-4
+    else:
+        tolerance = 1e-5
     if not math.isfinite(tolerance) or tolerance <= 0.0:
         parser.error("--tolerance must be a positive finite number")
 

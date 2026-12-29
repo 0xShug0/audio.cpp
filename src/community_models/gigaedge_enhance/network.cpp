@@ -312,8 +312,9 @@ private:
             input_size, 3 * hidden);
         const TensorShape hidden_shape = shape2(batch, hidden);
         auto initial = state(state_name, hidden_shape);
-        if (execution_.backend_type() == core::BackendType::Hip) {
-            // HIP's ggml backend has no GGML_OP_GRU_SCAN dispatch; express the
+        if (execution_.backend_type() == core::BackendType::Hip ||
+            execution_.backend_type() == core::BackendType::Vulkan) {
+            // HIP and Vulkan have no GGML_OP_GRU_SCAN dispatch; express the
             // single-step reset-after cell with supported elementwise ops.
             auto input_gates = reshape(projected, shape2(batch, 3 * hidden));
             auto recurrent = linear_bias(initial, prefix + ".weight_hh", prefix + ".bias_hh",

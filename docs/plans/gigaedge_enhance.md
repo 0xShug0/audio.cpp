@@ -182,6 +182,10 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     offline+streaming parity max |Δ| 1.11e-6 / 8.87e-7 (RX 6800 9.61e-7 / 7.97e-7),
     with an elementwise single-step GRU fallback for missing GGML_OP_GRU_SCAN on HIP;
     fast8 cleanly rejected on MAP_CUSTOM1.
+  - Done: Vulkan build (Mesa RADV) for RX 6800 (RADV NAVI21) and RX 5700 XT (RADV NAVI10);
+    quality48/hybrid48 offline+streaming parity max |Δ| 6.69e-5 / 4.69e-5 (RX 6800) and
+    8.88e-5 / 5.92e-5 (RX 5700 XT), sharing the elementwise GRU fallback for missing
+    GGML_OP_GRU_SCAN; fast8 cleanly rejected on MAP_CUSTOM1.
   - Done: published `wOvANAI/GigaEdge-Enhance-GGUF` with README/license and three F32
     GGUF files; `package_defaults`/`packages` added to the model spec and all three
     packages installed via `tools/model_manager_v2.py` with embedded-spec CLI loads.
