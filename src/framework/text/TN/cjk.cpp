@@ -211,7 +211,10 @@ protected:
     std::optional<TimeVocabulary> times() const override { return TimeVocabulary{"点", "分", "秒", options_.time_patterns}; }
     std::optional<TelephoneVocabulary> telephones() const override { return TelephoneVocabulary{"", "加"}; }
     std::map<std::string, UnitAffixes> units() const override { return options_.units; }
-    std::map<std::string, CurrencyVocabulary> currencies() const override { return {{"USD", {"", "美元", {"$", "US$"}}}}; }
+    std::map<std::string, CurrencyVocabulary> currencies() const override {
+        return {{"USD", {"", "美元", {"$", "US$"}}},
+                {"CNY", {"", "元", {"¥", "￥"}}}};
+    }
     NumericSyntax numeric_syntax() const override {
         NumericSyntax syntax;
         syntax.compounds = options_.compounds;

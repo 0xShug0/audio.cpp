@@ -1861,6 +1861,9 @@ The grouping basis is the [Chinese Ministry of Education explanation](https://ww
 This avoids inheriting telephone heuristics for quantities such as `1000000`
 (`一百万`) and `$1000000` (`一百万美元`).
 
+The Chinese pack treats both `¥` and `￥` as yuan. It reads `¥86.40` as
+`八十六点四零元`, keeping the trailing zero. The English pack reads `¥` as yen.
+
 The current native registry has 17 packs. Against XTTS's actual local language
 list, Portuguese (`pt`) and Polish (`pl`) still lack a native pack. Danish and
 Vietnamese are additional covered languages, so comparing registry counts would
