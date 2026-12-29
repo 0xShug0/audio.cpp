@@ -283,6 +283,10 @@ human-readable words. Each completed word ends at the next word's emission
 boundary; the final word ends at the final token's predicted duration boundary,
 clamped to the encoded audio.
 
+With `audio_chunk_mode=vad`, as in the stateless long-form strategy, a word ends
+with the predicted duration of its last token, so a pause after it is not
+counted as part of the word.
+
 ## Buffered streaming
 
 `RunMode::Streaming` provides bounded-window buffered streaming for callers
@@ -342,6 +346,13 @@ spans instead of fixed windows. VAD mode uses
 limit, pass `--request-option audio_chunk_duration_sec=2`. `parakeet_tdt.vad_model_path`
 locates the bundled Silero VAD model. `auto` keeps the existing Parakeet
 `offline_mode` behavior.
+
+The decoder sometimes falls silent inside a chunk and writes nothing for a
+sentence or more. VAD mode compares the words of each chunk with the speech the
+VAD found: a gap between words that holds at least two seconds of speech is cut
+at its pauses and decoded once more, and the words found are put in its place.
+This also applies to the other families that use this session (Phonon-2, Bark 3,
+Fluid Speech and Haas).
 
 ## Performance
 

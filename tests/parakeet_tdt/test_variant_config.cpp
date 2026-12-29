@@ -434,6 +434,54 @@ void test_fluid_speech() {
 }
 }  // namespace
 
+void test_missed_speech() {
+    using namespace engine::community_models::parakeet_tdt;
+    const auto word = [](int64_t start, int64_t end) {
+        engine::runtime::WordTimestamp out;
+        out.span = {start, end};
+        return out;
+    };
+    const auto heard = [](int64_t start, int64_t end) {
+        engine::runtime::SpeechSegment out;
+        out.span = {start, end};
+        return out;
+    };
+    const std::vector<engine::runtime::WordTimestamp> words = {word(120, 150), word(150, 180), word(600, 640)};
+    // Speech runs on after the second word, stops twice, and ends with a passage after the last word.
+    const auto missed = find_missed_speech(
+        words, {heard(100, 260), heard(300, 420), heard(590, 700), heard(760, 900)}, {100, 1000}, 100);
+    engine::test::require_eq(missed.size(), size_t(2), "gaps with enough speech");
+    engine::test::require_eq(missed[0].next_word, size_t(2), "words of the first gap go before the third word");
+    engine::test::require(missed[0].gap.start_sample == 180 && missed[0].gap.end_sample == 600, "gap between two words");
+    engine::test::require_eq(missed[0].speech.size(), size_t(3), "all speech of the gap");
+    engine::test::require(missed[0].speech.front().span.start_sample == 180 &&
+                              missed[0].speech.back().span.end_sample == 600,
+                          "speech is limited to the gap");
+    engine::test::require_eq(missed[1].next_word, size_t(3), "words of the last gap go to the end");
+    engine::test::require(missed[1].speech.front().span.start_sample == 640 &&
+                              missed[1].speech.back().span.end_sample == 900,
+                          "speech after the last word");
+    engine::test::require(find_missed_speech(words, {heard(100, 180), heard(590, 640)}, {100, 1000}, 100).empty(),
+                          "a pause is not missed speech");
+    engine::test::require(find_missed_speech(words, {heard(100, 270)}, {100, 1000}, 100).empty(),
+                          "short speech without a word is left alone");
+    const auto silent = find_missed_speech({}, {heard(0, 300)}, {100, 1000}, 100);
+    engine::test::require(silent.size() == 1 && silent[0].next_word == 0 &&
+                              silent[0].speech.front().span.start_sample == 100,
+                          "a span without any word");
+
+    auto spoken = words;
+    spoken[0].word = "Et";
+    spoken[1].word = "alors?";
+    spoken[2].word = "Oui.";
+    const std::string text = "Et alors ? Oui.";
+    engine::test::require_eq(word_text_position(text, spoken, 0), size_t(0), "text of the first word");
+    engine::test::require_eq(word_text_position(text, spoken, 1), size_t(3), "text of the second word");
+    engine::test::require_eq(word_text_position(text, spoken, 2), size_t(11), "a space before punctuation is kept");
+    engine::test::require_eq(word_text_position(text, spoken, 3), text.size(), "after the last word");
+    engine::test::require_eq(word_text_position("", {}, 0), size_t(0), "empty text");
+}
+
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("audiocpp-parakeet-variant-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -444,6 +492,7 @@ int main() {
         test_token_duration_timestamps();
         test_stateless_punctuation();
         test_lone_space_starts_word();
+        test_missed_speech();
         engine::test::require(
             &engine::community_models::parakeet_tdt::implementation_for_family("haas_asr") ==
                 &engine::community_models::parakeet_tdt::kHaasImplementation, "Haas selects its registered KDA implementation");

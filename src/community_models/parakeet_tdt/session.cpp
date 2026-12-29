@@ -1,5 +1,6 @@
 #include "engine/community_models/parakeet_tdt/session.h"
 #include "engine/community_models/parakeet_tdt/routing.h"
+#include "engine/community_models/parakeet_tdt/word_timestamps.h"
 
 #include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/chunking.h"
@@ -13,8 +14,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -32,6 +35,11 @@ constexpr float kDefaultRightContextSec = 2.0f;
 constexpr float kDefaultAudioChunkThresholdSec = 30.0f;
 constexpr float kDefaultVadChunkDurationSec = 30.0f;
 constexpr float kMinimumPositiveDurationSec = 0.001f;
+// The decoder can fall silent inside a VAD chunk and stay silent for a sentence or more. Speech of at least this
+// length without a word is cut at its pauses and decoded once more.
+constexpr double kMissedSpeechSec = 2.0;
+constexpr double kMissedSpeechMergeGapSec = 0.3;
+constexpr double kMissedSpeechPaddingSec = 0.1;
 
 std::shared_ptr<const ParakeetTDTAssets> require_assets(std::shared_ptr<const ParakeetTDTAssets> assets) {
     if (assets == nullptr) {
@@ -738,18 +746,28 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
     if (vad_options.max_chunk_samples <= 0) {
         throw runtime::InvalidRequestError("Parakeet TDT audio_chunk_duration_sec produced an empty chunk");
     }
-    const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), vad_options);
+    std::vector<runtime::SpeechSegment> speech;
+    const auto spans = engine::audio::plan_vad_audio_chunks(audio, vad_session(), vad_options, &speech);
     if (spans.empty()) {
         runtime::TaskResult empty;
         empty.text_output = runtime::Transcript{"", ""};
         return empty;
     }
 
-    runtime::TaskResult result;
-    std::string text;
+    const int word_sample_rate = assets_->config.frontend.sample_rate;
+    const int64_t samples_per_frame =
+        assets_->config.frontend.hop_length * assets_->config.encoder.subsampling_factor;
     int64_t token_count = 0;
+    const auto within_token_limit = [&]() {
+        return decode_options.max_tokens <= 0 || token_count < decode_options.max_tokens;
+    };
 
-    for (const auto& span : spans) {
+    struct DecodedSpan {
+        std::string text;
+        std::vector<runtime::WordTimestamp> words;  // from the start of the recording, at word_sample_rate
+    };
+    const auto decode_span = [&](const runtime::TimeSpan & span) {
+        DecodedSpan out;
         auto window = engine::audio::slice_audio_buffer(audio, span);
         const auto original_window_samples = static_cast<int64_t>(window.samples.size());
         const auto prefix_samples = assets_->impl->input_prefix_samples;
@@ -761,38 +779,106 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
         const auto features = frontend_.extract(window, true);
         const auto encoded = encoder_->encode(features);
         if (encoded.valid_frames <= 0) {
-            continue;
+            return out;
         }
         auto item_decode_options = decode_options;
+        // A word ends with its last token. Lasting until the next word would hide the pauses of the chunk and the
+        // speech the decoder missed.
+        item_decode_options.word_end = ParakeetWordEnd::TokenDuration;
         item_decode_options.audio_end_sample = static_cast<int64_t>(std::ceil(
             static_cast<double>(window.samples.size() / std::max(window.channels, 1)) *
-            assets_->config.frontend.sample_rate / window.sample_rate));
+            word_sample_rate / window.sample_rate));
         if (item_decode_options.max_tokens > 0) {
-            item_decode_options.max_tokens = std::max<int64_t>(
-                0,
-                item_decode_options.max_tokens - token_count);
-        }
-        if (item_decode_options.max_tokens == 0 && decode_options.max_tokens > 0) {
-            break;
+            item_decode_options.max_tokens -= token_count;
         }
         auto decoded = decoder_->decode(encoded, item_decode_options);
         if (assets_->impl->window_timestamps)
             assets_->impl->window_timestamps(decoded.word_timestamps, original_window_samples);
+        // A last token can have no duration, and a word can end inside the input prefix. The merge below drops words
+        // without a length, so give them one frame.
+        for (auto & word : decoded.word_timestamps) {
+            word.span.end_sample = std::max(word.span.end_sample, word.span.start_sample + samples_per_frame);
+        }
         token_count += static_cast<int64_t>(decoded.token_ids.size());
+        out.text = std::move(decoded.text);
+        engine::audio::append_chunk_word_timestamps(
+            out.words,
+            decoded.word_timestamps,
+            span,
+            span,
+            audio.sample_rate,
+            word_sample_rate);
+        return out;
+    };
+
+    const auto seconds = [&](double value) {
+        return static_cast<int64_t>(std::llround(value * static_cast<double>(audio.sample_rate)));
+    };
+    const int64_t audio_samples = static_cast<int64_t>(audio.samples.size()) / audio.channels;
+    const auto retry_options = engine::audio::VadAudioChunkOptions{
+        vad_options.max_chunk_samples, seconds(kMissedSpeechMergeGapSec), seconds(kMissedSpeechPaddingSec)};
+    const auto find_missed = [&](const DecodedSpan & decoded, const runtime::TimeSpan & span) {
+        auto words = decoded.words;
+        const double scale = static_cast<double>(audio.sample_rate) / word_sample_rate;
+        for (auto & word : words) {
+            word.span.start_sample = std::llround(word.span.start_sample * scale);
+            word.span.end_sample = std::llround(word.span.end_sample * scale);
+        }
+        return find_missed_speech(words, speech, span, seconds(kMissedSpeechSec));
+    };
+
+    runtime::TaskResult result;
+    std::string text;
+    int64_t recovered_words = 0;
+    for (const auto& span : spans) {
+        if (!within_token_limit()) {
+            break;
+        }
+        auto decoded = decode_span(span);
+        // From the last gap to the first, so that earlier positions stay valid.
+        const auto missed = find_missed(decoded, span);
+        for (auto item = missed.rbegin(); item != missed.rend(); ++item) {
+            DecodedSpan found;
+            for (auto piece : engine::audio::plan_vad_audio_chunks(item->speech, audio_samples, retry_options)) {
+                if (!within_token_limit()) {
+                    break;
+                }
+                piece.start_sample = std::max(piece.start_sample, item->gap.start_sample);
+                piece.end_sample = std::min(piece.end_sample, item->gap.end_sample);
+                auto part = decode_span(piece);
+                if (!part.text.empty()) found.text += part.text + ' ';
+                found.words.insert(
+                    found.words.end(),
+                    std::make_move_iterator(part.words.begin()),
+                    std::make_move_iterator(part.words.end()));
+            }
+            if (found.text.empty()) {
+                continue;
+            }
+            recovered_words += static_cast<int64_t>(found.words.size());
+            const size_t position = word_text_position(decoded.text, decoded.words, item->next_word);
+            if (position == decoded.text.size()) {
+                found.text.pop_back();
+                if (position > 0) found.text.insert(0, 1, ' ');
+            }
+            decoded.text.insert(position, found.text);
+            decoded.words.insert(
+                decoded.words.begin() + static_cast<std::ptrdiff_t>(item->next_word),
+                std::make_move_iterator(found.words.begin()),
+                std::make_move_iterator(found.words.end()));
+        }
         if (!decoded.text.empty()) {
             if (!text.empty()) {
                 text.push_back(' ');
             }
             text += decoded.text;
         }
-        engine::audio::append_chunk_word_timestamps(
-            result.word_timestamps,
-            decoded.word_timestamps,
-            span,
-            span,
-            audio.sample_rate,
-            assets_->config.frontend.sample_rate);
+        result.word_timestamps.insert(
+            result.word_timestamps.end(),
+            std::make_move_iterator(decoded.words.begin()),
+            std::make_move_iterator(decoded.words.end()));
     }
+    debug::trace_log_scalar("parakeet_tdt.vad.recovered_words", recovered_words);
 
     result.text_output = runtime::Transcript{std::move(text), ""};
     return result;
