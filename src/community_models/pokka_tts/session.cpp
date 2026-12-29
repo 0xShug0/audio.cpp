@@ -7,9 +7,9 @@
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 #include "engine/framework/text/chunking.h"
+#include "engine/framework/text/language.h"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -58,16 +58,12 @@ public:
         std::string language = runtime::find_option(request.options, {"language"}).value_or("");
         if (language.empty()) language = request.text_input->language;
         if (language.empty()) language = "en";
-        std::string key = language;
-        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        std::replace(key.begin(), key.end(), '_', '-');
         // An explicit variety adds its token, as upstream's --variety does.
-        std::string variety;
-        if (key == "en-us") variety = "en-US";
-        else if (key == "en-gb") variety = "en-GB";
-        else if (key == "en-au") variety = "en-AU";
-        else if (key != "en")
+        static const text::LanguageMap kVarieties = {"en", "en-US", "en-GB", "en-AU"};
+        const auto resolved = kVarieties.find(language);
+        if (!resolved)
             throw runtime::InvalidRequestError("pokka_tts supports language en, en-US, en-GB or en-AU; got '" + language + "'");
+        const std::string variety = *resolved == "en" ? std::string{} : std::string(*resolved);
         std::string voice_id;
         if (request.voice && request.voice->speaker && request.voice->speaker->cached_voice_id)
             voice_id = *request.voice->speaker->cached_voice_id;
