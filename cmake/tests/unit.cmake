@@ -511,6 +511,7 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
 add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
+add_engine_test(language_normalizer_test tests/unittests/test_language_normalizer.cpp)
 add_engine_test(text_language_test tests/unittests/test_text_language.cpp --log)
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS AND kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS AND mms_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(model_language_mapping_test tests/unittests/test_model_language_mapping.cpp --log)

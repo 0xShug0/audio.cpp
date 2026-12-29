@@ -68,6 +68,7 @@ runtime::ModelCliInterface cli(const Qwen3TTSAssets &) {
         {"text_conditioning_mode", "prefill|incremental", "Base voice cloning with x_vector_only_mode=true: prefill places the whole text in the prompt; incremental places its first token there and feeds the rest one token per generated frame, as Python generate_voice_clone does by default. Default prefill. Rejected for other prompts.", false, "prefill"},
         {"instruct", "string", "Optional natural-language voice or style instruction for VoiceDesign and CustomVoice variants; empty instructions are accepted.", false},
         {"voice_id", "aiden|dylan|eric|ono_anna|ryan|serena|sohee|uncle_fu|vivian", "Named preset speaker from the CustomVoice checkpoint. These are the official checkpoint's presets; available names are determined by the loaded checkpoint. Legacy speaker remains accepted.", false},
+        {"text_normalization", "bool", "Rewrite numbers, dates, money and units of the synthesis text as words with the shared text normalization of the request language. Needs a language with a pack; the text is unchanged when the language is auto or has none (Portuguese). The reference transcript is not touched. Default false.", false, "false"},
         {"text_chunk_size", "int", "Maximum UTF-8 codepoints per long-form text chunk; default 8192.", false, "8192", "1"},
     };
     out.session_options = {

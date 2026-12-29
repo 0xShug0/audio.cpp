@@ -126,6 +126,7 @@ struct JapaneseOptions {
 
 // Common entry point for built-in primary-language tags. It never substitutes
 // another language. Custom packs use the same Language/Frontend interface.
+bool has_language(std::string_view tag);
 Language make_language(std::string_view tag);
 
 Language english(EnglishOptions options = {});
