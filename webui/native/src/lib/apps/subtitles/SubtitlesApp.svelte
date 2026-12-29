@@ -113,6 +113,10 @@
     error = '';
     try {
       choices = await loadModelChoices();
+      // Subtitles need word times, which models leave off by default.
+      for (const choice of choices) {
+        if (supportsReturnTimestamps(choice)) choice.request.options.return_timestamps = true;
+      }
       if (asrModel && !choices.some((choice) => choice.id === asrModel!.id)) {
         asrModel = null;
       }
@@ -187,8 +191,10 @@
       signal.throwIfAborted();
 
       const options: Record<string, unknown> = { ...config.request.options };
-      if (supportsReturnTimestamps(config) && options.return_timestamps === undefined) {
-        options.return_timestamps = true;
+      if (supportsReturnTimestamps(config)) {
+        // Nemotron refuses word times for a translation: its text is not what was said.
+        if ((options.template_name ?? 'default') !== 'default') options.return_timestamps = false;
+        else if (options.return_timestamps === undefined) options.return_timestamps = true;
       }
 
       status = 'Transcribing...';

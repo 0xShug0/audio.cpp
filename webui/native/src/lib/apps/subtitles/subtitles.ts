@@ -52,7 +52,8 @@ export interface CueEditResult {
 }
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', '.ogv', '.avi']);
-const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+// Scripts written without spaces between words. Korean is not one of them.
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const NO_SPACE_BEFORE_RE = /^[,.;:!?%)}\]"'、。，．！？；：」』）］｝》】]/;
 const NO_SPACE_AFTER_RE = /[(\[{"'「『（［｛《【]$/;
 const SENTENCE_END_RE = /[.!?。！？…]$/;
@@ -165,6 +166,39 @@ function distributeSpanAcrossChunks(chunks: string[], start: number, end: number
   return cues;
 }
 
+// Word lists come without the spacing of the transcript, and some without its punctuation.
+// Takes both from the transcript for words that follow each other in it. Words without a
+// space set here are joined by joinSubtitleText.
+function followTranscript(words: Array<{ word: string; space?: string }>, transcript: string): void {
+  const onlyMarks = (text: string) => !/[\p{L}\p{N}]/u.test(text);
+  let position = 0;
+  let previous: { word: string } | undefined;
+  for (const w of words) {
+    const found = transcript.indexOf(w.word, position);
+    if (found < 0) {
+      previous = undefined;
+      continue;
+    }
+    const between = transcript.slice(position, found);
+    position = found + w.word.length;
+    if (w === words[0] && onlyMarks(between)) {
+      w.word = between.trimStart() + w.word;
+    } else if (previous && onlyMarks(between)) {
+      // Marks before the space belong to the previous word. An opening mark or a dash starts this one.
+      const [, before, after] = between.match(
+        /^(.*?)(\s+[\p{Pd}\p{Ps}\p{Pi}].*|\s+\S*|[\p{Ps}\p{Pi}]*)$/su)!;
+      previous.word += before;
+      w.word = after.trimStart() + w.word;
+      w.space = /^\s/.test(after) ? ' ' : '';
+      // Long Whisper transcripts have a space after every Chinese character. joinSubtitleText drops it.
+      if (w.space && /[^\x00-\x7f]$/.test(previous.word) && /^[^\x00-\x7f]/.test(w.word)) w.space = undefined;
+    }
+    previous = w;
+  }
+  const rest = transcript.slice(position);
+  if (previous && onlyMarks(rest)) previous.word += rest.trimEnd();
+}
+
 export function buildCuesFromTranscript(
   response: TranscriptDetailResponse,
   rawOptions: SubtitleBuildOptions,
@@ -182,8 +216,11 @@ export function buildCuesFromTranscript(
       .map((w) => ({
         word: w.word.trim(),
         start: roundMs(Math.max(0, w.start_sample) / sampleRate),
-        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate)
+        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate),
+        endsSentence: SENTENCE_END_RE.test(w.word.trim()),
+        space: undefined as string | undefined
       }));
+    followTranscript(validWords, (response.text || '').replace(/\s*\n\s*/g, ' '));
 
     if (validWords.length > 0) {
       const cues: SubtitleCue[] = [];
@@ -194,8 +231,12 @@ export function buildCuesFromTranscript(
       for (let i = 1; i < validWords.length; i += 1) {
         const w = validWords[i];
         const gap = w.start - currentEnd;
-        const candidate = joinSubtitleText(currentText, w.word);
-        const endsSentence = SENTENCE_END_RE.test(currentText) && currentText.length >= Math.floor(maxChars * 0.6);
+        const candidate = w.space === undefined
+          ? joinSubtitleText(currentText, w.word)
+          : currentText + w.space + w.word;
+        // A quote or bracket put back after the period does not hide the end of the sentence.
+        const endsSentence = (validWords[i - 1].endsSentence || SENTENCE_END_RE.test(currentText)) &&
+          currentText.length >= Math.floor(maxChars * 0.6);
 
         if (gap > maxGapSec || candidate.length > maxChars || endsSentence) {
           cues.push({

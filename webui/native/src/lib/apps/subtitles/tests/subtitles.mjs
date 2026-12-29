@@ -51,7 +51,54 @@ import {
   assert.equal(joinSubtitleText('你好', '世界'), '你好世界');
   assert.equal(joinSubtitleText('Hello', ','), 'Hello,');
   assert.equal(joinSubtitleText('Hello', 'world'), 'Hello world');
+  assert.equal(joinSubtitleText('안녕하세요', '여러분'), '안녕하세요 여러분');
   console.log('PASS CJK and punctuation text joining');
+}
+
+// 2b. Cues built from words keep the spacing and punctuation of the transcript.
+{
+  const cueText = (text, words, maxChars = 42) => buildCuesFromTranscript({
+    text,
+    sample_rate: 10,
+    words: words.map((word, i) => ({ word, start_sample: i, end_sample: i + 1 }))
+  }, { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text).join('|');
+  for (const [transcript, words] of [
+    ['오늘은 서울의 역사와', ['오늘은', '서울의', '역사와']],
+    ['สวัสดี ครับ', ['สวัส', 'ดี', 'ครับ']],
+    ['2024年，用GPU。', ['20', '24', '年', '用', 'G', 'PU']],
+    ['他说「你好」，走了。', ['他', '说', '你好', '走', '了']],
+    ['Well, well-known.', ['Well,', 'well', 'known']],
+    // Quotation marks and brackets missing from the words, on the words, and split off.
+    ['"Hello" world.', ['Hello', 'world.']],
+    ['He said "Hello world" twice.', ['He', 'said', 'Hello', 'world', 'twice.']],
+    ['He said "Hello world" twice.', ['He', 'said', '"Hello', 'world"', 'twice.']],
+    ['(note) next', ['note', 'next']],
+    ['«Привет» мир', ['Привет', 'мир']],
+    ['“Hello” world', ['Hello', 'world']],
+    ["rock 'n' roll", ['rock', 'n', 'roll']],
+    ["rock 'n' roll", ['rock', "'n'", 'roll']],
+    ["don't", ['don', 't']],
+    ['5" pipe', ['5', 'pipe']],
+    ['"A" "B"', ['A', 'B']],
+    ['"A" "B"', ['"A"', '"B"']],
+    ['¿Qué tal? ¡Bien!', ['Qué', 'tal', 'Bien']],
+    ['- Yes. - No!', ['Yes', 'No']],
+    ['Bonjour ! Oui.', ['Bonjour', 'Oui']]
+  ]) {
+    assert.equal(cueText(transcript, words), transcript);
+  }
+  // A mark put back after the period does not hide the end of the sentence.
+  assert.equal(cueText('"Hello world." Then', ['Hello', 'world.', 'Then'], 20), '"Hello world."|Then');
+  // Marks stay with their word when the cue ends between two words.
+  assert.equal(cueText('He said (loudly) no', ['He', 'said', 'loudly', 'no'], 8), 'He said|(loudly)|no');
+  assert.equal(cueText('他说「你好」', ['他', '说', '你好'], 5), '他说|「你好」');
+  // A line break in the transcript is a space.
+  assert.equal(cueText('Hello.\n-\nHi', ['Hello', 'Hi']), 'Hello. - Hi');
+  // Words that are not in the transcript are joined as if there were none.
+  assert.equal(cueText('Three cats', ['3', 'cats', 'sat']), '3 cats sat');
+  // Long Whisper transcripts have a space after every Chinese character.
+  assert.equal(cueText('你 好 世 界', ['你', '好', '世', '界']), '你好世界');
+  console.log('PASS word cues keep transcript spacing and punctuation');
 }
 
 // 3. Segment-level fallback splits overlong segments proportionally.
