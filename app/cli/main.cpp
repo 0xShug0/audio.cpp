@@ -504,10 +504,7 @@ void write_vad_chunks_output(
     }
     const int64_t audio_frames = static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels));
     const auto chunks = engine::audio::plan_vad_audio_chunks(result.speech_segments, audio_frames, options);
-    if (!path.parent_path().empty()) {
-        std::filesystem::create_directories(path.parent_path());
-    }
-    std::ofstream(path) << vad_chunks_to_json(chunks);
+    minitts::app::write_json_file(path, vad_chunks_to_json(chunks));
     status_out << "vad_chunks_out=" << path.string() << "\n";
 }
 
