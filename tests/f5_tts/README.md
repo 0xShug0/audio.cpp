@@ -33,9 +33,10 @@ require a DiT checkpoint. A small explicit vocabulary can exercise those
 formatting branches without model weights. Generated tensors remain outside the source tree.
 
 The tokenizer fixture uses explicit expected assembled strings for an empty
-reference, an ASCII-ended reference, an Arabic-ended reference and an unknown
-character/dialect: with dialect token and brackets for the vocabulary of Habibi
-Unified, plain text for every other one. Official `list_str_to_idx` produces the
+reference, an ASCII-ended reference, an Arabic-ended reference, an unknown
+character/dialect and curly quotes: with dialect token and brackets for the
+vocabulary of Habibi Unified, plain text for every other one, straight quotes for
+F5-TTS and its finetunes. Official `list_str_to_idx` produces the
 expected IDs. `f5_tts_prompt_test` (`ENGINE_BUILD_TESTS`) checks the same rules on
 small synthetic vocabularies, with LF and CRLF line ends.
 
