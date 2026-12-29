@@ -43,9 +43,50 @@
     ],
     "load": []
   },
-  "packages": [],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "wOvANAI/GigaEdge-Enhance-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "gigaedge_enhance_quality48_f32",
+      "display_name": "GigaEdge Enhance quality48 F32 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-quality48-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_enhance_hybrid48_f32",
+      "display_name": "GigaEdge Enhance hybrid48 F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-hybrid48-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_enhance_fast8_f32",
+      "display_name": "GigaEdge Enhance fast8 F32 GGUF",
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-Enhance-GGUF",
+      "files": [
+        "gigaedge-enhance-fast8-f32.gguf"
+      ]
+    }
+  ],
   "dependencies": [],
   "ui": {
+    "recommended_package": "gigaedge_enhance_quality48_f32",
     "tags": [
       "GGUF",
       "Stream"

@@ -2714,7 +2714,14 @@ No downloadable packages in the spec.
 
 GigaEdge Enhance speech denoising: 48 kHz discriminator quality48 and hybrid48 checkpoints, plus the 8 kHz fast8 narrowband checkpoint.
 
-No downloadable packages in the spec.
+<details>
+<summary>3 packages</summary>
+
+- **GigaEdge Enhance quality48 F32 GGUF** **(default)**: [`gigaedge-enhance-quality48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-quality48-f32.gguf)
+- **GigaEdge Enhance hybrid48 F32 GGUF**: [`gigaedge-enhance-hybrid48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-hybrid48-f32.gguf)
+- **GigaEdge Enhance fast8 F32 GGUF**: [`gigaedge-enhance-fast8-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-fast8-f32.gguf)
+
+</details>
 
 ### Haru (`haru`) - experimental
 

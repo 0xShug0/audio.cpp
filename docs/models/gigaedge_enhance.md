@@ -90,11 +90,23 @@ the quantized ONNX graph; the runtime retains activation Q/DQ and dynamic LSTM
 quantization emulation. ONNX Runtime AVX2 QGEMM uses saturating int16 pair products,
 so comparison with that CPU reference is tolerance-based as documented below.
 
+Published GGUF packages are in
+[wOvANAI/GigaEdge-Enhance-GGUF](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF).
+Install them through the model manager instead of converting locally:
+
+```bash
+python3 tools/model_manager_v2.py install gigaedge_enhance --models-root models
+python3 tools/model_manager_v2.py install gigaedge_enhance_hybrid48_f32 --models-root models
+python3 tools/model_manager_v2.py install gigaedge_enhance_fast8_f32 --models-root models
+```
+
+The packages unpack under `models/GigaEdge-Enhance-GGUF/`.
+
 ## Run
 
 ```bash
 audiocpp_cli --task s2s --family gigaedge_enhance \
-  --model gigaedge-enhance-quality48-f32.gguf \
+  --model models/GigaEdge-Enhance-GGUF/gigaedge-enhance-quality48-f32.gguf \
   --backend cpu --threads 4 --audio noisy.wav --out enhanced.wav --log
 ```
 
@@ -104,7 +116,7 @@ checkpoint rate (48 kHz or 8 kHz). For incremental processing add
 
 ```bash
 cat microphone.s16le | audiocpp_cli --task s2s --mode streaming --family gigaedge_enhance \
-  --model gigaedge-enhance-quality48-f32.gguf \
+  --model models/GigaEdge-Enhance-GGUF/gigaedge-enhance-quality48-f32.gguf \
   --backend cpu --threads 4 --audio - --input-format s16le \
   --input-rate 16000 --input-channels 1 --out enhanced.wav --log
 ```
@@ -129,11 +141,12 @@ The native CLI and the reference are compared on fixed synthetic fixtures by
 (RTX 4070 Ti, compute capability 8.9), passing `--backend cuda` gave max |Δ| 7.41e-7
 for `quality48` and 6.18e-7 for `hybrid48` on the 4800-sample fixture; `fast8`
 is rejected on CUDA because its CPU custom ops (`MAP_CUSTOM1`) are unsupported.
-On a local ROCm/HIP build for RX 6800 (`gfx1030`, with `GGML_HIP_HIPBLASLT=OFF`
-because the installed ROCm lacked gfx1030 hipBLASLt Tensile libraries), passing
-`--backend hip` gave offline and streaming max |Δ| 9.61e-7 for `quality48` and
-7.97e-7 for `hybrid48`; `fast8` is rejected on HIP for the same CPU custom op.
-HIP lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step` uses an
+On a local ROCm/HIP build for RX 6800 (`gfx1030`) and RX 5700 XT (`gfx1010`)
+with `GGML_HIP_HIPBLASLT=OFF` (the installed ROCm lacked gfx1030 hipBLASLt
+Tensile libraries, so rocBLAS is used), passing `--backend hip` and selecting
+either device gave offline and streaming max |Δ| at most 1.11e-6 for `quality48`
+and 8.87e-7 for `hybrid48`; `fast8` is rejected on HIP for the same CPU custom
+op. HIP lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step` uses an
 equivalent single-step sequence of standard elementwise GRU ops on that backend.
 Using the F32 GGUFs and one CPU thread:
 
@@ -177,7 +190,8 @@ environment is configured; TFLite remains outside the native runtime.
 CLI, HTTP server (`/v1/tasks/run`) and C API smoke passes were run for all three GGUF
 checkpoints. A 16 kHz stereo input with the shared-library SOXR dependency disabled fell
 back to the linear resampler and produced finite, correctly sized output at 48 kHz or
-8 kHz.
+8 kHz. All three published packages were installed into a temporary models root with
+`tools/model_manager_v2.py` and loaded with their embedded model specs.
 
 ## Known limits
 
@@ -195,7 +209,6 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   has no `GGML_OP_GRU_SCAN` dispatch. `fast8` uses CPU-only custom ops for half-to-even
   Q/DQ and dynamic uint8 LSTM quantization, so CUDA/HIP reject its graph; other backends
   are not validated.
-- No installable model-manager packages are published yet; conversion is local.
 - `s2s` only. Loudness, dynamics and AEC are not part of this model port.
 - `model_input_ctx_len` in the embedded config is limited to 0..64 hops; the supplied
   checkpoints use 0.

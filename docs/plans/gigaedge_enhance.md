@@ -163,7 +163,7 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     when an `ai-edge-litert` Python environment is configured; shipped 48 kHz ONNX vs
     TFLite on 4800 direct synthetic samples: quality48 max |Δ| 4.55e-7, hybrid48 3.21e-7.
     The Hub ships no fast8 TFLite export and the runtime has no TFLite dependency.
-- [ ] Phase 4 tests, docs and validation:
+- [x] Phase 4 tests, docs and validation:
   - Done: model docs, README/license rows, Python ONNX reference for all three checkpoints
     and native CLI parity checker with optional silent-hop mode.
   - Done: F32 quality48 and hybrid48 offline/streaming parity on a 4800-sample quantized fixture:
@@ -177,8 +177,11 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     and no-SOXR resampling fallback for quality48, hybrid48 and fast8.
   - Done: local CUDA build (RTX 4070 Ti, sm_89); quality48/hybrid48 offline+streaming parity
     max |Δ| 7.41e-7 / 6.18e-7, fast8 cleanly rejected on unsupported CPU custom op.
-  - Done: local ROCm/HIP build for RX 6800 (gfx1030, rocBLAS instead of unavailable
-    hipBLASLt gfx1030 Tensile libs); quality48/hybrid48 offline+streaming parity max
-    |Δ| 9.61e-7 / 7.97e-7, with an elementwise single-step GRU fallback for missing
-    GGML_OP_GRU_SCAN on HIP; fast8 cleanly rejected on MAP_CUSTOM1.
-  - Pending: publishing installable packages (no target repository/credentials configured).
+  - Done: local ROCm/HIP build for RX 6800 (gfx1030) and RX 5700 XT (gfx1010), using
+    rocBLAS instead of unavailable hipBLASLt gfx1030 Tensile libs; quality48/hybrid48
+    offline+streaming parity max |Δ| 1.11e-6 / 8.87e-7 (RX 6800 9.61e-7 / 7.97e-7),
+    with an elementwise single-step GRU fallback for missing GGML_OP_GRU_SCAN on HIP;
+    fast8 cleanly rejected on MAP_CUSTOM1.
+  - Done: published `wOvANAI/GigaEdge-Enhance-GGUF` with README/license and three F32
+    GGUF files; `package_defaults`/`packages` added to the model spec and all three
+    packages installed via `tools/model_manager_v2.py` with embedded-spec CLI loads.
