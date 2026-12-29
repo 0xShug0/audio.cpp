@@ -333,6 +333,14 @@ void test_linear_metal_q8_0_pair_lowering_opt_in() {
     using core::TensorShape;
     require(!modules::LinearConfig{}.metal_q8_0_pair_lowering,
             "Metal Q8_0 pair lowering must be opt-in");
+    {
+        const modules::LinearConfig positional{
+            32, 10, false, GGML_PREC_DEFAULT, false, false, false, false, true, true};
+        require(positional.vulkan_q4_0_f32_activation_lowering &&
+                positional.preserve_batch_dims &&
+                !positional.metal_q8_0_pair_lowering,
+                "metal_q8_0_pair_lowering must be appended to preserve positional LinearConfig init");
+    }
 
     const auto find_mul_mat = [](ggml_tensor * node) -> ggml_tensor * {
         while (node != nullptr && node->op != GGML_OP_MUL_MAT) {

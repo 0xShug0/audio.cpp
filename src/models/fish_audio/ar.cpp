@@ -1782,11 +1782,7 @@ private:
             const auto pair_projection_supported = [&](const ggml_tensor * weight) {
                 return weight && weight->type == GGML_TYPE_Q8_0 &&
                     !ggml_is_transposed(weight) &&
-                    core::supports_mul_mat_lowering(
-                        runtime_->backend(),
-                        GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR,
-                        weight->type,
-                        {weight->ne[0], weight->ne[1], GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS});
+                    core::supports_metal_q8_0_pair(runtime_->backend(), weight->ne[0], weight->ne[1]);
             };
             const bool pair_supported =
                 runtime_->backend_type() == core::BackendType::Metal &&
