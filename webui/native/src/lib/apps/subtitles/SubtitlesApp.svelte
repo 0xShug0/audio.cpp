@@ -65,6 +65,8 @@
   let timing: { wall_ms?: number; audio_duration_ms?: number; rtf?: number } = {};
 
   let cues: SubtitleCue[] = [];
+  let generatedCues = '';
+  let resegmentFocus: HTMLElement | null = null;
   let selectedIndex = -1;
   let playingCueIndex = -1;
   let playStopAt: number | null = null;
@@ -146,6 +148,7 @@
     timingSource = 'none';
     timing = {};
     cues = [];
+    generatedCues = '';
     error = '';
     status = '';
     if (file) {
@@ -215,6 +218,7 @@
       timing = data.timing || {};
       const built = buildCuesFromTranscript(data, { maxChars, maxGapSec }, mediaDuration);
       cues = built.cues;
+      generatedCues = JSON.stringify(cues);
       timingSource = built.source;
       selectedIndex = cues.length > 0 ? 0 : -1;
       status = cues.length > 0
@@ -233,10 +237,23 @@
     }
   }
 
-  function resegment() {
+  function rememberEditorFocus() {
+    const focused = document.activeElement;
+    resegmentFocus = focused instanceof HTMLElement && focused.closest('.cue-row') ? focused : null;
+  }
+
+  function resegment(event: MouseEvent) {
+    const previousFocus = event.detail > 0 ? resegmentFocus : null;
+    resegmentFocus = null;
     if (!lastResponse) return;
+    if (JSON.stringify(cues) !== generatedCues &&
+        !confirm('Reapply length and spacing? Your subtitle edits will be discarded.')) {
+      previousFocus?.focus({ preventScroll: true });
+      return;
+    }
     const built = buildCuesFromTranscript(lastResponse, { maxChars, maxGapSec }, mediaDuration);
     cues = built.cues;
+    generatedCues = JSON.stringify(cues);
     timingSource = built.source;
     selectedIndex = cues.length > 0 ? 0 : -1;
     playingCueIndex = -1;
@@ -526,7 +543,7 @@
         </div>
         {#if lastResponse}
           <div class="resegment-row">
-            <button type="button" disabled={busy} on:click={resegment}>
+            <button type="button" disabled={busy} on:mousedown={rememberEditorFocus} on:click={resegment}>
               <RefreshCw size={14} />Apply length & spacing to transcript
             </button>
           </div>

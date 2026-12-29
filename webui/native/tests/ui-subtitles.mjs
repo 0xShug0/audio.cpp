@@ -21,7 +21,7 @@ const words = [['Good', 8], ['evening.', 8.5], ['Welcome', 15], ['back.', 15.5]]
   .map(([word, start]) => ({ word, start_sample: start * 16000, end_sample: (start + 0.4) * 16000 }));
 const browser = await chromium.launch({ channel: process.env.UI_BROWSER_CHANNEL || 'chrome' });
 
-async function generate(id, configure = async () => {}) {
+async function generate(id, configure = async () => {}, inspect = async () => {}) {
   const model = models.find(entry => entry.id === id);
   assert.ok(model, id);
   const page = await browser.newPage();
@@ -58,6 +58,7 @@ async function generate(id, configure = async () => {}) {
     await page.locator('.cue-row').first().waitFor();
     const starts = await page.locator('.cue-row').evaluateAll(rows =>
       rows.map(row => row.querySelector('.time-input').value));
+    await inspect(page);
     return { options, starts, source: await page.locator('.metrics dd').first().innerText() };
   } finally {
     await page.close();
@@ -93,6 +94,69 @@ try {
 
   assert.equal('return_timestamps' in (await generate('moonshine-asr-tiny')).options, false);
   console.log('PASS models without the option are not sent it');
+
+  await generate('whisper-large-v3-turbo', undefined, async page => {
+    const apply = page.getByRole('button', { name: 'Apply length & spacing to transcript' });
+    const first = page.getByLabel('Subtitle 1 text');
+    const start = page.getByLabel('Start time for subtitle 1');
+    const spacing = page.getByLabel('Spacing time (seconds)');
+    const dialogs = [];
+    let accept = false;
+    page.on('dialog', async dialog => {
+      dialogs.push(dialog.message());
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+    });
+    async function exportSrt() {
+      const pending = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'SRT' }).click();
+      const download = await pending;
+      assert.equal(download.suggestedFilename(), 'speech.srt');
+      const chunks = [];
+      for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+      return Buffer.concat(chunks).toString('utf8');
+    }
+
+    const original = await exportSrt();
+    await spacing.fill('10');
+    await apply.click();
+    assert.equal(await page.locator('.cue-row').count(), 1);
+    await spacing.fill('0.7');
+    await apply.click();
+    assert.equal(dialogs.length, 0, 'Untouched cues should rebuild immediately');
+    assert.equal(await exportSrt(), original);
+    await first.fill('Good evening, corrected.');
+    await first.evaluate(el => el.setSelectionRange(5, 12));
+    await apply.click();
+    assert.equal(dialogs.length, 1, 'Corrected text should require confirmation');
+    assert.equal(await first.inputValue(), 'Good evening, corrected.');
+    assert.equal(await first.evaluate(el => document.activeElement === el), true);
+    assert.deepEqual(await first.evaluate(el => [el.selectionStart, el.selectionEnd]), [5, 12]);
+    assert.equal(await page.locator('.cue-row.selected textarea').inputValue(), 'Good evening, corrected.');
+    assert.equal(await exportSrt(), original.replace('Good evening.', 'Good evening, corrected.'));
+
+    accept = true;
+    await apply.click();
+    assert.equal(dialogs.length, 2);
+    assert.equal(await exportSrt(), original);
+    await apply.click();
+    assert.equal(dialogs.length, 2, 'Confirmed rebuild should clear the dirty state');
+
+    accept = false;
+    await start.fill('00:00:07.000');
+    await start.evaluate(el => el.setSelectionRange(3, 8));
+    await apply.click();
+    assert.equal(dialogs.length, 3, 'Retiming alone should require confirmation');
+    assert.equal(await start.inputValue(), '00:00:07.000');
+    assert.equal(await start.evaluate(el => document.activeElement === el), true);
+    assert.deepEqual(await start.evaluate(el => [el.selectionStart, el.selectionEnd]), [3, 8]);
+    assert.equal(await exportSrt(), original.replace('00:00:08,000', '00:00:07,000'));
+    accept = true;
+    await apply.click();
+    assert.equal(dialogs.length, 4);
+    assert.equal(await exportSrt(), original);
+  });
+  console.log('PASS reapplying subtitle settings protects manual edits and exports');
 } finally {
   await browser.close();
 }
