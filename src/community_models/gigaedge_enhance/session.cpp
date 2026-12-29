@@ -110,15 +110,10 @@ public:
         std::vector<float> enhanced_ri;
         if (config_.hybrid) {
             std::vector<float> ri(static_cast<size_t>(bins_) * 2);
-            std::vector<float> magnitude(static_cast<size_t>(bins_));
             for (size_t f = 0; f < static_cast<size_t>(bins_); ++f) {
-                const float re = spectrum_[f].real();
-                const float im = spectrum_[f].imag();
-                ri[f * 2] = re;
-                ri[f * 2 + 1] = im;
-                magnitude[f] = std::sqrt(re * re + im * im);
+                ri[f * 2] = spectrum_[f].real();
+                ri[f * 2 + 1] = spectrum_[f].imag();
             }
-            network_.initialize_first_frame(magnitude, static_cast<int>(bins_));
             enhanced_ri = network_.run_complex(ri);
             std::vector<std::complex<float>> enhanced(static_cast<size_t>(bins_));
             for (size_t f = 0; f < static_cast<size_t>(bins_); ++f)
@@ -130,7 +125,6 @@ public:
         for (size_t f = 0; f < static_cast<size_t>(bins_); ++f)
             magnitude[f] = std::sqrt(spectrum_[f].real() * spectrum_[f].real() +
                                      spectrum_[f].imag() * spectrum_[f].imag());
-        network_.initialize_first_frame(magnitude, static_cast<int>(bins_));
         const auto mask = network_.run_magnitude(magnitude);
         std::vector<std::complex<float>> enhanced(static_cast<size_t>(bins_));
         for (size_t f = 0; f < static_cast<size_t>(bins_); ++f) {

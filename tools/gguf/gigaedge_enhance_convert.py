@@ -4,7 +4,8 @@
 The 48 kHz ONNX export stores GRU parameters in anonymous Constant nodes.  The
 exporter also permutes their gates from PyTorch/ggml order [reset, update, new]
 to ONNX order [update, reset, new].  This converter evaluates that small constant
-subgraph, restores the ggml order, and keeps the two GRU biases separate.  The
+subgraph, restores the ggml order, normalizes GRU/LSTM tensor names for shared
+framework bindings, and keeps the two GRU biases separate.  The
 fast8 branch dequantizes its quantized convolution/LSTM/projection parameters
 and retains activation Q/DQ and topology metadata.
 
@@ -321,7 +322,7 @@ def _from_onnx_gates(value: np.ndarray, hidden: int) -> np.ndarray:
     return np.concatenate((value[hidden:2 * hidden], value[:hidden], value[2 * hidden:]), axis=0)
 
 
-def _gru_prefix(node, generative_index: int) -> str:
+def _gru_binding(node, generative_index: int) -> tuple[str, int]:
     path = node.name.strip("/")
     if path.startswith("discriminative/"):
         path = path[len("discriminative/"):]
@@ -335,7 +336,7 @@ def _gru_prefix(node, generative_index: int) -> str:
             if not match:
                 raise ValueError(f"unrecognized fb_model GRU node {node.name}")
             layer = int(match.group(1))
-        return f"fb_model.gru_{layer}"
+        return "fb_model.gru", layer
     if path.startswith("generative/"):
         leaf = parts[-1]
         if leaf == "GRU":
@@ -347,7 +348,7 @@ def _gru_prefix(node, generative_index: int) -> str:
             ordinal = int(match.group(1))
         if ordinal not in (0, 1) or generative_index != ordinal:
             raise ValueError(f"unexpected generative GRU order at {node.name}")
-        return f"generative.blocks.{1 + 2 * ordinal}.gru"
+        return f"generative.blocks.{1 + 2 * ordinal}.gru", 0
     raise ValueError(f"unrecognized GRU node {node.name}")
 
 
@@ -421,7 +422,8 @@ def _extract_grus(graph: GraphWeights, tensors: dict, manifest: dict):
         else:
             generative_index = generative_count
             generative_count += 1
-        prefix = _gru_prefix(node, generative_index)
+        prefix, layer = _gru_binding(node, generative_index)
+        suffix = f"_l{layer}"
         sources = graph.packed_sources(sources_ih | sources_hh | sources_b)
         used.update(sources)
         fields = (
@@ -435,11 +437,11 @@ def _extract_grus(graph: GraphWeights, tensors: dict, manifest: dict):
             source_names = ",".join(sorted(packed)) or "ONNX GRU input"
             source_shape = graph.constant_arrays[sorted(packed)[0]].shape if packed else value.shape
             _add_tensor(
-                tensors, manifest, f"{prefix}.{field}", value, source_names, source_shape,
-                "onnx[z,r,n] -> ggml[r,z,n]; separate GRU biases",
+                tensors, manifest, f"{prefix}.{field}{suffix}", value, source_names, source_shape,
+                "onnx[z,r,n] -> ggml[r,z,n]; framework binding name; separate GRU biases",
             )
-        info.append({"prefix": prefix, "hidden": hidden, "input_size": weight_ih.shape[1],
-                     "node": node.name, "sources": sorted(sources)})
+        info.append({"prefix": prefix, "layer": layer, "hidden": hidden,
+                     "input_size": weight_ih.shape[1], "node": node.name, "sources": sorted(sources)})
     if fb_count != 2:
         raise ValueError(f"expected two fb_model GRUs, found {fb_count}")
     if generative_count not in (0, 2):
@@ -795,7 +797,8 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
             raise ValueError(f"LSTM scale/zero-point shape mismatch at {node.name}")
         if np.any(values[w_zp_name]) or np.any(values[r_zp_name]):
             raise ValueError(f"signed fast8 LSTM weights must have zero zero-points at {node.name}")
-        prefix = f"fb_model.lstm_{index}"
+        prefix = "fb_model.lstm"
+        suffix = f"_l{index}"
         weight_ih = _fast8_gate_order(w[0].T, hidden)
         weight_hh = _fast8_gate_order(r[0].T, hidden)
         combined_bias = values[b_name]
@@ -803,17 +806,17 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
             raise ValueError(f"unexpected fast8 LSTM bias shape at {node.name}")
         bias_ih = _fast8_gate_order(combined_bias[0, :4 * hidden], hidden)
         bias_hh = _fast8_gate_order(combined_bias[0, 4 * hidden:], hidden)
-        add(f"{prefix}.weight_ih", weight_ih, w_q_name,
-            "dequantize [direction,input,4H], transpose, reorder [i,o,f,c] -> [i,f,c,o]")
-        add(f"{prefix}.weight_hh", weight_hh, r_q_name,
-            "dequantize [direction,hidden,4H], transpose, reorder [i,o,f,c] -> [i,f,c,o]")
-        add(f"{prefix}.bias_ih", bias_ih, b_name,
+        add(f"{prefix}.weight_ih{suffix}", weight_ih, w_q_name,
+            "dequantize [direction,input,4H], transpose, reorder [i,o,f,c] -> [i,f,c,o]; framework binding name")
+        add(f"{prefix}.weight_hh{suffix}", weight_hh, r_q_name,
+            "dequantize [direction,hidden,4H], transpose, reorder [i,o,f,c] -> [i,f,c,o]; framework binding name")
+        add(f"{prefix}.bias_ih{suffix}", bias_ih, b_name,
             "split W bias; reorder [i,o,f,c] -> [i,f,c,o]")
-        add(f"{prefix}.bias_hh", bias_hh, b_name,
+        add(f"{prefix}.bias_hh{suffix}", bias_hh, b_name,
             "split R bias; reorder [i,o,f,c] -> [i,f,c,o]")
         use(w_q_name, r_q_name, b_name, w_scale_name, w_zp_name, r_scale_name, r_zp_name)
         lstm_info.append({
-            "name": prefix,
+            "name": f"{prefix}_l{index}",
             "source_node": node.name,
             "input_size": int(w.shape[1]),
             "hidden_size": hidden,

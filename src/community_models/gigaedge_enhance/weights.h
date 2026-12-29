@@ -38,9 +38,6 @@ struct PrefixWeights {
     SnrEmbeddingWeights snr_sb;
     modules::LinearWeights fb_film;
     modules::LinearWeights sb_film;
-    std::vector<float> mel_scale_values;
-    std::vector<float> fb_norm_gamma_values;
-    std::vector<float> fb_norm_beta_values;
 };
 
 struct FbModelWeights {

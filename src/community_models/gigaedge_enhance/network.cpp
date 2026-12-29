@@ -187,22 +187,6 @@ public:
 
     void clear_states() { graph_.clear_persistent(); }
 
-    void initialize_prefix_states(const std::vector<float> & noise_psd) {
-        const auto mel_bins = config_.num_mels;
-        const auto set = [&](const TensorValue & target, const std::vector<float> & values) {
-            if (!target.valid() || target.shape.num_elements() != mel_bins) {
-                throw std::runtime_error("GigaEdge Enhance state initialization mismatch");
-            }
-            ggml_backend_tensor_set(target.tensor, values.data(), 0, values.size() * sizeof(float));
-        };
-        std::vector<float> prev_gamma(static_cast<size_t>(mel_bins), 1.0f);
-        set(states_.fb_snr_noise_psd, noise_psd);
-        set(states_.sb_snr_noise_psd, noise_psd);
-        set(states_.fb_snr_prev_gamma, prev_gamma);
-        set(states_.sb_snr_prev_gamma, prev_gamma);
-        ggml_backend_synchronize(execution_.backend());
-    }
-
     std::vector<float> run_quality(const std::vector<float> & magnitude) {
         if (prefix_only_) throw std::runtime_error("GigaEdge Enhance prefix graph has no full output");
         return run_frame(magnitude, static_cast<size_t>(config_.num_freqs), "magnitude");
@@ -481,10 +465,11 @@ private:
         const auto batch = input.shape.prefix_elements();
         const TensorShape hidden_shape = shape2(batch, hidden);
         const auto projected = linear(input, weights.input);
-        // No shared GRU cell module exists; HIP/Vulkan lack GGML_OP_GRU_SCAN,
+        // No shared GRU cell module exists; HIP/Vulkan/Metal lack GGML_OP_GRU_SCAN,
         // so express the single-step reset-after cell with elementwise ops there.
         if (execution_.backend_type() == core::BackendType::Hip ||
-            execution_.backend_type() == core::BackendType::Vulkan) {
+            execution_.backend_type() == core::BackendType::Vulkan ||
+            execution_.backend_type() == core::BackendType::Metal) {
             auto input_gates = reshape(projected, shape2(batch, 3 * hidden));
             const auto recurrent = linear(hidden_state, weights.recurrent);
             auto reset_gate = sigmoid_value(add(
@@ -796,12 +781,10 @@ public:
     NetworkWeights weights;
     std::unique_ptr<Graph> graph;
     std::unique_ptr<RknnQuality48Network> rknn;
-    bool initialized = false;
 
     void reset() {
         graph->clear_states();
         if (rknn) rknn->reset();
-        initialized = false;
     }
 
     std::vector<float> run_magnitude(const std::vector<float> & magnitude) {
@@ -815,26 +798,6 @@ public:
     std::vector<float> run_complex(const std::vector<float> & noisy_ri) {
         if (rknn) throw std::runtime_error("GigaEdge Enhance RKNN supports only quality48");
         return graph->run_hybrid(noisy_ri);
-    }
-
-    void initialize_first_frame(const std::vector<float> & magnitude) {
-        if (config.fast8 || initialized) return;
-        if (magnitude.size() != static_cast<size_t>(config.num_freqs))
-            throw std::runtime_error("GigaEdge Enhance first-frame magnitude size mismatch");
-        std::vector<float> px0(static_cast<size_t>(config.num_mels), kEps);
-        const auto & prefix = weights.prefix;
-        for (int64_t m = 0; m < config.num_mels; ++m) {
-            double value = 0.0;
-            const auto base = static_cast<size_t>(m) * static_cast<size_t>(config.num_freqs);
-            for (int64_t f = 0; f < config.num_freqs; ++f)
-                value += static_cast<double>(prefix.mel_scale_values[base + static_cast<size_t>(f)]) * magnitude[f];
-            const float normalized = static_cast<float>(value) *
-                prefix.fb_norm_gamma_values[static_cast<size_t>(m)] +
-                prefix.fb_norm_beta_values[static_cast<size_t>(m)];
-            px0[static_cast<size_t>(m)] = std::max(normalized * normalized, kEps);
-        }
-        graph->initialize_prefix_states(px0);
-        initialized = true;
     }
 };
 
@@ -853,11 +816,6 @@ Network::~Network() = default;
 const Config & Network::config() const { return impl_->config; }
 
 void Network::reset() { impl_->reset(); }
-
-void Network::initialize_first_frame(const std::vector<float> & magnitude, int num_freqs) {
-    (void)num_freqs;
-    impl_->initialize_first_frame(magnitude);
-}
 
 std::vector<float> Network::run_magnitude(const std::vector<float> & magnitude) {
     return impl_->run_magnitude(magnitude);

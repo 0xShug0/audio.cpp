@@ -199,12 +199,10 @@ class EnhanceReference:
         if model_bins != self.num_bins:
             raise ValueError(f"model has {model_bins} bins, config requires {self.num_bins}")
 
-        # fast8 has only LSTM h/c and two convolution histories, all zero-initialized.
-        # The 48 kHz models additionally use the SNR sentinel/gamma initial values.
-        initial_values = (0.0, 0.0, 0.0, 0.0) if self.fast8 else (0.0, -1.0, 1.0, -1.0, 1.0, 0.0, 0.0)
+        # All recurrent, convolution and SNR states are zero-initialized like the SDK runner.
         self.states = [
-            np.full(self._concrete_shape(item.shape), value, dtype=np.float32)
-            for item, value in zip(self.session.get_inputs()[1:], initial_values)
+            np.zeros(self._concrete_shape(item.shape), dtype=np.float32)
+            for item in self.session.get_inputs()[1:]
         ]
         if self.model_type == HYBRID:
             self.states.append(

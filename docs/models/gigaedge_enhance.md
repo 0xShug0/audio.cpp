@@ -80,10 +80,11 @@ python tools/gguf/gigaedge_enhance_convert.py \
 ```
 
 The converter needs `numpy`, `onnx` and `safetensors`. It restores the GRU gate order from
-the ONNX export, splits `b_ih`/`b_hh`, validates all learnable tensors, and embeds the
-architecture metadata and model spec in the GGUF. For `fast8` it dequantizes the INT8
-convolution, projection and LSTM weights and bias integers to F32, preserves every input
-and output scale/zero point, reorders LSTM gates from ONNX `[i,o,f,c]` to ggml
+the ONNX export, splits `b_ih`/`b_hh`, normalizes GRU/LSTM tensor names to the framework
+binding names (`weight_ih_lN`, `weight_hh_lN`, etc.), validates all learnable tensors, and
+embeds the architecture metadata and model spec in the GGUF. For `fast8` it dequantizes
+the INT8 convolution, projection and LSTM weights and bias integers to F32, preserves every
+input and output scale/zero point, reorders LSTM gates from ONNX `[i,o,f,c]` to ggml
 `[i,f,c,o]`, and records the convolution, projection and dynamic-LSTM quantization
 contract in `config.json`. Dequantized weights alone are not numerically equivalent to
 the quantized ONNX graph; the runtime retains activation Q/DQ and dynamic LSTM
@@ -163,32 +164,34 @@ python3 tools/rknn/prepare_gigaedge_enhance_rknn.py \
 ```
 
 The tool validates the quality48 topology, strict-maps the ONNX weights into the
-streaming PyTorch model (full-model and trimmed checks within `1e-4`), exports only the
-suffix, rejects unsupported operators/custom domains, and builds with
-`do_quantization=False`. `--skip-rknn` stops after ONNX export/checks. The converter needs
-Python >= 3.10 because it imports the training streaming model modules. The runtime
-enforces the shipped quality48 topology (`fb_hidden_size=256`) and exact engine I/O
-shapes/types; use the engine with the matching checkpoint weights.
+streaming PyTorch model (full-model and trimmed checks within `1e-4`, with a `1e-6`
+relative allowance for large SNR gamma states), exports only the suffix, rejects
+unsupported operators/custom domains, and builds with `do_quantization=False`.
+`--skip-rknn` stops after ONNX export/checks. The converter needs Python >= 3.10
+because it imports the training streaming model modules. The runtime enforces the
+shipped quality48 topology (`fb_hidden_size=256`) and exact engine I/O shapes/types;
+use the engine with the matching checkpoint weights.
 
 On an Orange Pi 5 Plus (RK3588, librknnrt 2.3.2, RKNPU driver 0.9.8, 1000 MHz OPP),
-offline and streaming outputs are identical and finite. Against the FP32 ONNX reference
-with one thread:
+offline and streaming outputs are identical and finite. Against the FP32 CPU/reference
+path with four threads:
 
 | Fixture | Max abs difference | RMSE | Correlation |
 |---|---|---|---|
-| 4800 samples, 48 kHz | 7.93e-4 | 1.90e-4 | 0.999894856 |
-| 5 s, 48 kHz synthetic | 6.91e-4 | 8.09e-5 | 0.996307740 |
-| quiet tones, 5 s | 3.12e-4 | 3.55e-5 | 0.971532434 |
-| loud tones, 5 s | 2.84e-3 | 1.86e-4 | 0.996354816 |
-| random noise, 5 s | 7.37e-3 | 5.14e-4 | 0.999990377 |
-| tones, 30 s | 1.66e-3 | 9.75e-5 | 0.970929548 |
+| 4800 samples, 48 kHz | 2.79e-4 | 1.22e-4 | 0.999918919 |
+| 5 s, 48 kHz synthetic | 9.95e-4 | 8.55e-5 | 0.994409598 |
+| quiet tones, 5 s | 2.14e-5 | 3.00e-6 | 0.999713645 |
+| loud tones, 5 s | 9.94e-3 | 2.33e-4 | 0.990061779 |
+| random noise, 5 s | 7.83e-3 | 8.83e-4 | 0.999972307 |
+| tones, 30 s | 7.45e-4 | 1.24e-4 | 0.940192586 |
+| silence, 5 s | 0 | 0 | 1.0 |
 
 The parity checker uses `--tolerance 1e-2` and optional `--session-option` forwarding for
 this path. The residual is FP16 recurrent state/accumulation drift, not an exact FP32
-match; the stress fixtures above set the margin for the `1e-2` gate. If an inference error
-occurs during a stream, the session marks that stream failed and resets its processor and
-RKNN states; restart/reset it before reuse. Median of three complete CLI runs on the 5 s
-fixture with `--threads 4`:
+match; the loud-tones fixture at `9.94e-3` is the closest stress case to the `1e-2` gate.
+If an inference error occurs during a stream, the session marks that stream failed and
+resets its processor and RKNN states; restart/reset it before reuse. Median of three
+complete CLI runs on the 5 s fixture with `--threads 4`:
 
 | Path | Wall | CPU user + sys |
 |---|---|---|
@@ -212,29 +215,23 @@ documents the arrays and invocation.
 
 The native CLI and the reference are compared on fixed synthetic fixtures by
 `tests/gigaedge_enhance/check_native_parity.py`. On a local CUDA build
-(RTX 4070 Ti, compute capability 8.9), passing `--backend cuda` gave max |Δ| 7.41e-7
-for `quality48` and 6.18e-7 for `hybrid48` on the 4800-sample fixture; `fast8`
+(RTX 4070 Ti, compute capability 8.9), passing `--backend cuda` gave max |Δ| 4.80e-7
+for `quality48` and 4.68e-7 for `hybrid48` on the 4800-sample fixture; `fast8`
 is rejected on CUDA because its CPU custom ops (`MAP_CUSTOM1`) are unsupported.
-On a local ROCm/HIP build for RX 6800 (`gfx1030`) and RX 5700 XT (`gfx1010`)
-with `GGML_HIP_HIPBLASLT=OFF` (the installed ROCm lacked gfx1030 hipBLASLt
-Tensile libraries, so rocBLAS is used), passing `--backend hip` and selecting
-either device gave offline and streaming max |Δ| at most 1.11e-6 for `quality48`
-and 8.87e-7 for `hybrid48`; `fast8` is rejected on HIP for the same CPU custom
-op. HIP lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step` uses an
-equivalent single-step sequence of standard elementwise GRU ops on that backend.
-On a Vulkan build (Mesa RADV) for RX 6800 (`RADV NAVI21`) and RX 5700 XT
-(`RADV NAVI10`), passing `--backend vulkan` and selecting either device gave offline
-and streaming max |Δ| 6.69e-5 / 4.69e-5 on RX 6800 and 8.88e-5 / 5.92e-5 on
-RX 5700 XT for `quality48`/`hybrid48`; `fast8` is rejected on Vulkan for the same
-CPU custom op. Vulkan lacks the `GGML_OP_GRU_SCAN` dispatch, so the 48 kHz `gru_step`
-uses the same equivalent elementwise GRU fallback as HIP. The Vulkan residual is larger than CUDA/HIP,
-is deterministic across runs, and offline and streaming outputs agree.
+A local ROCm/HIP build for RX 6800 (`gfx1030`) and RX 5700 XT (`gfx1010`)
+with `GGML_HIP_HIPBLASLT=OFF` validated the equivalent single-step GRU fallback and
+rejected `fast8` on the same CPU custom op; HIP lacks `GGML_OP_GRU_SCAN`. A Vulkan
+build (Mesa RADV) for RX 6800 (`RADV NAVI21`) and RX 5700 XT (`RADV NAVI10`) validated
+the same elementwise fallback; the Vulkan residual is larger than CUDA/HIP, is deterministic
+across runs, and offline and streaming outputs agree. Those HIP/Vulkan runs were recorded
+before the final SDK-aligned zero SNR initialization; the shared graph and fallback paths are
+otherwise unchanged, while CUDA, CPU and RKNN results below use zero initialization.
 Using the F32 GGUFs and one CPU thread:
 
 | Model | Input | Max abs difference | RMSE | Correlation |
 |---|---|---|---|---|
-| `quality48` offline / streaming | 4800 samples, 48 kHz | 1.12e-6 | 1.76e-7 | 1.0 |
-| `hybrid48` offline / streaming | 4800 samples, 48 kHz | 9.46e-7 | 1.02e-7 | 1.0 |
+| `quality48` offline / streaming | 4800 samples, 48 kHz | 4.78e-7 | 1.22e-7 | 1.0 |
+| `hybrid48` offline / streaming | 4800 samples, 48 kHz | 4.47e-7 | 6.84e-8 | 1.0 |
 | `fast8` offline / streaming | 8000 samples, 8 kHz, two silent hops | 0.0100436034 | 0.00165187928 | 0.992439633670 |
 
 The 48 kHz residual is FP32 FFT rounding and matmul summation order. `fast8` additionally
@@ -254,17 +251,17 @@ checked; offline and streaming output lengths and samples match, with 16 kHz res
 matching bit-for-bit in F32.
 
 The implementation was also checked with a temporary `model_input_ctx_len` of 1: both
-offline and streaming match the reference after dropping `ctx + 1` warm-up hops. The
-`quality48` graph state starts at the ONNX sentinel values (noise PSD replaced from the
-first mel frame, previous gamma 1) and all states are reset between requests. A C++
-concurrency test creates two offline sessions from one loaded model in parallel and
-checks finite, identical output for quality48, hybrid48 and `fast8` checkpoints; malformed
-GGUFs with context length above 64, an unsupported generator topology or a reversed
-`fast8` branch order are rejected before graph construction; the converter validates the
-complete exporter graph topology digest and RNN attributes, and rejects mismatched
-activation Q/DQ parameters and swapped history-buffer slices. The optional
+offline and streaming match the reference after dropping `ctx + 1` warm-up hops. All
+recurrent, convolution, SNR and stage-2 states start at zero like the SDK ONNX/TFLite
+runner, and all persistent states are reset between requests. A C++ concurrency test
+creates two offline sessions from one loaded model in parallel and checks finite, identical
+output for quality48, hybrid48 and `fast8` checkpoints; malformed GGUFs with context length
+above 64, an unsupported generator topology or a reversed `fast8` branch order are rejected
+before graph construction; the converter validates the complete exporter graph topology
+digest and RNN attributes, normalizes GRU/LSTM names for shared framework bindings, and
+rejects mismatched activation Q/DQ parameters and swapped history-buffer slices. The optional
 `check_tflite_parity.py` script compares the shipped 48 kHz ONNX and TFLite exports on
-4800 direct synthetic samples: max |Δ| 4.55e-7 for `quality48` and 3.21e-7 for `hybrid48`.
+4800 direct synthetic samples: max |Δ| 3.05e-7 for `quality48` and 2.90e-7 for `hybrid48`.
 It can be registered as `gigaedge_enhance_tflite_parity` when an `ai-edge-litert` Python
 environment is configured; TFLite remains outside the native runtime.
 
@@ -272,8 +269,9 @@ CLI, HTTP server (`/v1/tasks/run`) and C API smoke passes were run for all three
 checkpoints. A 16 kHz stereo input resampled to 48 kHz matches between offline and
 streaming output and matches bit-for-bit in F32. All four published packages were
 installed into a temporary models root with `tools/model_manager_v2.py` and loaded with
-their embedded model specs; the three GGUF packages were regenerated after removing the
-redundant `weight_type` option.
+their embedded model specs. The three GGUF packages were regenerated with normalized
+framework GRU/LSTM names and the current model spec after removing
+`gigaedge_enhance.weight_type`.
 
 ## Known limits
 

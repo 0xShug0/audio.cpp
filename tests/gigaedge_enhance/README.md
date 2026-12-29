@@ -74,11 +74,9 @@ inserts silent hops in the middle of a synthetic signal to exercise the
 `skip_zeroed_chunks` bypass. `--backend cuda`, `--backend hip` or `--backend vulkan`
 selects the matching GPU build for `quality48`/`hybrid48`; `fast8` is intentionally
 rejected there because its quantized CPU custom ops are not available on CUDA/HIP/Vulkan.
-On a Vulkan build (Mesa RADV) for RX 6800 (RADV NAVI21) and RX 5700 XT (RADV NAVI10),
-passing `--backend vulkan` and selecting either device gave offline/streaming max |Δ|
-6.69e-5 / 4.69e-5 on RX 6800 and 8.88e-5 / 5.92e-5 on RX 5700 XT for
-`quality48`/`hybrid48`; Vulkan lacks `GGML_OP_GRU_SCAN` and uses the same equivalent
-elementwise GRU fallback as HIP. The native
+An earlier Vulkan build (Mesa RADV) for RX 6800 (RADV NAVI21) and RX 5700 XT
+(RADV NAVI10) validated the same equivalent elementwise GRU fallback; those parity
+figures predate the final zero-initialized SNR state alignment. The native
 streaming session returns delay-compensated audio trimmed to the input length;
 the NPZ `streaming` and `streaming_tail` arrays retain the raw SDK call output for
 inspection.
@@ -106,10 +104,10 @@ Run all checks with `ctest --test-dir build -R gigaedge_enhance`.
 The optional RK3588 RKNN path for `quality48` can be checked through the same script by
 passing the execution plan as a session option; the engine is compiled by
 `tools/rknn/prepare_gigaedge_enhance_rknn.py` and the tool's strict ONNX-weight/self-checks
-run during conversion (Python >= 3.10). On an Orange Pi 5 Plus the 4800-sample fixture gave max |Δ| 7.93e-4,
-RMSE 1.90e-4, correlation 0.999894856 (offline/streaming), and a 5 s fixture gave max |Δ|
-6.91e-4, RMSE 8.09e-5, correlation 0.996307740; stress fixtures gave up to max |Δ|
-7.37e-3 (random noise 5 s), so use tolerance `1e-2`:
+run during conversion (Python >= 3.10). On an Orange Pi 5 Plus the 4800-sample fixture gave max |Δ| 2.79e-4,
+RMSE 1.22e-4, correlation 0.999918919 (offline/streaming), and a 5 s fixture gave max |Δ|
+9.95e-4, RMSE 8.55e-5, correlation 0.994409598; stress fixtures gave up to max |Δ|
+9.94e-3 (loud tones 5 s), so use tolerance `1e-2`:
 
 ```bash
 python3 tests/gigaedge_enhance/check_native_parity.py \
@@ -157,15 +155,13 @@ the supplied configurations). The 48 kHz discriminative output is decompressed
 as a complex cIRM mask, capped to unit magnitude, and multiplied with the input
 spectrum; `fast8` decompresses the mask and applies only its magnitude capped at
 one; hybrid output is already an enhanced complex spectrum and bypasses mask
-application. Initial GRU, convolution, and stage-2 states are zero; SNR noise
-PSD states start at -1, and previous-gamma states start at +1 (the equivalent
-of the graph's -1 sentinel replacement). For `fast8`, all-zero input hops bypass
-inference without updating recurrent or history state unless the final flush
-disables the shortcut.
+application. All recurrent, convolution, SNR and stage-2 states are zero-initialized like
+the SDK ONNX/TFLite runner. For `fast8`, all-zero input hops bypass inference without
+updating recurrent or history state unless the final flush disables the shortcut.
 
 The native F32 GGUFs were compared against this reference on a 4800-sample
-quantized two-tone WAV: `quality48` max |Δ| 1.12e-6, RMSE 1.76e-7; `hybrid48`
-max |Δ| 9.46e-7, RMSE 1.02e-7, in both offline and streaming modes. Earlier
+quantized two-tone WAV: `quality48` max |Δ| 4.78e-7, RMSE 1.22e-7; `hybrid48`
+max |Δ| 4.47e-7, RMSE 6.84e-8, in both offline and streaming modes. Earlier
 off-by-one first-frame bugs and the SDK's double-precision Hann/trig window
 coefficients were corrected before that run. For `fast8` the reference uses
 the exported ONNX graph's DynamicQuantizeLSTM and QLinearConv kernels; native

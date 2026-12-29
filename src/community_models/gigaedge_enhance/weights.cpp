@@ -12,7 +12,6 @@ namespace binding = modules::binding;
 constexpr auto kF32 = assets::TensorStorageType::F32;
 
 core::TensorShape shape1(int64_t a) { return core::TensorShape::from_dims({a}); }
-core::TensorShape shape2(int64_t a, int64_t b) { return core::TensorShape::from_dims({a, b}); }
 core::TensorShape shape3(int64_t a, int64_t b, int64_t c) { return core::TensorShape::from_dims({a, b, c}); }
 
 modules::LinearWeights linear_from_source(core::BackendWeightStore & store,
@@ -22,36 +21,6 @@ modules::LinearWeights linear_from_source(core::BackendWeightStore & store,
                                           int64_t in_features,
                                           bool use_bias = true) {
     return binding::linear_from_source(store, source, prefix, kF32, out_features, in_features, use_bias);
-}
-
-modules::GRUCellWeights gru_cell_from_source(core::BackendWeightStore & store,
-                                             const assets::TensorSource & source,
-                                             const std::string & prefix,
-                                             int64_t input_size,
-                                             int64_t hidden_size) {
-    modules::GRUCellWeights out;
-    const int64_t gates = 3 * hidden_size;
-    out.input.weight = store.load_tensor(source, prefix + ".weight_ih", kF32, {gates, input_size});
-    out.input.bias = store.load_f32_tensor(source, prefix + ".bias_ih", {gates});
-    out.recurrent.weight = store.load_tensor(source, prefix + ".weight_hh", kF32, {gates, hidden_size});
-    out.recurrent.bias = store.load_f32_tensor(source, prefix + ".bias_hh", {gates});
-    out.input_size = input_size;
-    out.hidden_size = hidden_size;
-    return out;
-}
-
-modules::LSTMCellWeights lstm_cell_from_source(core::BackendWeightStore & store,
-                                               const assets::TensorSource & source,
-                                               const std::string & prefix,
-                                               int64_t input_size,
-                                               int64_t hidden_size) {
-    const int64_t gates = 4 * hidden_size;
-    return {
-        store.load_tensor(source, prefix + ".weight_ih", kF32, {gates, input_size}),
-        store.load_tensor(source, prefix + ".weight_hh", kF32, {gates, hidden_size}),
-        store.load_f32_tensor(source, prefix + ".bias_ih", {gates}),
-        store.load_f32_tensor(source, prefix + ".bias_hh", {gates}),
-    };
 }
 
 modules::Conv1dWeights pointwise_conv_from_source(core::BackendWeightStore & store,
@@ -94,14 +63,11 @@ PrefixWeights load_prefix_weights(core::BackendWeightStore & store,
         throw std::runtime_error("GigaEdge Enhance invalid prefix dimensions");
     }
     PrefixWeights out;
-    out.mel_scale_values = source.require_f32("mel_scale.fb", {mel_bins, freqs});
-    out.mel_scale = {store.make_f32(shape2(mel_bins, freqs), out.mel_scale_values), std::nullopt};
-    const auto gamma = source.require_f32("fb_norm.gamma", {1, mel_bins, 1});
-    const auto beta = source.require_f32("fb_norm.beta", {1, mel_bins, 1});
-    out.fb_norm_gamma = store.make_f32(shape1(mel_bins), gamma);
-    out.fb_norm_beta = store.make_f32(shape1(mel_bins), beta);
-    out.fb_norm_gamma_values = gamma;
-    out.fb_norm_beta_values = beta;
+    out.mel_scale = {store.load_f32_tensor(source, "mel_scale.fb", {mel_bins, freqs}), std::nullopt};
+    out.fb_norm_gamma = store.make_f32(shape1(mel_bins),
+        source.require_f32("fb_norm.gamma", {1, mel_bins, 1}));
+    out.fb_norm_beta = store.make_f32(shape1(mel_bins),
+        source.require_f32("fb_norm.beta", {1, mel_bins, 1}));
     out.snr_fb = load_snr_embedding(store, source, "snr_emb_fb");
     out.snr_sb = load_snr_embedding(store, source, "snr_emb_sb");
     out.fb_film = linear_from_source(store, source, "fb_film", 2 * mel_bins, out.snr_fb.proj2.weight.shape.dims[0]);
@@ -117,8 +83,8 @@ FbModelWeights load_fb_model_weights(core::BackendWeightStore & store,
     FbModelWeights out;
     out.layer_norm1 = binding::norm_from_source(store, source, "fb_model.layer_norm1", mel_bins);
     out.layer_norm2 = binding::norm_from_source(store, source, "fb_model.layer_norm2", mel_bins);
-    out.gru[0] = gru_cell_from_source(store, source, "fb_model.gru_0", mel_bins, hidden);
-    out.gru[1] = gru_cell_from_source(store, source, "fb_model.gru_1", hidden, hidden);
+    out.gru[0] = binding::gru_cell_from_source(store, source, "fb_model.gru", 0, mel_bins, hidden);
+    out.gru[1] = binding::gru_cell_from_source(store, source, "fb_model.gru", 1, hidden, hidden);
     out.fc_output_layer = linear_from_source(store, source, "fb_model.fc_output_layer", mel_bins, hidden);
     return out;
 }
@@ -196,7 +162,7 @@ GeneratorWeights load_generator_weights(core::BackendWeightStore & store,
         } else {
             GeneratorTemporalBlockWeights block;
             block.norm = binding::norm_from_source(store, source, prefix + ".norm", kGeneratorChannels);
-            block.gru = gru_cell_from_source(store, source, prefix + ".gru",
+            block.gru = binding::gru_cell_from_source(store, source, prefix + ".gru", 0,
                 kGeneratorTemporalHidden, kGeneratorTemporalHidden);
             block.proj = linear_from_source(store, source, prefix + ".proj",
                 kGeneratorChannels, kGeneratorTemporalHidden);
@@ -220,8 +186,8 @@ Fast8Weights load_fast8_weights(core::BackendWeightStore & store,
     out.aligner = linear_from_source(store, source, "aligner", features, freqs);
     out.layer_norm1 = binding::norm_from_source(store, source, "fb_model.layer_norm1", features);
     out.layer_norm2 = binding::norm_from_source(store, source, "fb_model.layer_norm2", features);
-    out.lstm[0] = lstm_cell_from_source(store, source, "fb_model.lstm_0", features, hidden);
-    out.lstm[1] = lstm_cell_from_source(store, source, "fb_model.lstm_1", hidden, hidden);
+    out.lstm[0] = binding::lstm_cell_from_source(store, source, "fb_model.lstm", 0, features, hidden, kF32);
+    out.lstm[1] = binding::lstm_cell_from_source(store, source, "fb_model.lstm", 1, hidden, hidden, kF32);
     out.fc_output_layer = linear_from_source(store, source, "fb_model.fc_output_layer", features, hidden);
     out.convolutions.reserve(config.convolutions.size());
     for (const auto & spec : config.convolutions) {

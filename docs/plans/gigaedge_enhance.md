@@ -161,13 +161,14 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     The residual is ORT AVX2 U8xS8 QGEMM int16 pair saturation versus native full accumulation.
   - Done: optional `check_tflite_parity.py` and `gigaedge_enhance_tflite_parity` CTest
     when an `ai-edge-litert` Python environment is configured; shipped 48 kHz ONNX vs
-    TFLite on 4800 direct synthetic samples: quality48 max |Δ| 4.55e-7, hybrid48 3.21e-7.
+    TFLite on 4800 direct synthetic samples: quality48 max |Δ| 3.05e-7, hybrid48 2.90e-7.
     The Hub ships no fast8 TFLite export and the runtime has no TFLite dependency.
 - [x] Phase 4 tests, docs and validation:
   - Done: model docs, README/license rows, Python ONNX reference for all three checkpoints
     and native CLI parity checker with optional silent-hop mode.
-  - Done: F32 quality48 and hybrid48 offline/streaming parity on a 4800-sample quantized fixture:
-    quality48 max |Δ| 1.12e-6, RMSE 1.76e-7; hybrid48 max |Δ| 9.46e-7, RMSE 1.02e-7.
+  - Done: F32 quality48 and hybrid48 offline/streaming parity on a 4800-sample quantized fixture
+    with SDK-aligned zero SNR states: quality48 max |Δ| 4.78e-7, RMSE 1.22e-7; hybrid48
+    max |Δ| 4.47e-7, RMSE 6.84e-8.
   - Done: odd lengths (1000 and 4801 samples), native offline/streaming equality, 16 kHz stereo resampling,
     and temporary `model_input_ctx_len=1` parity.
   - Done: optional CMake/CTest parity cases for quality48, hybrid48 and fast8, concurrent-session
@@ -177,16 +178,15 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     and offline no-SOXR linear resampling fallback for quality48, hybrid48 and fast8;
     streaming SOXR initialization errors fail explicitly instead of falling back.
   - Done: local CUDA build (RTX 4070 Ti, sm_89); quality48/hybrid48 offline+streaming parity
-    max |Δ| 7.41e-7 / 6.18e-7, fast8 cleanly rejected on unsupported CPU custom op.
+    max |Δ| 4.80e-7 / 4.68e-7, fast8 cleanly rejected on unsupported CPU custom op.
   - Done: local ROCm/HIP build for RX 6800 (gfx1030) and RX 5700 XT (gfx1010), using
-    rocBLAS instead of unavailable hipBLASLt gfx1030 Tensile libs; quality48/hybrid48
-    offline+streaming parity max |Δ| 1.11e-6 / 8.87e-7 (RX 6800 9.61e-7 / 7.97e-7),
+    rocBLAS instead of unavailable hipBLASLt gfx1030 Tensile libs; earlier SNR-sentinel build
+    validated representative offline+streaming parity max |Δ| 1.11e-6 / 8.87e-7 on RX 6800,
     with an elementwise single-step GRU fallback for missing GGML_OP_GRU_SCAN on HIP;
     fast8 cleanly rejected on MAP_CUSTOM1.
   - Done: Vulkan build (Mesa RADV) for RX 6800 (RADV NAVI21) and RX 5700 XT (RADV NAVI10);
-    quality48/hybrid48 offline+streaming parity max |Δ| 6.69e-5 / 4.69e-5 (RX 6800) and
-    8.88e-5 / 5.92e-5 (RX 5700 XT), sharing the elementwise GRU fallback for missing
-    GGML_OP_GRU_SCAN; fast8 cleanly rejected on MAP_CUSTOM1.
+    earlier SNR-sentinel build validated offline+streaming parity and the elementwise GRU
+    fallback for missing GGML_OP_GRU_SCAN; fast8 cleanly rejected on MAP_CUSTOM1.
   - Done: published `wOvANAI/GigaEdge-Enhance-GGUF` with README/license and three F32
     GGUF files; `package_defaults`/`packages` added to the model spec and all three
     packages installed via `tools/model_manager_v2.py` with embedded-spec CLI loads.
@@ -194,17 +194,19 @@ as an algorithm/reference source and keep model-specific logic local to this fam
   - Done: `tools/rknn/prepare_gigaedge_enhance_rknn.py` validates the quality48 topology
     and ONNX weight mapping, exports only the fixed `T=1` `fb_model` + `blender` suffix
     (7 inputs / 4 outputs), rejects unsupported ops/domains, checks full/trimmed PyTorch
-    and ONNX parity within `1e-4`, and compiles a non-quantized FP16 RK3588 engine.
+    and ONNX parity within `1e-4` (plus `1e-6` relative allowance for large SNR gamma
+    states), and compiles a non-quantized FP16 RK3588 engine.
   - Done: model-local sidecar `RknnQuality48Network` plus host FP32 mel/SNR/Fourier/film
     prefix graph; `gigaedge_enhance.exec_plan` component `network` accepts `ggml`/`rknn`,
     requires `artifacts.main`, rejects fast8/hybrid48, and never falls back when RKNN is
     disabled.
   - Done: Chosen seam keeps precision-sensitive Fourier phase on CPU; RKNN receives four
     160-element features and owns hidden/conv histories. On Orange Pi 5 Plus
-    (RK3588, librknnrt 2.3.2, driver 0.9.8, 1000 MHz), offline == streaming; 4800-sample
-    parity max |Δ| 7.93e-4, RMSE 1.90e-4, corr 0.999894856; 5 s fixture max |Δ| 6.91e-4,
-    RMSE 8.09e-5, corr 0.996307740; stress fixtures max |Δ| up to 7.37e-3 (random noise 5 s),
-    all finite, so parity uses a 1e-2 gate. Median of 3 CLI runs, 4 threads: offline wall 0.834 s
+    (RK3588, librknnrt 2.3.2, driver 0.9.8, 1000 MHz), offline == streaming; after aligning
+    SNR states to SDK zero initialization, 4800-sample parity max |Δ| 2.79e-4, RMSE
+    1.22e-4, corr 0.999918919; 5 s fixture max |Δ| 9.95e-4, RMSE 8.55e-5, corr 0.994409598;
+    stress fixtures up to max |Δ| 9.94e-3 (loud tones 5 s; silence 0), all finite, so parity
+    keeps a 1e-2 gate. Median of 3 CLI runs, 4 threads: offline wall 0.834 s
     / CPU 1.409 s user+sys for RKNN vs 1.008 s / 3.207 s for CPU; streaming 0.907 s /
     1.424 s vs 1.035 s / 3.324 s, demonstrating CPU offload with ~2.3x lower CPU time.
   - Done: published RK3588 engine at
@@ -216,8 +218,8 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     rank/dims/type/format; streaming inference errors mark the stream failed and reset
     processor/RKNN states; resource accounting prices the single artifact path without comma
     splitting; converter rejects overwriting `--onnx`, atomic-writes `--skip-rknn` output and
-    requires Python >= 3.10; RKNN parity gate raised to `1e-2` after quiet/loud/noise and
-    30 s stress fixtures (max |Δ| up to 7.37e-3).
+    requires Python >= 3.10; RKNN parity gate kept at `1e-2` after quiet/loud/noise and
+    30 s stress fixtures (rechecked max |Δ| up to 9.94e-3 with SDK-aligned zero SNR states).
   - Done: source-review cleanup: model-local typed weights use `BackendWeightStore` and
     `modules::binding`; RKNN loads only its host prefix; native graphs use session-owned
     `PreparedGraph` persistent tensors initialized on construction and reset,
@@ -229,3 +231,11 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     three GGUF packages are regenerated with the current spec. A compatibility overload
     preserves the previous `Network` constructor signature; storage is ignored because the
     family supports F32 only.
+  - Done: second source review: aligned SNR initial state with the official SDK zero
+    initialization and removed `initialize_first_frame()` and the unused host mel-scale
+    precompute path; updated the Python ONNX/TFLite references, RKNN self-check and docs to
+    zero-initialize all states; normalized GRU/LSTM tensor names during conversion and
+    reused framework `gru_cell_from_source`/`lstm_cell_from_source` binding helpers; added
+    Metal to the single-step GRU fallback for missing `GGML_OP_GRU_SCAN`; regenerated and
+    replaced all three GGUF packages. Re-ran CTest 8/8, CPU parity, CUDA parity, RKNN board
+    parity and RKNN `--skip-rknn` self-checks.

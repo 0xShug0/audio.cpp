@@ -55,10 +55,10 @@ class TfliteEnhanceReference(EnhanceReference):
         self.states = {
             input_name: np.zeros(self.input_shapes[input_name], np.float32),
             "prev_fb_hidden_in": np.zeros(self.input_shapes["prev_fb_hidden_in"], np.float32),
-            "prev_fb_snr_noise_psd_in": np.full(self.input_shapes["prev_fb_snr_noise_psd_in"], -1.0, np.float32),
-            "prev_fb_snr_noise_pg_in": np.ones(self.input_shapes["prev_fb_snr_noise_pg_in"], np.float32),
-            "prev_sb_snr_noise_psd_in": np.full(self.input_shapes["prev_sb_snr_noise_psd_in"], -1.0, np.float32),
-            "prev_sb_snr_noise_pg_in": np.ones(self.input_shapes["prev_sb_snr_noise_pg_in"], np.float32),
+            "prev_fb_snr_noise_psd_in": np.zeros(self.input_shapes["prev_fb_snr_noise_psd_in"], np.float32),
+            "prev_fb_snr_noise_pg_in": np.zeros(self.input_shapes["prev_fb_snr_noise_pg_in"], np.float32),
+            "prev_sb_snr_noise_psd_in": np.zeros(self.input_shapes["prev_sb_snr_noise_psd_in"], np.float32),
+            "prev_sb_snr_noise_pg_in": np.zeros(self.input_shapes["prev_sb_snr_noise_pg_in"], np.float32),
             "prev_fb_conv1_buf_in": np.zeros(self.input_shapes["prev_fb_conv1_buf_in"], np.float32),
             "prev_fb_conv3_buf_in": np.zeros(self.input_shapes["prev_fb_conv3_buf_in"], np.float32),
         }

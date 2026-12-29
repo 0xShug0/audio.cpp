@@ -222,11 +222,14 @@ def _load_model(onnx_path: Path, train_src: Path):
     gru = {}
     converter._extract_grus(graph_weights, gru, {})
     mapped = dict(raw)
+    # _extract_grus returns PyTorch/ggml [reset, update, new] order.
     for key, value in gru.items():
-        prefix, field = key.rsplit(".", 1)
-        if field in {"weight_ih", "weight_hh", "bias_ih", "bias_hh"}:
-            # _extract_grus returns PyTorch/ggml [reset, update, new] order.
-            mapped[f"{prefix}.{field}_l0"] = value
+        binding_prefix = "fb_model.gru."
+        if not key.startswith(binding_prefix) or "_l" not in key[len(binding_prefix):]:
+            raise SystemExit(f"ERROR: unexpected quality48 GRU binding name: {key}")
+        field, layer = key[len(binding_prefix):].rsplit("_l", 1)
+        # The training streaming module names its two layers gru_0/gru_1 with _l0 tensors.
+        mapped[f"fb_model.gru_{layer}.{field}_l0"] = value
 
     OneStepDiscriminative = _training_class(train_src)
     model = OneStepDiscriminative(
@@ -337,7 +340,7 @@ def _as_numpy(value):
     return np.asarray(value)
 
 
-def _check_close(label, actual, expected, tolerance=1.0e-4) -> None:
+def _check_close(label, actual, expected, tolerance=1.0e-4, relative_tolerance=1.0e-6) -> None:
     actual = _as_numpy(actual)
     expected = _as_numpy(expected)
     if actual.shape != expected.shape:
@@ -346,9 +349,11 @@ def _check_close(label, actual, expected, tolerance=1.0e-4) -> None:
         raise RuntimeError(f"{label}: non-finite output")
     difference = np.abs(actual.astype(np.float64) - expected.astype(np.float64))
     maximum = float(difference.max()) if difference.size else 0.0
-    print(f"  {label}: max|delta|={maximum:.3e}")
-    if maximum > tolerance:
-        raise RuntimeError(f"{label}: max|delta| {maximum:.3e} exceeds {tolerance:.1e}")
+    scale = float(np.abs(expected.astype(np.float64)).max()) if expected.size else 0.0
+    allowed = tolerance + relative_tolerance * scale
+    print(f"  {label}: max|delta|={maximum:.3e} allowed={allowed:.3e}")
+    if maximum > allowed:
+        raise RuntimeError(f"{label}: max|delta| {maximum:.3e} exceeds {allowed:.1e}")
 
 
 def _ort_session(path: Path):
@@ -367,10 +372,10 @@ def _check_full_and_wrapper(model, wrapper, onnx_path: Path):
     magnitude = torch.from_numpy(rng.random((1, 1, 769, 1), dtype=np.float32))
     states = (
         torch.zeros(2, 1, 256),
-        torch.full((1, 160), -1.0),
-        torch.ones(1, 160),
-        torch.full((1, 160), -1.0),
-        torch.ones(1, 160),
+        torch.zeros(1, 160),
+        torch.zeros(1, 160),
+        torch.zeros(1, 160),
+        torch.zeros(1, 160),
         torch.zeros(1, 320, 2),
         torch.zeros(1, 320, 2),
     )

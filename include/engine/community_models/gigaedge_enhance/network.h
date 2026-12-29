@@ -20,7 +20,6 @@ public:
     ~Network();
 
     void reset();
-    void initialize_first_frame(const std::vector<float> & magnitude, int num_freqs);
     // quality48: magnitude frame [num_freqs] -> compressed cIRM frame [num_freqs * 2].
     std::vector<float> run_magnitude(const std::vector<float> & magnitude);
     // hybrid48: noisy complex frame [num_freqs * 2] -> predicted complex frame [num_freqs * 2].
