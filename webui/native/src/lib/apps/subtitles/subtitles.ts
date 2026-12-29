@@ -498,7 +498,11 @@ export function parseTimestamp(input: string): number | null {
 }
 
 function sanitizeCueText(text: string): string {
-  return text.replace(/-->/g, '—>').trim();
+  // Blank lines separate cues in SRT and WebVTT, even when pasted into one textarea.
+  return text.replace(/-->/g, '—>').trim()
+    .split(/\r\n?|\n/)
+    .filter(line => line.trim().length > 0)
+    .join('\n');
 }
 
 export function serializeSrt(cues: readonly SubtitleCue[]): string {
