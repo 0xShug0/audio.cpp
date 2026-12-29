@@ -166,22 +166,37 @@ function distributeSpanAcrossChunks(chunks: string[], start: number, end: number
   return cues;
 }
 
-// Thai, or "2024" in Chinese text, comes as several words, sometimes without punctuation.
-// Marks the words the transcript writes together and puts the punctuation back.
-function followTranscript(words: Array<{ word: string; joined: boolean }>, transcript: string): void {
+// Word lists come without the spacing of the transcript, and some without its punctuation.
+// Takes both from the transcript for words that follow each other in it. Words without a
+// space set here are joined by joinSubtitleText.
+function followTranscript(words: Array<{ word: string; space?: string }>, transcript: string): void {
+  const onlyMarks = (text: string) => !/[\p{L}\p{N}]/u.test(text);
   let position = 0;
   let previous: { word: string } | undefined;
-  for (const w of [...words, undefined]) {
-    const found = w ? transcript.indexOf(w.word, position) : transcript.length;
-    if (previous && found >= 0) {
-      const between = transcript.slice(position, found);
-      const punctuation = between.match(/^[^\s\p{L}\p{N}]*/u)![0];
-      if (w) w.joined = punctuation === between;
-      previous.word += punctuation;
+  for (const w of words) {
+    const found = transcript.indexOf(w.word, position);
+    if (found < 0) {
+      previous = undefined;
+      continue;
     }
-    if (w && found >= 0) position = found + w.word.length;
-    previous = found >= 0 ? w : undefined;
+    const between = transcript.slice(position, found);
+    position = found + w.word.length;
+    if (w === words[0] && onlyMarks(between)) {
+      w.word = between.trimStart() + w.word;
+    } else if (previous && onlyMarks(between)) {
+      // Marks before the space belong to the previous word. An opening mark or a dash starts this one.
+      const [, before, after] = between.match(
+        /^(.*?)(\s+[\p{Pd}\p{Ps}\p{Pi}].*|\s+\S*|[\p{Ps}\p{Pi}]*)$/su)!;
+      previous.word += before;
+      w.word = after.trimStart() + w.word;
+      w.space = /^\s/.test(after) ? ' ' : '';
+      // Long Whisper transcripts have a space after every Chinese character. joinSubtitleText drops it.
+      if (w.space && /[^\x00-\x7f]$/.test(previous.word) && /^[^\x00-\x7f]/.test(w.word)) w.space = undefined;
+    }
+    previous = w;
   }
+  const rest = transcript.slice(position);
+  if (previous && onlyMarks(rest)) previous.word += rest.trimEnd();
 }
 
 export function buildCuesFromTranscript(
@@ -202,9 +217,10 @@ export function buildCuesFromTranscript(
         word: w.word.trim(),
         start: roundMs(Math.max(0, w.start_sample) / sampleRate),
         end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate),
-        joined: false
+        endsSentence: SENTENCE_END_RE.test(w.word.trim()),
+        space: undefined as string | undefined
       }));
-    followTranscript(validWords, response.text || '');
+    followTranscript(validWords, (response.text || '').replace(/\s*\n\s*/g, ' '));
 
     if (validWords.length > 0) {
       const cues: SubtitleCue[] = [];
@@ -215,8 +231,12 @@ export function buildCuesFromTranscript(
       for (let i = 1; i < validWords.length; i += 1) {
         const w = validWords[i];
         const gap = w.start - currentEnd;
-        const candidate = w.joined ? currentText + w.word : joinSubtitleText(currentText, w.word);
-        const endsSentence = SENTENCE_END_RE.test(currentText) && currentText.length >= Math.floor(maxChars * 0.6);
+        const candidate = w.space === undefined
+          ? joinSubtitleText(currentText, w.word)
+          : currentText + w.space + w.word;
+        // A quote or bracket put back after the period does not hide the end of the sentence.
+        const endsSentence = (validWords[i - 1].endsSentence || SENTENCE_END_RE.test(currentText)) &&
+          currentText.length >= Math.floor(maxChars * 0.6);
 
         if (gap > maxGapSec || candidate.length > maxChars || endsSentence) {
           cues.push({
