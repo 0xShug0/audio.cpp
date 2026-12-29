@@ -928,7 +928,6 @@ std::vector<std::string> chunk_text(const std::string & text, size_t max_chars) 
 struct ChunkResult {
     std::vector<float> gen_mel_rows;  // [gen][100]
     int gen_frames = 0;
-    int duration_real = 0;
 };
 
 // Trim head/tail silence from a chunk's generated mel rows. The model parks
@@ -979,10 +978,10 @@ void trim_chunk_mel_silence(
 // 2048 is twice that, and such a pass never reaches inference: ggml_new_object
 // died on GGML_ASSERT(obj_new) with a core dump (measured: 10.2 s reference +
 // 44-char text = 1856 frames, `needed 12894420288, available 12884901888`).
-// Clamp the CPU budget inside the smaller ceiling, with the 64-frame graph bucket
-// accounted for: 960 + 63 < 1024. The reference truncation and the text chunking
-// both derive from this budget, so one clamp bounds all three. CUDA builds the
-// graph into a no_alloc context and keeps the full range.
+// Clamp the CPU budget inside the smaller ceiling: 960 < 1024. The reference
+// truncation and the text chunking both derive from this budget, so one clamp
+// bounds all three. CUDA builds the graph into a no_alloc context and keeps the
+// full range.
 int frame_budget(const F5SynthesisRequest & request) {
     const int budget = request.frame_budget > 0 ? request.frame_budget : 2048;
     return request.use_cuda ? budget : std::min(budget, 960);
@@ -1033,8 +1032,9 @@ ChunkResult synthesize_chunk(
     // longer inputs are split upstream by chunk_text instead of truncated.
     const int kChunkFrameCap = frame_budget(request);
     if (duration > kChunkFrameCap) duration = kChunkFrameCap;
-    const int duration_real = duration;
-    duration = (duration + 63) / 64 * 64;  // graph bucket reuse
+    // The graph gets exactly this length, as in the Python reference. The model spreads the
+    // text over all frames it is given: rounding up here and cutting the surplus off after
+    // sampling removes the end of the last word.
 
     std::vector<float> cond(static_cast<size_t>(duration) * kNMel, 0.0F);
     for (int t = 0; t < ref_frames && t < duration; ++t) {
@@ -1069,9 +1069,8 @@ ChunkResult synthesize_chunk(
         *out_final_latent_rows = y;
     }
     ChunkResult out;
-    const int gen_frames = std::max(0, duration_real - ref_frames);
+    const int gen_frames = std::max(0, duration - ref_frames);
     out.gen_frames = gen_frames;
-    out.duration_real = duration_real;
     out.gen_mel_rows.resize(static_cast<size_t>(gen_frames) * kNMel);
     for (int t = 0; t < gen_frames; ++t) {
         for (int m = 0; m < kNMel; ++m) {
