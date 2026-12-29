@@ -66,6 +66,8 @@ Use `--backend cpu --threads 8` for CPU inference or `--backend vulkan` for Vulk
 |---|---|---:|---|
 | `instruct` | text | upstream instruction | Replace the transcription instruction. |
 | `max_tokens` | integer > 0 | see description | Maximum generated transcript tokens. Defaults to checkpoint generation_config.max_new_tokens; must be positive. |
+| `do_sample` | boolean | `false` | Sample tokens from the model distribution. The default uses greedy decoding. |
+| `repetition_penalty` | positive number | `1.0` | Values above 1 discourage tokens already generated in this transcript, including speaker labels and timestamps. Applies in both decoding modes. |
 
 Increase `max_tokens` if a long recording reaches the output-token limit.
 
