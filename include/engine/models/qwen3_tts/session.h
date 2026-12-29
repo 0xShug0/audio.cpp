@@ -59,8 +59,6 @@ private:
     };
 
     Qwen3TTSRequest make_request(const runtime::TaskRequest & request) const;
-    // The request with its text rewritten when text_normalization is on.
-    runtime::TaskRequest with_normalized_text(const runtime::TaskRequest & request);
     runtime::TaskResult synthesize(const runtime::TaskRequest & request, bool streaming);
     runtime::AudioBuffer decode_speech(const Qwen3SpeechCodes & codes,
         const Qwen3SpeechCodes * reference_codes = nullptr) const;

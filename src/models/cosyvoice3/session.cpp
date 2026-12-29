@@ -341,9 +341,10 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     }
 
     runtime::AudioBuffer merged_audio;
-    auto spoken_request = request;
+    std::vector<runtime::TaskRequest> chunks;
     if (const auto enabled = runtime::find_option(request.options, {"text_normalization"});
         enabled && runtime::parse_bool_option(*enabled, "text_normalization")) {
+        auto spoken_request = request;
         const auto start = std::chrono::steady_clock::now();
         auto & text = spoken_request.text_input->text;
         const auto begin = cosyvoice3_spoken_text_begin(text);
@@ -351,8 +352,10 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
         text = text.substr(0, begin) + text_normalizer_.normalize(text.substr(begin), language);
         engine::debug::timing_log_scalar("cosyvoice3.text_normalization_ms", engine::debug::elapsed_ms(start));
         engine::debug::trace_log_scalar("cosyvoice3.text_normalization.text", text);
+        chunks = split_request(spoken_request);
+    } else {
+        chunks = split_request(request);
     }
-    auto chunks = split_request(spoken_request);
     for (size_t index = 0; index < chunks.size(); ++index) {
         const auto & chunk = chunks[index];
         const auto mode = template_name(chunk);
