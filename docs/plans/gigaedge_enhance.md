@@ -173,6 +173,8 @@ as an algorithm/reference source and keep model-specific logic local to this fam
   - Done: optional CMake/CTest parity cases for quality48, hybrid48 and fast8, concurrent-session
     tests for quality48, hybrid48 and fast8, and graph-mutation converter guard tests,
     enabled when local ONNX models, GGUFs and Python are configured.
-  - Done: Linux ASAN build and `gigaedge_enhance` model tests (all five pass), CLI/server/C API smoke,
+  - Done: Linux ASAN build and `gigaedge_enhance` model tests, CLI/server/C API smoke,
     and no-SOXR resampling fallback for quality48, hybrid48 and fast8.
+  - Done: local CUDA build (RTX 4070 Ti, sm_89); quality48/hybrid48 offline+streaming parity
+    max |Δ| 7.41e-7 / 6.18e-7, fast8 cleanly rejected on unsupported CPU custom op.
   - Pending: publishing installable packages (no target repository/credentials configured).

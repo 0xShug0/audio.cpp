@@ -125,7 +125,11 @@ synthetic signal and writes NPZ arrays for offline and streaming output. Its REA
 documents the arrays and invocation.
 
 The native CLI and the reference are compared on fixed synthetic fixtures by
-`tests/gigaedge_enhance/check_native_parity.py`. Using the F32 GGUFs and one CPU thread:
+`tests/gigaedge_enhance/check_native_parity.py`. On a local CUDA build
+(RTX 4070 Ti, compute capability 8.9), passing `--backend cuda` gave max |Δ| 7.41e-7
+for `quality48` and 6.18e-7 for `hybrid48` on the 4800-sample fixture; `fast8`
+is rejected on CUDA because its CPU custom ops (`MAP_CUSTOM1`) are unsupported.
+Using the F32 GGUFs and one CPU thread:
 
 | Model | Input | Max abs difference | RMSE | Correlation |
 |---|---|---|---|---|
@@ -180,9 +184,9 @@ back to the linear resampler and produced finite, correctly sized output at 48 k
   source weights are dequantized to F32 during conversion, and its activation quantization
   uses CPU custom ops. F16 and quantized GGUF weight storage are not enabled for this
   family yet.
-- Only the CPU backend is validated. The 48 kHz graph uses `ggml_gru_scan`; `fast8` uses
-  CPU-only custom ops for round-half-even Q/DQ and dynamic uint8 LSTM quantization.
-  Other backends reject or need their own build and correctness checks.
+- The 48 kHz graphs (which use `ggml_gru_scan`) were validated on CPU and CUDA. `fast8`
+  uses CPU-only custom ops for half-to-even Q/DQ and dynamic uint8 LSTM quantization, so
+  CUDA rejects its graph; other backends are not validated.
 - No installable model-manager packages are published yet; conversion is local.
 - `s2s` only. Loudness, dynamics and AEC are not part of this model port.
 - `model_input_ctx_len` in the embedded config is limited to 0..64 hops; the supplied

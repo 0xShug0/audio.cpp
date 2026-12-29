@@ -70,7 +70,9 @@ U8xS8 QGEMM int16 pair saturation; native uses full integer-equivalent
 accumulation. The script fails when max absolute difference exceeds `--tolerance`
 (default `1e-5` for 48 kHz models, `0.02` for `fast8`); RMSE and correlation are
 reported for information only. `--zero-gap-hops` inserts silent hops in the middle
-of a synthetic signal to exercise the `skip_zeroed_chunks` bypass. The native
+of a synthetic signal to exercise the `skip_zeroed_chunks` bypass. `--backend cuda`
+selects a CUDA build for `quality48`/`hybrid48`; `fast8` is intentionally rejected
+there because its quantized CPU custom ops are not available on CUDA. The native
 streaming session returns delay-compensated audio trimmed to the input length;
 the NPZ `streaming` and `streaming_tail` arrays retain the raw SDK call output for
 inspection.

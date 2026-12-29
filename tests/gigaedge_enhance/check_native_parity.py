@@ -77,6 +77,7 @@ def main() -> None:
     source.add_argument("--audio", type=pathlib.Path, help="mono sample-rate PCM WAV at the model rate")
     source.add_argument("--synthetic", type=int, metavar="SAMPLES", help="deterministic two-tone signal")
     parser.add_argument("--cli", type=pathlib.Path, default=pathlib.Path("build/bin/audiocpp_cli"))
+    parser.add_argument("--backend", default="cpu", help="runtime backend name (default cpu)")
     parser.add_argument("--mode", choices=("offline", "streaming", "both"), default="both")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--tolerance", type=float, default=None, help="max abs difference threshold (model-specific default)")
@@ -121,7 +122,7 @@ def main() -> None:
                 "--task", "s2s",
                 "--family", "gigaedge_enhance",
                 "--model", str(args.gguf),
-                "--backend", "cpu",
+                "--backend", args.backend,
                 "--threads", str(args.threads),
                 "--audio", str(audio_path),
                 "--out", str(output),
