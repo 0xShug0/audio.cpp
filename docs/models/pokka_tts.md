@@ -13,19 +13,21 @@
 
 ## Weights
 
-[Convert the checkpoint](#conversion) locally. The model manager does not offer prebuilt packages yet. One GGUF holds the backbone, flow head, Vocos, tokenizer, lexicons and voices. Inference runs without Python.
+Install Pokka Mini with the model manager, download a [GGUF from Hugging Face](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/Pokka-TTS-GGUF), or [convert the checkpoint](#conversion) locally. One GGUF holds the backbone, flow head, Vocos, tokenizer, lexicons and voices. Inference runs without Python.
 
-| Package | Size | Notes |
-|---|---:|---|
-| `pokka-mini-f32.gguf` | 470 MB | Reference precision. |
-| `pokka-mini-f16.gguf` | 250 MB | F16 matrices. |
-| `pokka-mini-q8_0.gguf` | 175 MB | Q8_0 backbone and flow matrices, F16 Vocos. |
+| Model manager ID | Package | Size | Notes |
+|---|---|---:|---|
+| `pokka_mini_f32` | `pokka-mini-f32.gguf` | 470 MB | Reference precision. |
+| `pokka_mini_f16` | `pokka-mini-f16.gguf` | 250 MB | F16 matrices. |
+| `pokka_mini_q8_0` | `pokka-mini-q8_0.gguf` | 175 MB | Q8_0 backbone and flow matrices, F16 Vocos. |
 
 ## Quick Start
 
 ```bash
+python3 tools/model_manager_v2.py install pokka_tts --models-root models
+
 audiocpp_cli --task tts --family pokka_tts \
-  --model models/pokka/pokka-mini-q8_0.gguf \
+  --model models/Pokka-TTS-GGUF/pokka-mini-q8_0.gguf \
   --backend cpu --voice-id en-us-f \
   --text "The quick brown fox jumps over the lazy dog." \
   --out fox.wav --metrics
@@ -135,6 +137,7 @@ Model-local parts:
 
 ## Limitations
 
+- On CUDA, a longer request can expand the cached graphs. Repeating an earlier request in the same session with identical text, voice and seed can then produce a different waveform and occasionally a slightly different duration.
 - Voice cloning (Mimi encoder), streaming and the 421M Pokka model are not supported yet.
 - Only English. Upstream's other languages need their own frontends.
 
