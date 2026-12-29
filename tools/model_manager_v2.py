@@ -425,6 +425,21 @@ def read_package_manifest(package: PackageRecord, models_root: Path | None) -> d
         return None
 
 
+def read_source_manifest(package: PackageRecord, models_root: Path) -> dict[str, Any] | None:
+    manifest = read_package_manifest(package, models_root)
+    if (manifest and manifest.get("repo") == package.download.get("repo")
+            and manifest.get("requested_revision") == package_revision(package)
+            and isinstance(manifest.get("files"), dict)):
+        return manifest
+    return None
+
+
+def write_manifest(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def write_package_manifest(
     package: PackageRecord,
     models_root: Path,
@@ -445,16 +460,14 @@ def write_package_manifest(
             for name, info in remote_files.items()
         },
     }
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    write_manifest(path, payload)
 
 
 def reusable_package_outputs(
     package: PackageRecord,
     records: list[PackageRecord],
     models_root: Path,
-) -> set[Path]:
+) -> dict[Path, list[PackageRecord]]:
     """Return files safely shared with another completely installed package."""
     target_dir = validate_relative_path(package.target_directory, "target_directory")
     final_dir = models_root / target_dir
@@ -462,7 +475,7 @@ def reusable_package_outputs(
         (remote, final_dir / stripped_path(remote, package.strip_prefix))
         for remote in package.files
     }
-    reusable: set[Path] = set()
+    reusable: dict[Path, list[PackageRecord]] = {}
     for other in records:
         if other.id == package.id or other.download != package.download:
             continue
@@ -472,7 +485,7 @@ def reusable_package_outputs(
         for remote in other.files:
             output = other_dir / stripped_path(remote, other.strip_prefix)
             if (remote, output) in requested:
-                reusable.add(output)
+                reusable.setdefault(output, []).append(other)
     return reusable
 
 
@@ -500,12 +513,12 @@ def install_package(package: PackageRecord, records: list[PackageRecord], args: 
 
     if args.dry_run or args.check:
         return
+    reusable = reusable_package_outputs(package, records, models_root)
     existing_outputs = [output for _remote, output in plan if output.exists()]
     if existing_outputs and not args.overwrite:
         if len(existing_outputs) == len(plan) and all(output.is_file() for output in existing_outputs):
             print(f"already installed {package.id} -> {final_dir}")
             return
-        reusable = reusable_package_outputs(package, records, models_root)
         conflicts = [output for output in existing_outputs if output not in reusable]
         if conflicts:
             raise ManagerError(f"some package files already exist in: {final_dir} (use --overwrite)")
@@ -552,12 +565,25 @@ def install_package(package: PackageRecord, records: list[PackageRecord], args: 
                 download_file(package, remote, destination, cancel_file=cancel_file)
         if cancellation_requested(cancel_file):
             raise InstallCancelled("download cancelled by user")
-        # Record every package-owned file, including sidecars reused from a
-        # sibling precision. Version checks compare these per-file ETags and
-        # must not depend on a repository-wide revision.
-        for remote, _output in full_plan:
+        for remote, _output in plan:
             if remote not in remote_files:
                 remote_files[remote] = check_remote_file(package, remote)
+        # Reused bytes retain their installed identity, independent of the remote HEAD.
+        for remote, output in full_plan:
+            if remote in remote_files:
+                continue
+            size = output.stat().st_size
+            etags = set()
+            for owner in reusable[output]:
+                manifest = read_source_manifest(owner, models_root)
+                if not manifest:
+                    continue
+                stored = manifest["files"].get(remote)
+                if isinstance(stored, dict) and stored.get("size") == size:
+                    etag = stored.get("etag")
+                    if isinstance(etag, str) and etag.strip('"'):
+                        etags.add(etag.strip('"'))
+            remote_files[remote] = RemoteFileInfo(size, "", next(iter(etags)) if len(etags) == 1 else "")
         if not final_dir.exists():
             final_dir.parent.mkdir(parents=True, exist_ok=True)
             staging.rename(final_dir)
@@ -575,6 +601,16 @@ def install_package(package: PackageRecord, records: list[PackageRecord], args: 
                     destination.unlink()
                 staged_file.replace(destination)
             shutil.rmtree(staging)
+        if args.overwrite:
+            # Overwriting a shared file also changes the bytes owned by its siblings.
+            for remote, output in plan:
+                for owner in reusable.get(output, []):
+                    manifest = read_source_manifest(owner, models_root)
+                    if not manifest:
+                        continue
+                    info = remote_files[remote]
+                    manifest["files"][remote] = {"size": info.size, "etag": info.etag}
+                    write_manifest(package_manifest_path(owner, models_root), manifest)
         resolved_revision = next(
             (info.revision for info in remote_files.values() if info.revision),
             package_revision(package),
@@ -718,17 +754,19 @@ def package_version_state(
         return "unknown"
 
     compared = 0
-    for remote_path, stored in manifest_files.items():
+    for remote_path, info in remote_files.items():
+        stored = manifest_files.get(remote_path)
         if not isinstance(stored, dict):
             continue
-        local_etag = str(stored.get("etag", "")).strip('"')
-        remote_etag = remote_files.get(remote_path, RemoteFileInfo(None, "", "")).etag.strip('"')
+        etag = stored.get("etag")
+        local_etag = etag.strip('"') if isinstance(etag, str) else ""
+        remote_etag = info.etag.strip('"')
         if not local_etag or not remote_etag:
             continue
         compared += 1
         if local_etag != remote_etag:
             return "update_available"
-    return "up_to_date" if compared else "unknown"
+    return "up_to_date" if compared == len(remote_files) and compared else "unknown"
 
 
 def package_size_record(package: PackageRecord, models_root: Path | None = None) -> dict[str, Any]:
