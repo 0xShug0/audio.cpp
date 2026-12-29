@@ -148,9 +148,9 @@ as an algorithm/reference source and keep model-specific logic local to this fam
 - [x] Phase 2 hybrid48 (discriminative mask capped at unit magnitude; hybrid generator bypasses outer mask).
 - [x] Phase 3 fast8 support and quantization-drift evidence:
   - Done: fast8 converter (`quality48`/`hybrid48` unchanged), F32-dequantized weights with
-    embedded Q/DQ, projection and DynamicQuantizeLSTM metadata; converter validates the
-    Hub export's concat/history-slice order, Q/DQ parameter consistency, 13-convolution
-    topology and final output dequantization.
+    embedded Q/DQ, projection and DynamicQuantizeLSTM metadata; converter validates an
+    exporter graph topology digest (all node edges and attributes), RNN attribute defaults,
+    Q/DQ parameter consistency, history slices and final output dequantization.
   - Done: native fast8 graph, grouped convolutions, two-layer LSTM with dynamic uint8
     activation quantization, two causal history branches, magnitude-cap-one mask,
     `skip_zeroed_chunks`, flush semantics and per-session state; half-to-even Q/DQ and
@@ -170,8 +170,9 @@ as an algorithm/reference source and keep model-specific logic local to this fam
     quality48 max |Δ| 1.12e-6, RMSE 1.76e-7; hybrid48 max |Δ| 9.46e-7, RMSE 1.02e-7.
   - Done: odd lengths (1000 and 4801 samples), native offline/streaming equality, 16 kHz stereo resampling,
     and temporary `model_input_ctx_len=1` parity.
-  - Done: optional CMake/CTest parity cases for quality48, hybrid48 and fast8 plus concurrent-session
-    tests for quality48 and fast8, enabled when local ONNX models, GGUFs and Python are configured.
+  - Done: optional CMake/CTest parity cases for quality48, hybrid48 and fast8, concurrent-session
+    tests for quality48, hybrid48 and fast8, and graph-mutation converter guard tests,
+    enabled when local ONNX models, GGUFs and Python are configured.
   - Done: Linux ASAN build and `gigaedge_enhance` model tests (all five pass), CLI/server/C API smoke,
     and no-SOXR resampling fallback for quality48, hybrid48 and fast8.
   - Pending: publishing installable packages (no target repository/credentials configured).

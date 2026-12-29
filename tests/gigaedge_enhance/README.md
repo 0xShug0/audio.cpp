@@ -83,10 +83,14 @@ With `-DENGINE_BUILD_MODEL_TESTS=ON`, set `AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE
 and PyYAML) at configure time to register the CLI parity checks as
 `gigaedge_enhance_quality48_parity`, `gigaedge_enhance_hybrid48_parity` and
 `gigaedge_enhance_fast8_parity` CTest cases. The same binary also registers
-`gigaedge_enhance_concurrent_sessions_test` and
+`gigaedge_enhance_concurrent_sessions_test`,
+`gigaedge_enhance_hybrid48_concurrent_sessions_test` and
 `gigaedge_enhance_fast8_concurrent_sessions_test` when the corresponding GGUF is
-set; each runs two offline sessions from one loaded model in parallel. Run them
-with `ctest --test-dir build -R gigaedge_enhance`.
+set; each runs two offline sessions from one loaded model in parallel. With the
+test source checkout configured, `gigaedge_enhance_converter_guards` mutates
+copies of the fast8 and quality48 graphs in memory and asserts that topology
+digest, history/join, RNN attribute and Q/DQ parameter guards reject them. Run
+all checks with `ctest --test-dir build -R gigaedge_enhance`.
 
 ## NPZ arrays
 

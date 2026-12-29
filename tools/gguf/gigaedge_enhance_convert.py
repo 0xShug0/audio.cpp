@@ -15,6 +15,7 @@ same files without requiring audiocpp_gguf or the model spec to exist yet.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shlex
@@ -30,6 +31,85 @@ from onnx import numpy_helper
 DEFAULT_REPORT = Path(tempfile.gettempdir()) / "gigaedge_enhance_convert_report.txt"
 FAST8_TYPE = "denoiser_discr_hq_model"
 SUPPORTED_TYPES = {"denoiser_discr_web_model", "denoiser_hybrid_web_model", FAST8_TYPE}
+EXPECTED_TOPOLOGY_SHA256 = {
+    "denoiser_discr_web_model": "8460d4237feb26a015318497477ba15846d47b2d1b3ece767b347ba26125c128",
+    "denoiser_hybrid_web_model": "ed363172268a77a31e88ed5925ee86c4144fa3431018c896b43bc590ad9365ad",
+    "denoiser_discr_hq_model": "3cfee8b8071e35643a2e886cab010e428c8be21cf0b0006ac507bc01a4711eaa",
+}
+
+
+def _canonical_attribute(attribute) -> list:
+    if attribute.HasField("i"):
+        return ["i", attribute.i]
+    if attribute.HasField("f"):
+        return ["f", float(attribute.f).hex()]
+    if attribute.HasField("s"):
+        return ["s", attribute.s.hex()]
+    if attribute.HasField("t"):
+        return ["t", attribute.t.data_type, list(attribute.t.dims)]
+    if attribute.HasField("g"):
+        return ["g", _canonical_graph(attribute.g)]
+    if attribute.HasField("sparse_tensor"):
+        return ["st", attribute.sparse_tensor.data_type, list(attribute.sparse_tensor.dims)]
+    if attribute.HasField("tp"):
+        return ["tp", attribute.tp.SerializeToString().hex()]
+    if attribute.ref_attr_name:
+        return ["ref", attribute.ref_attr_name]
+    if attribute.strings:
+        return ["strings", [value.hex() for value in attribute.strings]]
+    if attribute.ints:
+        return ["ints", list(attribute.ints)]
+    if attribute.floats:
+        return ["floats", [float(value).hex() for value in attribute.floats]]
+    if attribute.tensors:
+        return ["tensors", [["t", value.data_type, list(value.dims)] for value in attribute.tensors]]
+    if attribute.graphs:
+        return ["graphs", [_canonical_graph(value) for value in attribute.graphs]]
+    return ["type", attribute.type]
+
+
+def _canonical_graph(graph) -> dict:
+    return {
+        "inputs": [[value.name, value.type.SerializeToString().hex()] for value in graph.input],
+        "outputs": [[value.name, value.type.SerializeToString().hex()] for value in graph.output],
+        "initializers": sorted(
+            [[value.name, value.data_type, list(value.dims)] for value in graph.initializer],
+            key=lambda item: item[0],
+        ),
+        "nodes": [
+            {
+                "name": node.name,
+                "op_type": node.op_type,
+                "domain": node.domain,
+                "inputs": list(node.input),
+                "outputs": list(node.output),
+                "attributes": {
+                    attribute.name: _canonical_attribute(attribute)
+                    for attribute in sorted(node.attribute, key=lambda item: item.name)
+                },
+            }
+            for node in graph.node
+        ],
+    }
+
+
+def _topology_sha256(model) -> str:
+    payload = {
+        "opset_import": sorted([item.domain, item.version] for item in model.opset_import),
+        "graph": _canonical_graph(model.graph),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_topology(model, model_type: str) -> None:
+    expected_topology = EXPECTED_TOPOLOGY_SHA256.get(model_type)
+    actual_topology = _topology_sha256(model)
+    if expected_topology is None or actual_topology != expected_topology:
+        raise ValueError(
+            f"unsupported GigaEdge Enhance ONNX topology for {model_type}: "
+            f"got digest {actual_topology}, expected {expected_topology}"
+        )
 
 
 def _scalar(value: str):
@@ -295,6 +375,9 @@ def _extract_grus(graph: GraphWeights, tensors: dict, manifest: dict):
         hidden = int(_attribute(node, "hidden_size", 0))
         if hidden <= 0:
             raise ValueError(f"GRU node {node.name} has no hidden_size")
+        if any(attribute.name not in {"hidden_size", "linear_before_reset", "direction", "layout"}
+               for attribute in node.attribute):
+            raise ValueError(f"unsupported GRU attributes at {node.name}")
         if _attribute(node, "linear_before_reset", 0) != 1:
             raise ValueError(f"GRU node {node.name} must use linear_before_reset=1")
         direction = _attribute(node, "direction", b"forward")
@@ -695,6 +778,9 @@ def convert_fast8(model, model_type: str, feature: dict, model_cfg: dict | None,
         hidden = int(_attribute(node, "hidden_size", 0))
         if hidden <= 0 or _attribute(node, "direction", b"forward") != b"forward":
             raise ValueError(f"unsupported fast8 LSTM at {node.name}")
+        if any(attribute.name not in {"hidden_size", "direction", "input_forget"}
+               for attribute in node.attribute):
+            raise ValueError(f"unsupported fast8 LSTM attributes at {node.name}")
         if _attribute(node, "input_forget", 0) != 0 or node.input[7]:
             raise ValueError(f"fast8 LSTM input_forget/peepholes are unsupported at {node.name}")
         if len(node.input) != 12:
@@ -942,6 +1028,7 @@ def main() -> None:
         if model_type not in SUPPORTED_TYPES:
             raise ValueError(f"unsupported GigaEdge Enhance model_type: {model_type}")
         model = onnx.load(str(onnx_path), load_external_data=True)
+        validate_topology(model, model_type)
         op_types = {node.op_type for node in model.graph.node}
         if model_type == FAST8_TYPE:
             tensors, manifest, config, ignored = convert_fast8(

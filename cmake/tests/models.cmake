@@ -2128,12 +2128,23 @@ if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
                 "${AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF}" 8000 1600)
         set_tests_properties(gigaedge_enhance_fast8_concurrent_sessions_test PROPERTIES TIMEOUT 600)
     endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF)
+        add_test(NAME gigaedge_enhance_hybrid48_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF}")
+        set_tests_properties(gigaedge_enhance_hybrid48_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
     set(gigaedge_enhance_test_python "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON}")
     if (NOT gigaedge_enhance_test_python)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         set(gigaedge_enhance_test_python "${Python3_EXECUTABLE}")
     endif()
     if (gigaedge_enhance_test_python AND AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE)
+        add_test(NAME gigaedge_enhance_converter_guards
+            COMMAND "${gigaedge_enhance_test_python}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_converter_guards.py"
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}")
+        set_tests_properties(gigaedge_enhance_converter_guards PROPERTIES TIMEOUT 600)
         if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
             add_test(NAME gigaedge_enhance_quality48_parity
                 COMMAND "${gigaedge_enhance_test_python}"

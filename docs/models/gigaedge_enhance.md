@@ -156,8 +156,9 @@ first mel frame, previous gamma 1) and all states are reset between requests. A 
 concurrency test creates two offline sessions from one loaded model in parallel and
 checks finite, identical output for both the 48 kHz and `fast8` checkpoints; malformed
 GGUFs with context length above 64, an unsupported generator topology or a reversed
-`fast8` branch order are rejected before graph construction; the converter also rejects
-mismatched activation Q/DQ parameters and swapped history-buffer slices. A temporary
+`fast8` branch order are rejected before graph construction; the converter validates the
+complete exporter graph topology digest and RNN attributes, and rejects mismatched
+activation Q/DQ parameters and swapped history-buffer slices. A temporary
 `ai-edge-litert` comparison of the shipped 48 kHz TFLite and ONNX exports agreed within
 2.1e-7 max |Δ| on the synthetic fixture (offline max 1.79e-7); TFLite execution is not part
 of the native runtime or CI tests.
