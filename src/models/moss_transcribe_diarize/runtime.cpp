@@ -11,6 +11,7 @@
 #include "engine/framework/modules/speech_encoders/whisper_frontend.h"
 #include "engine/framework/modules/transformers/causal_decoder_runtime.h"
 #include "engine/framework/modules/weight_binding.h"
+#include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/sampling/hf_sampler.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <random>
 #include <stdexcept>
 
 namespace engine::models::moss_transcribe_diarize {
@@ -182,8 +184,15 @@ public:
         core::release_backend_graph_resources(execution_.backend(), lookup_graph_, true);
     }
 
-    void start(const runtime::AudioBuffer & audio, const std::string & instruction, int64_t max_tokens) {
+    void start(const runtime::AudioBuffer & audio, const GenerationOptions & generation) {
         reset();
+        const auto max_tokens = generation.max_tokens;
+        const auto & instruction = generation.instruction;
+        sampling_options_.do_sample = generation.do_sample;
+        sampling_options_.repetition_penalty = generation.repetition_penalty;
+        if (sampling_options_.do_sample) {
+            rng_.seed(runtime::random_u32_seed());
+        }
         const auto started = std::chrono::steady_clock::now();
         auto samples = audio::convert_interleaved_audio_to_mono_linear_resampled(
             audio.samples, audio.sample_rate, audio.channels, audio.sample_rate);
@@ -266,7 +275,8 @@ public:
             if (!generated_.empty()) {
                 logits_ = qwen3_runtime_->decode_token(generated_.back()).logits;
             }
-            const int32_t token = sampling::HfLogitsProcessor::argmax(logits_.data(), logits_.size(), "MOSS-Transcribe-Diarize");
+            const int32_t token = sampling::HfSampler{}.sample(
+                logits_, generated_, sampling_options_, sampling_scratch_, rng_, nullptr, "MOSS-Transcribe-Diarize");
             if (token == kEosToken) {
                 active_ = false;
                 debug::trace_log_scalar("moss_transcribe_diarize.generated_tokens", static_cast<int64_t>(generated_.size()));
@@ -308,6 +318,9 @@ private:
     int64_t max_tokens_ = 0;
     std::string decoded_text_;
     runtime::PartialTextPublisher partials_;
+    sampling::HfSamplingOptions sampling_options_;
+    sampling::HfSamplerScratch sampling_scratch_;
+    std::mt19937 rng_;
     std::vector<int32_t> generated_;
     std::vector<float> logits_;
     int64_t max_context_ = 0;
@@ -327,16 +340,16 @@ private:
 TranscribeRuntime::TranscribeRuntime(const assets::ResourceBundle & resources, core::ExecutionContext & execution)
     : impl_(std::make_unique<Impl>(resources, execution)) {}
 TranscribeRuntime::~TranscribeRuntime() = default;
-std::string TranscribeRuntime::transcribe(const runtime::AudioBuffer & audio, const std::string & instruction, int64_t max_tokens) {
-    start(audio, instruction, max_tokens);
+std::string TranscribeRuntime::transcribe(const runtime::AudioBuffer & audio, const GenerationOptions & generation) {
+    start(audio, generation);
     std::string text;
     while (auto delta = next_text()) {
         text += *delta;
     }
     return text;
 }
-void TranscribeRuntime::start(const runtime::AudioBuffer & audio, const std::string & instruction, int64_t max_tokens) {
-    impl_->start(audio, instruction, max_tokens);
+void TranscribeRuntime::start(const runtime::AudioBuffer & audio, const GenerationOptions & generation) {
+    impl_->start(audio, generation);
 }
 std::optional<std::string> TranscribeRuntime::next_text() { return impl_->next_text(); }
 void TranscribeRuntime::reset() { impl_->reset(); }
