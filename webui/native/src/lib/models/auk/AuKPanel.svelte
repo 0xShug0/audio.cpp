@@ -16,15 +16,15 @@
   const samplingNames = ['num_inference_steps', 'guidance_scale', 'sway_sampling_coef'];
   const runtimeNames = ['attention', 'mem_saver'];
 
-  function specsByName(names: string[]) {
+  function specsByName(specs: ParamSpec[], names: string[]) {
     return names
-      .map((name) => paramSpecs.find((spec) => spec.name === name))
+      .map((name) => specs.find((spec) => spec.name === name))
       .filter((spec): spec is ParamSpec => spec !== undefined);
   }
 
-  $: componentSpecs = specsByName(componentNames);
-  $: samplingSpecs = specsByName(samplingNames);
-  $: runtimeSpecs = specsByName(runtimeNames);
+  $: componentSpecs = specsByName(paramSpecs, componentNames);
+  $: samplingSpecs = specsByName(paramSpecs, samplingNames);
+  $: runtimeSpecs = specsByName(paramSpecs, runtimeNames);
   $: generator = String(advancedValues.model_gguf || 'auk-base-f32.gguf');
   $: variant = generator.startsWith('auk-flash-') ? 'AuK-Flash' : 'Base';
 </script>
@@ -50,7 +50,7 @@
 
   <div class="auk-grid">
     {#if task === 'tts'}
-      {#each specsByName(['instruct']) as spec}
+      {#each specsByName(paramSpecs, ['instruct']) as spec}
         <div class="auk-field wide">
           <label for="auk-param-instruct">{localizedParameterText(spec, 'label', tr)} <span>{tr('request.optional')}</span></label>
           <textarea id="auk-param-instruct" rows="2" disabled={busy}
@@ -61,7 +61,7 @@
         </div>
       {/each}
     {/if}
-    {#each specsByName(['duration_sec']) as spec}
+    {#each specsByName(paramSpecs, ['duration_sec']) as spec}
       <div class="auk-field">
         <label for="auk-param-duration">{localizedParameterText(spec, 'label', tr)} <span>{tr('request.optional')}</span></label>
         <input id="auk-param-duration" type="number" disabled={busy}
