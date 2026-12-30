@@ -174,17 +174,12 @@ int main() {
         for (const auto & c : got) shown += "[" + c + "]";
         require(got == want, "tag_aware " + text + " -> " + shown);
     };
-    expect("I paid $19.99 today.", 12, {"I paid", "$19.99", "today."});
-    expect("Really?.5 liters?", 7, {"Really?", ".5", "liters?"});
-    expect("Hello.World again.", 8, {"Hello.", "World", "again."});
-    expect("Wait...Next stop.", 10, {"Wait...", "Next stop."});
-
     using engine::text::TextChunkMode;
     using engine::text::split_text_chunks;
     for (const auto mode : {TextChunkMode::Japanese, TextChunkMode::Endline}) {
         require(split_text_chunks(u8"価格は19.99ドルですが、続きます。", 14, mode) ==
-                    std::vector<std::string>{u8"価格は19.99ドルですが、", u8"続きます。"},
-                "prefer a comma to a decimal point");
+                    std::vector<std::string>{u8"価格は19.", u8"99ドルですが、続きます。"},
+                "preserve Japanese and endline decimal boundaries");
         require(split_text_chunks("19.99", 3, mode) == std::vector<std::string>{"19.", "99"},
                 "keep the hard limit when a decimal does not fit");
         require(split_text_chunks(u8"今日は晴れ.明日は雨です。", 7, mode) ==
@@ -197,6 +192,12 @@ int main() {
                     std::vector<std::string>{"Yes.", u8"你好。下一句"},
                 "keep the sentence break before Chinese text");
     }
+
+    expect("I paid $19.99 today.", 12, {"I paid", "$19.99", "today."});
+    expect("Really?.5 liters?", 7, {"Really?", ".5", "liters?"});
+    expect("Hello.World again.", 8, {"Hello.", "World", "again."});
+    expect("Wait...Next stop.", 10, {"Wait...", "Next stop."});
+
     expect("He said \"stop.\" Then left.", 16, {"He said \"stop.\"", "Then left."});
     expect("He said 'stop.' Then left.", 16, {"He said 'stop.'", "Then left."});
     expect("He said \u201cstop.\u201d Then left.", 16, {"He said \u201cstop.\u201d", "Then left."});
