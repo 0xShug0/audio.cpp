@@ -1,5 +1,6 @@
 #include "engine/framework/modules/gated_delta_net_module.h"
 #include "engine/community_models/zonos3/backbone.h"
+#include "engine/community_models/zonos3/shared/experts.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/matmul_weight_store.h"
@@ -244,6 +245,7 @@ private:
         if (options_.moe.pin_host_weights && options_.moe.residency != moe::Residency::Staged) {
             throw std::runtime_error("zonos3.pin_experts requires zonos3.disk_experts=true");
         }
+        std::vector<moe::LayerSpec> expert_layers(hp_.n_layer);
         int top_k = 0;
         int min_experts = std::numeric_limits<int>::max();
         for (int layer = 1; layer < hp_.n_layer; ++layer) {
@@ -252,8 +254,14 @@ private:
                 throw std::runtime_error("zonos3 disk_experts requires the same top-k in every MoE layer");
             }
             top_k = used;
-            min_experts = std::min(min_experts, static_cast<int>(
-                source.require_metadata("blk." + std::to_string(layer) + ".ffn_up_exps.weight").shape[0]));
+            const auto prefix = "blk." + std::to_string(layer) + ".";
+            const auto bank = source.require_metadata(prefix + "ffn_up_exps.weight").shape;
+            if (bank.size() != 3 || bank[0] < used || bank[0] > hp_.n_expert) {
+                throw std::runtime_error("zonos3: backbone GGUF: " + prefix + "ffn_up_exps.weight has an invalid shape");
+            }
+            const int64_t experts = bank[0], hidden = bank[1], latent = bank[2];
+            min_experts = std::min(min_experts, static_cast<int>(experts));
+            expert_layers[layer] = expert_layer(prefix, experts, used, hidden, latent, consumed_);
         }
         top_k_ = top_k;
         if (options_.moe.residency == moe::Residency::Staged) {
@@ -265,20 +273,9 @@ private:
         stores_ = std::make_unique<core::MatmulWeightStore>(execution_, "zonos3.backbone.weights",
             16 * 1024 * 1024, core::MatmulWeightStore::Repack::Quantized);
         auto & plain = stores_->plain();
-        auto * expert_weights = &plain;
-        if (options_.moe.residency == moe::Residency::Resident && options_.repack_experts &&
-            !stores_->buffer_types().empty()) {
-            std::vector<moe::ExpertBank> banks;
-            for (int layer = 1; layer < hp_.n_layer; ++layer) {
-                for (const auto * projection : {"ffn_up_exps.weight", "ffn_gate_exps.weight", "ffn_down_exps.weight"}) {
-                    const auto name = "blk." + std::to_string(layer) + "." + projection;
-                    banks.push_back({source.require_metadata(name), hp_.expert_used[static_cast<size_t>(layer)]});
-                }
-            }
-            expert_weights = &stores_->store_for(moe::expert_buffer_type(
-                execution_.backend(), stores_->buffer_types(), banks, kPrefillChunk));
-        }
-        resources_ = std::make_unique<moe::MoeEngine>(execution_, *expert_weights, source, options_.moe,
+        auto & expert_weights = moe::select_expert_weight_store(
+            *stores_, source, options_.moe, options_.repack_experts, expert_layers, kPrefillChunk);
+        resources_ = std::make_unique<moe::MoeEngine>(execution_, expert_weights, source, options_.moe,
                                                         "zonos3.backbone.experts", 16 * 1024 * 1024);
         auto native = [&](const std::string & name, std::vector<int64_t> shape) {
             consumed_.insert(name);
@@ -342,24 +339,9 @@ private:
                 w.ffn_gate = matmul(p + "ffn_gate.weight", {hp_.n_ff, D});
                 w.ffn_down = matmul(p + "ffn_down.weight", {D, hp_.n_ff});
             } else {
-                const auto bank = source.require_metadata(p + "ffn_up_exps.weight").shape;  // {E, hidden, latent}
-                if (bank.size() != 3 || bank[0] < w.top_k || bank[0] > hp_.n_expert) {
-                    throw std::runtime_error("zonos3: backbone GGUF: " + p + "ffn_up_exps.weight has an invalid shape");
-                }
-                const int64_t experts = bank[0];
-                const int64_t hidden = bank[1];
-                const int64_t latent = bank[2];
-                const std::vector<std::string> names{p + "ffn_up_exps.weight", p + "ffn_gate_exps.weight",
-                                                     p + "ffn_down_exps.weight"};
-                moe::LayerBindings bindings;
-                const std::vector<std::vector<int64_t>> shapes{bank, bank, {experts, latent, hidden}};
-                for (size_t i = 0; i < names.size(); ++i) {
-                    consumed_.insert(names[i]);
-                    bindings.experts.push_back({names[i], names[i], shapes[i], assets::TensorStorageType::Native});
-                }
-                bindings.experts[0].role = moe::ProjectionRole::Up;
-                bindings.experts[1].role = moe::ProjectionRole::Gate;
-                bindings.experts[2].role = moe::ProjectionRole::Down;
+                auto & [bindings, math] = expert_layers[layer];
+                const auto experts = math.routing.experts;
+                const auto latent = bindings.experts.front().shape[2];
                 w.latent_down.weight = matmul(p + "ffn_latent_down.weight", {latent, D});
                 w.latent_up.weight = matmul(p + "ffn_latent_up.weight", {D, latent});
                 bindings.router = matmul(p + "router.weight", {experts, D});
@@ -368,12 +350,6 @@ private:
                 auto bias = source.require_f32(p + "router_bias", {experts});
                 for (auto & value : bias) value = -value;  // routing ranks logits - router_bias
                 bindings.selection_bias = plain.make_f32(core::TensorShape::from_dims({experts}), std::move(bias));
-                moe::LayerMath math;
-                math.routing.experts = experts;
-                math.routing.selected = w.top_k;
-                math.routing.scoring = moe::Scoring::SelectedSoftmax;
-                math.routing.normalization = moe::Normalization::None;
-                math.routing.precision = GGML_PREC_F32;
                 math.routing.contiguous_ids = resources_->staged();
                 w.expert = resources_->register_layer(std::move(bindings), math);
                 latent_ = static_cast<int>(latent);

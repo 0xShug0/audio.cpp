@@ -1,4 +1,5 @@
 #include "engine/community_models/zonos3_small/backbone.h"
+#include "engine/community_models/zonos3/shared/experts.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/matmul_weight_store.h"
@@ -309,23 +310,18 @@ private:
             throw std::runtime_error("zonos3_small: expert_cache_size must be between " +
                                      std::to_string(2 * hp_.n_expert_used) + " and " + std::to_string(hp_.n_expert));
         }
+        std::vector<moe::LayerSpec> expert_layers(hp_.n_layer);
+        for (int layer = hp_.moe_start_layer; layer < hp_.n_layer; ++layer) {
+            const auto prefix = "blk." + std::to_string(layer) + ".";
+            expert_layers[layer] = zonos3::expert_layer(prefix, hp_.n_expert, hp_.n_expert_used,
+                                                        hp_.expert_ff, hp_.expert_latent, consumed_);
+        }
         stores_ = std::make_unique<core::MatmulWeightStore>(execution_, "zonos3_small.backbone.weights",
             16 * 1024 * 1024, core::MatmulWeightStore::Repack::Quantized);
         auto & plain = stores_->plain();
-        auto * expert_weights = &plain;
-        if (options_.moe.residency == moe::Residency::Resident && options_.repack_experts &&
-            !stores_->buffer_types().empty()) {
-            std::vector<moe::ExpertBank> banks;
-            for (int layer = hp_.moe_start_layer; layer < hp_.n_layer; ++layer) {
-                for (const auto * projection : {"ffn_up_exps.weight", "ffn_gate_exps.weight", "ffn_down_exps.weight"}) {
-                    const auto name = "blk." + std::to_string(layer) + "." + projection;
-                    banks.push_back({source.require_metadata(name), hp_.n_expert_used});
-                }
-            }
-            expert_weights = &stores_->store_for(moe::expert_buffer_type(
-                execution_.backend(), stores_->buffer_types(), banks, kPrefillChunk));
-        }
-        resources_ = std::make_unique<moe::MoeEngine>(execution_, *expert_weights, source, options_.moe,
+        auto & expert_weights = moe::select_expert_weight_store(
+            *stores_, source, options_.moe, options_.repack_experts, expert_layers, kPrefillChunk);
+        resources_ = std::make_unique<moe::MoeEngine>(execution_, expert_weights, source, options_.moe,
                                                       "zonos3_small.backbone.experts", 16 * 1024 * 1024);
         auto native = [&](const std::string & name, std::vector<int64_t> shape) {
             consumed_.insert(name);
@@ -382,21 +378,9 @@ private:
                 w.ffn.gate_proj = projection(p + "ffn_gate", hp_.n_ff, D);
                 w.ffn.down_proj = projection(p + "ffn_down", D, hp_.n_ff);
             } else {
-                const int64_t experts = hp_.n_expert;
-                const int64_t hidden = hp_.expert_ff;
-                const int64_t latent = hp_.expert_latent;
-                const std::vector<std::string> names{p + "ffn_up_exps.weight", p + "ffn_gate_exps.weight",
-                                                     p + "ffn_down_exps.weight"};
-                const std::vector<std::vector<int64_t>> shapes{{experts, hidden, latent}, {experts, hidden, latent},
-                                                               {experts, latent, hidden}};
-                moe::LayerBindings bindings;
-                for (size_t i = 0; i < names.size(); ++i) {
-                    consumed_.insert(names[i]);
-                    bindings.experts.push_back({names[i], names[i], shapes[i], assets::TensorStorageType::Native});
-                }
-                bindings.experts[0].role = moe::ProjectionRole::Up;
-                bindings.experts[1].role = moe::ProjectionRole::Gate;
-                bindings.experts[2].role = moe::ProjectionRole::Down;
+                auto & [bindings, math] = expert_layers[layer];
+                const auto experts = math.routing.experts;
+                const auto latent = hp_.expert_latent;
                 w.latent_down = projection(p + "ffn_latent_down", latent, D);
                 w.latent_up = projection(p + "ffn_latent_up", D, latent);
                 bindings.router = f32(p + "router.weight", {experts, D});
@@ -404,12 +388,6 @@ private:
                 auto bias = source.require_f32(p + "router_bias", {experts});
                 for (auto & value : bias) value = -value;  // routing ranks logits - router_bias
                 bindings.selection_bias = plain.make_f32(core::TensorShape::from_dims({experts}), std::move(bias));
-                moe::LayerMath math;
-                math.routing.experts = experts;
-                math.routing.selected = hp_.n_expert_used;
-                math.routing.scoring = moe::Scoring::SelectedSoftmax;
-                math.routing.normalization = moe::Normalization::None;
-                math.routing.precision = GGML_PREC_F32;
                 math.routing.contiguous_ids = resources_->staged();
                 w.expert = resources_->register_layer(std::move(bindings), math);
             }

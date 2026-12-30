@@ -2,6 +2,7 @@
 #include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "moe_engine_internal.h"
 #include "engine/framework/core/backend.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/debug/trace.h"
 
 #include <algorithm>
@@ -11,25 +12,29 @@
 
 namespace engine::moe {
 
-ggml_backend_buffer_type_t expert_buffer_type(ggml_backend_t backend,
-    const std::vector<ggml_backend_buffer_type_t> & candidates, const std::vector<ExpertBank> & banks,
-    int64_t prefill_rows) {
-    // A 2-D MUL_MAT probe cannot establish support for MUL_MAT_ID.
-    for (auto * type : candidates) {
-        const auto supports = [&](const ExpertBank & expert) {
-            const auto & meta = expert.metadata;
-            const auto dtype = assets::ggml_type_for_tensor_dtype(meta.dtype);
-            for (const auto rows : {int64_t{1}, prefill_rows}) {
-                if (!core::buffer_type_supports_matmul_id_weight(backend, type, dtype,
-                        meta.shape.at(2), meta.shape.at(1), meta.shape.at(0), expert.selected, rows)) {
-                    return false;
+core::BackendWeightStore & select_expert_weight_store(
+    core::MatmulWeightStore & stores, const assets::TensorSource & source, const EngineConfig & config,
+    bool repack, const std::vector<LayerSpec> & layers, int64_t prefill_rows) {
+    auto & plain = stores.plain();
+    if (!repack || config.residency != Residency::Resident) return plain;
+
+    for (auto * candidate : stores.buffer_types()) {
+        const auto supports = [&](const LayerSpec & layer) {
+            for (const auto & bank : layer.bindings.experts) {
+                const auto storage = plain.backend_safe_loaded_storage_type(source, bank.name, bank.storage);
+                const auto type = assets::ggml_type_for_tensor_storage(storage);
+                for (const auto rows : {int64_t{1}, prefill_rows}) {
+                    if (!core::buffer_type_supports_matmul_id_weight(stores.backend(), candidate, type,
+                            bank.shape.at(2), bank.shape.at(1), bank.shape.at(0), layer.math.routing.selected, rows)) {
+                        return false;
+                    }
                 }
             }
             return true;
         };
-        if (std::all_of(banks.begin(), banks.end(), supports)) return type;
+        if (std::all_of(layers.begin(), layers.end(), supports)) return stores.store_for(candidate);
     }
-    return nullptr;
+    return plain;
 }
 
 class MoeEngine::Impl {

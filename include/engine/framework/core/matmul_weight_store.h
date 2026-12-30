@@ -30,6 +30,7 @@ public:
     std::vector<std::pair<std::string, size_t>> extra_buffers() const;
 
     // Expert banks require a separate MUL_MAT_ID capability check.
+    ggml_backend_t backend() const noexcept { return backend_; }
     const auto & buffer_types() const noexcept { return types_; }
     BackendWeightStore & store_for(ggml_backend_buffer_type_t type) {
         return type ? *extra_store(type).store : plain_;

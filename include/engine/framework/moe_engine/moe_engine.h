@@ -9,6 +9,8 @@
 #include <memory>
 #include <vector>
 
+namespace engine::core { class MatmulWeightStore; }
+
 namespace engine::moe {
 class MoePreparedGraph;
 
@@ -72,15 +74,6 @@ struct ExpertTensorBinding {
     assets::TensorStorageType storage = assets::TensorStorageType::Native;
     ProjectionRole role = ProjectionRole::Up;
 };
-// A resident expert store must support every bank for both decode and prefill.
-struct ExpertBank {
-    assets::TensorMetadata metadata;
-    int64_t selected;
-};
-ggml_backend_buffer_type_t expert_buffer_type(ggml_backend_t backend,
-    const std::vector<ggml_backend_buffer_type_t> & candidates, const std::vector<ExpertBank> & banks,
-    int64_t prefill_rows);
-
 struct LayerBindings {
     core::TensorValue router, selection_bias;
     std::vector<ExpertTensorBinding> experts;
@@ -89,6 +82,16 @@ struct LayerMath {
     RoutingConfig routing;
     ExpertMath experts;
 };
+struct LayerSpec {
+    LayerBindings bindings;
+    LayerMath math;
+};
+
+// Select one resident store before registering the layers with MoeEngine.
+core::BackendWeightStore & select_expert_weight_store(
+    core::MatmulWeightStore & stores, const assets::TensorSource & source, const EngineConfig & config,
+    bool repack, const std::vector<LayerSpec> & layers, int64_t prefill_rows);
+
 struct LayerId {
     size_t index = 0;
     const void * owner = nullptr;
