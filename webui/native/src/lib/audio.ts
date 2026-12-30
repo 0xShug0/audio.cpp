@@ -1,27 +1,34 @@
+import { pcm16WavInfo } from './media/pcm_wav';
+
 function writeAscii(view: DataView, offset: number, text: string) {
   for (let index = 0; index < text.length; index += 1) {
     view.setUint8(offset + index, text.charCodeAt(index));
   }
 }
 
-export function encodePcm16Wav(buffer: AudioBuffer): Blob {
-  const channels = buffer.numberOfChannels;
-  const frames = buffer.length;
-  const bytes = new ArrayBuffer(44 + frames * channels * 2);
-  const view = new DataView(bytes);
+function writePcm16WavHeader(view: DataView, sampleRate: number, channels: number, dataBytes: number) {
   writeAscii(view, 0, 'RIFF');
-  view.setUint32(4, 36 + frames * channels * 2, true);
+  view.setUint32(4, 36 + dataBytes, true);
   writeAscii(view, 8, 'WAVE');
   writeAscii(view, 12, 'fmt ');
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, channels, true);
-  view.setUint32(24, buffer.sampleRate, true);
-  view.setUint32(28, buffer.sampleRate * channels * 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
   view.setUint16(32, channels * 2, true);
   view.setUint16(34, 16, true);
   writeAscii(view, 36, 'data');
-  view.setUint32(40, frames * channels * 2, true);
+  view.setUint32(40, dataBytes, true);
+}
+
+export function encodePcm16Wav(buffer: AudioBuffer): Blob {
+  const channels = buffer.numberOfChannels;
+  const frames = buffer.length;
+  const dataBytes = frames * channels * 2;
+  const bytes = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(bytes);
+  writePcm16WavHeader(view, buffer.sampleRate, channels, dataBytes);
 
   const samples = Array.from({ length: channels }, (_, channel) => buffer.getChannelData(channel));
   let offset = 44;
@@ -39,15 +46,40 @@ export async function concatenateAudioBlobs(blobs: Blob[]): Promise<Blob> {
   if (!blobs.length) throw new Error('No audio chunks were generated.');
   if (blobs.length === 1) return blobs[0];
 
+  const buffers = await Promise.all(blobs.map((blob) => blob.arrayBuffer()));
+  const pcm = buffers.map((buffer) => {
+    try {
+      return pcm16WavInfo(new Uint8Array(buffer));
+    } catch {
+      return null;
+    }
+  });
+  if (pcm.some((chunk) => chunk?.frames === 0)) {
+    throw new Error('Generated chunks contain no audio samples and cannot be joined.');
+  }
+  const formatError = 'Generated chunks use different audio formats and cannot be joined.';
+  // Web Audio decoding resamples to the context rate. Join PCM16 directly.
+  if (pcm.every((chunk) => chunk !== null)) {
+    const { sampleRate, channels } = pcm[0];
+    if (pcm.some((chunk) => chunk.sampleRate !== sampleRate || chunk.channels !== channels)) {
+      throw new Error(formatError);
+    }
+    const payloads = pcm.map((chunk, index) =>
+      new Uint8Array(buffers[index], chunk.body, chunk.frames * channels * 2));
+    const dataBytes = payloads.reduce((sum, payload) => sum + payload.byteLength, 0);
+    const header = new ArrayBuffer(44);
+    writePcm16WavHeader(new DataView(header), sampleRate, channels, dataBytes);
+    return new Blob([header, ...payloads], { type: 'audio/wav' });
+  }
+
   const context = new AudioContext();
   try {
-    const decoded = await Promise.all(blobs.map(async (blob) =>
-      context.decodeAudioData(await blob.arrayBuffer())));
+    const decoded = await Promise.all(buffers.map((buffer) => context.decodeAudioData(buffer)));
     const sampleRate = decoded[0].sampleRate;
     const channels = decoded[0].numberOfChannels;
     for (const chunk of decoded) {
       if (chunk.sampleRate !== sampleRate || chunk.numberOfChannels !== channels) {
-        throw new Error('Generated chunks use different audio formats and cannot be joined.');
+        throw new Error(formatError);
       }
     }
     const totalFrames = decoded.reduce((sum, chunk) => sum + chunk.length, 0);
