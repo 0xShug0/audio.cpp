@@ -383,6 +383,20 @@ void test_lone_space_starts_word() {
     }
 }
 
+void test_word_end_strategy() {
+    using namespace engine::community_models::parakeet_tdt;
+    engine::test::require(parse_word_end_strategy("next_word") == ParakeetWordEnd::NextWord &&
+                              parse_word_end_strategy("last_token") == ParakeetWordEnd::TokenDuration,
+                          "both word_end_strategy values are known");
+    bool refused = false;
+    try {
+        (void)parse_word_end_strategy("last_word");
+    } catch (const engine::runtime::InvalidRequestError &) {
+        refused = true;
+    }
+    engine::test::require(refused, "an unknown word_end_strategy is refused");
+}
+
 void test_token_duration_timestamps() {
     using namespace engine::community_models::parakeet_tdt;
     std::vector<size_t> word_piece_ends;
@@ -522,6 +536,7 @@ int main() {
     try {
         test_config(root);
         test_weight_storage(root);
+        test_word_end_strategy();
         test_token_duration_timestamps();
         test_stateless_punctuation();
         test_lone_space_starts_word();

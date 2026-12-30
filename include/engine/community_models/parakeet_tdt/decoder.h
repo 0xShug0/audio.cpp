@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session.h"
 #include "engine/community_models/parakeet_tdt/assets.h"
 #include "engine/community_models/parakeet_tdt/encoder.h"
@@ -20,6 +21,13 @@ enum class ParakeetWordEnd {
     NextWord,
     TokenDuration,
 };
+
+// The values of the word_end_strategy request option.
+inline ParakeetWordEnd parse_word_end_strategy(const std::string & value) {
+    if (value == "next_word") return ParakeetWordEnd::NextWord;
+    if (value == "last_token") return ParakeetWordEnd::TokenDuration;
+    throw runtime::InvalidRequestError("Parakeet TDT word_end_strategy must be next_word or last_token");
+}
 
 struct ParakeetDecodeOptions {
     int64_t max_tokens = 0;

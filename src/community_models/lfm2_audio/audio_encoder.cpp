@@ -1,11 +1,9 @@
 #include "engine/community_models/lfm2_audio/audio_encoder.h"
 #include "engine/framework/modules/speech_encoders/conformer_encoder_runtime.h"
 
-#include "weight_stores.h"
-
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/graph_workspace.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conformer_modules.h"
@@ -139,7 +137,7 @@ audio::NemoMelFrontend make_frontend(int64_t n_mels) {
 }
 
 struct EncoderWeights {
-    std::unique_ptr<WeightStores> stores;
+    std::unique_ptr<core::MatmulWeightStore> stores;
     modules::DepthwiseConvSubsamplingWeights subsampling;
     std::vector<modules::RelativeConformerBlockWeights> blocks;
     modules::NormWeights adapter_norm;
@@ -169,7 +167,8 @@ modules::Conv2dWeights load_conv2d(
 EncoderWeights load_encoder_weights(
     const assets::TensorSource & source, const Lfm2FastConformerEncoderConfig & config, core::ExecutionContext & execution, bool cpu_repack) {
     EncoderWeights out;
-    out.stores = std::make_unique<WeightStores>(execution, "lfm2_audio.encoder.weights", kWeightContextBytes, cpu_repack);
+    out.stores = std::make_unique<core::MatmulWeightStore>(execution, "lfm2_audio.encoder.weights", kWeightContextBytes,
+        cpu_repack ? core::MatmulWeightStore::Repack::Supported : core::MatmulWeightStore::Repack::Disabled);
     auto & store = out.stores->plain();
 
     // The linears' weights, linear_pos included, go through load_matmul,

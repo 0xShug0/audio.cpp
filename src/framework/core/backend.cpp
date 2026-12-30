@@ -728,6 +728,25 @@ bool buffer_type_supports_matmul_weight(
     return supported;
 }
 
+bool buffer_type_supports_matmul_id_weight(
+    ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type,
+    int64_t ne0, int64_t ne1, int64_t experts, int64_t selected, int64_t tokens) {
+    auto * device = backend ? ggml_backend_get_device(backend) : nullptr;
+    if (!device || !buffer_type || ne0 <= 0 || ne1 <= 0 || ne0 % ggml_blck_size(type) != 0 ||
+        selected <= 0 || selected > experts || tokens <= 0) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the expert weight buffer probe context");
+
+    auto * bank = ggml_new_tensor_3d(ctx.get(), type, ne0, ne1, experts);
+    auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, ne0, 1, tokens);
+    auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, selected, tokens);
+    ggml_backend_buffer_ptr buffer(ggml_backend_buft_alloc_buffer(buffer_type, 0));
+    bank->buffer = buffer.get();
+    return ggml_backend_dev_supports_op(device, ggml_mul_mat_id(ctx.get(), bank, input, ids));
+}
+
 bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config) {
     const auto block = ggml_blck_size(type);
     const auto width = config.width == 0 ? block : config.width;

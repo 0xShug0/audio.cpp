@@ -3,7 +3,7 @@
 #include "lfm2_blocks.h"
 
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/lookup_modules.h"
@@ -64,7 +64,7 @@ constexpr int64_t kCacheStepGranule = 256;
 constexpr int64_t kPrefillBlockSteps = 256;
 
 struct BackboneWeights {
-    std::unique_ptr<WeightStores> stores;
+    std::unique_ptr<core::MatmulWeightStore> stores;
     TensorValue token_embedding;  // [vocab, hidden]
     TensorValue token_lookup;     // token_embedding, or an F16 copy (see load_weights)
     TensorValue text_head;        // token_embedding, or a repacked copy (see load_weights)
@@ -90,7 +90,8 @@ BackboneWeights load_weights(
     const AudioEmbeddingSource & audio,
     bool cpu_repack) {
     BackboneWeights out;
-    out.stores = std::make_unique<WeightStores>(execution, "lfm2_audio.backbone.weights", kWeightContextBytes, cpu_repack);
+    out.stores = std::make_unique<core::MatmulWeightStore>(execution, "lfm2_audio.backbone.weights", kWeightContextBytes,
+        cpu_repack ? core::MatmulWeightStore::Repack::Supported : core::MatmulWeightStore::Repack::Disabled);
     auto & store = out.stores->plain();
     const auto native = assets::TensorStorageType::Native;
     const int64_t d = config.hidden_size;
@@ -106,7 +107,7 @@ BackboneWeights load_weights(
     // from, so where a CPU extra buffer takes its type (Q6_K or Q8_0 on Arm,
     // also F16 with AMX) the head gets a copy of its own there, as llama.cpp's
     // output head does.
-    out.text_head = out.stores->matmul_buffer_type(out.token_embedding.tensor->type, config.vocab_size, d) != nullptr
+    out.text_head = out.stores->can_repack(out.token_embedding.tensor->type, config.vocab_size, d)
         ? out.stores->load_matmul(source, "token_embd.weight", {config.vocab_size, d})
         : out.token_embedding;
     out.final_norm = {store.load_f32_tensor(source, "token_embd_norm.weight", {d}), std::nullopt};

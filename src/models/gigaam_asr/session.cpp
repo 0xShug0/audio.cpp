@@ -636,7 +636,9 @@ private:
                 throw std::runtime_error("GigaAM audio_chunk_mode=vad needs a VAD model, and there is none at " +
                                          path.string() + ": set gigaam_asr.vad_model_path");
             }
-            auto model = runtime::make_default_registry().load(path);
+            runtime::ModelLoadRequest load;
+            load.model_path = path;
+            auto model = runtime::load_vad_model(load);
             auto session = model->create_task_session({runtime::VoiceTaskKind::Vad, runtime::RunMode::Offline},
                                                       {options().backend, {}});
             auto * offline = dynamic_cast<runtime::IOfflineVoiceTaskSession *>(session.get());
