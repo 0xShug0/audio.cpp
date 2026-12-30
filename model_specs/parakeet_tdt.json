@@ -288,6 +288,34 @@
         "Orukeet-GGUF/orukeet-f16.gguf"
       ],
       "strip_prefix": "Orukeet-GGUF"
+    },
+    {
+      "id": "parakeet_ultra_q8_0",
+      "display_name": "Parakeet Ultra Q8_0 GGUF (Parakeet-TDT 0.6B v3 fine-tune)",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Parakeet-Ultra-GGUF",
+      "files": [
+        "parakeet-ultra-q8_0.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "drakulavich/Parakeet-Ultra-GGUF"
+      }
+    },
+    {
+      "id": "parakeet_ultra_f16",
+      "display_name": "Parakeet Ultra F16 GGUF (Parakeet-TDT 0.6B v3 fine-tune)",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Parakeet-Ultra-GGUF",
+      "files": [
+        "parakeet-ultra-f16.gguf"
+      ],
+      "download": {
+        "kind": "huggingface_snapshot",
+        "repo": "drakulavich/Parakeet-Ultra-GGUF"
+      }
     }
   ],
   "dependencies": [],
