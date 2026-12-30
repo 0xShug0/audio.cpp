@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Package stock Parakeet-TDT v3 with opt-in config-driven subsampling scaling.
+"""Package stock Parakeet-TDT v3 or Parakeet Ultra with config-driven subsampling scaling.
 
-Download nvidia/parakeet-tdt-0.6b-v3 at SOURCE_REVISION, then run:
+Download one of the CHECKPOINTS at its pinned revision, then run:
 
     python tools/gguf/parakeet_tdt_convert.py \
         --source models/parakeet-tdt-0.6b-v3 \
@@ -12,7 +12,7 @@ Download nvidia/parakeet-tdt-0.6b-v3 at SOURCE_REVISION, then run:
 Only the embedded config is marked. The source and projection values are not
 modified. The native converter handles quantization, package specs and sidecars.
 Requires a loader supporting encoder_config.subsampling_scale_mode; older builds
-ignore the marker and retain legacy scaling. This is not a fine-tune converter.
+ignore the marker and retain legacy scaling. Other fine-tunes are rejected.
 """
 from __future__ import annotations
 
@@ -23,13 +23,18 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-SOURCE_REVISION = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
-SOURCE_SHA256 = "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11"
+# SHA-256 of model.safetensors -> Hugging Face repository and revision.
+CHECKPOINTS = {
+    "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11":
+        "nvidia/parakeet-tdt-0.6b-v3 at 541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+    "c9608f36d0ab956c14bfcc525479b0746b3b42a56f6949ec85c14eb7466717dc":
+        "moondream/parakeet-ultra at 73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b",
+}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--source", type=Path, required=True, help="unmodified stock Hugging Face snapshot")
+    parser.add_argument("--source", type=Path, required=True, help="unmodified Hugging Face snapshot")
     parser.add_argument("--converter", type=Path, required=True, help="audiocpp_gguf executable")
     parser.add_argument("--output", type=Path, required=True, help="GGUF destination; must not already exist")
     parser.add_argument("--type", choices=("f16", "q8_0"), default="q8_0")
@@ -41,15 +46,15 @@ def main() -> None:
     config = json.loads((source / "config.json").read_text(encoding="utf-8"))
     encoder = config["encoder_config"]
     if config.get("model_type") != "parakeet_tdt" or encoder.get("scale_input") is not False:
-        raise ValueError("expected stock Parakeet-TDT v3 config with scale_input=false")
+        raise ValueError("expected a Parakeet-TDT v3 config with scale_input=false")
     # Prepared derivatives can have the same upstream config, but transformed
-    # weights. Mark only the pinned, unmodified stock checkpoint.
+    # weights. Mark only the pinned, unmodified checkpoints.
     digest = hashlib.sha256()
     with weights.open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
             digest.update(block)
-    if digest.hexdigest() != SOURCE_SHA256:
-        raise ValueError(f"checkpoint is not stock Parakeet v3 at {SOURCE_REVISION}; do not mark prepared variants")
+    if digest.hexdigest() not in CHECKPOINTS:
+        raise ValueError(f"checkpoint is not one of {', '.join(CHECKPOINTS.values())}; do not mark prepared variants")
     encoder["subsampling_scale_mode"] = "config"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="parakeet-tdt-config-") as temporary:
