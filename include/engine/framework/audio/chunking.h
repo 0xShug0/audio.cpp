@@ -91,7 +91,8 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
 std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
     const runtime::AudioBuffer & audio,
     runtime::IOfflineVoiceTaskSession & vad_session,
-    const VadAudioChunkOptions & options);
+    const VadAudioChunkOptions & options,
+    std::vector<runtime::SpeechSegment> * speech_segments = nullptr);  // receives what the VAD found
 
 // A chunk shorter than min_samples (for example one STFT window) cannot be decoded. One that directly follows the
 // previous chunk is attached to it; if the joined chunk would be longer than max_samples (the longest audio the model

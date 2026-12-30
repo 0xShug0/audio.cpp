@@ -70,8 +70,13 @@ audiocpp_cli --task asr --mode streaming \
 | `--audio` | WAV path | required | Speech input. |
 | `--max-tokens` | integer | audio-duration derived | Maximum generated transcript tokens. Defaults to audio-duration derived limit. Nonpositive values select the automatic budget. |
 | `--request-option audio_chunk_mode=...` | `auto`, `fixed`, `vad`, `none` | `auto` | Long-form audio chunking policy. |
-| `--request-option audio_chunk_duration_sec=...` | seconds | `60` | Maximum chunk duration for `auto`, `fixed`, and `vad`. |
+| `--request-option audio_chunk_duration_sec=...` | seconds | `30` | Maximum chunk duration for `auto`, `fixed`, and `vad`. |
 | `--text-out` | TXT path | not set | Transcript output. |
+
+Long recordings can lose words or repeat phrases with 60-second chunks.
+Use `--request-option audio_chunk_duration_sec=60` to reproduce the previous
+limit. The limit also applies when a streaming session is finalized.
+`audio_chunk_mode=none` bypasses chunking.
 
 ## Session Options (use with `--session-option`)
 

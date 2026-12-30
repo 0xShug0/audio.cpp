@@ -1,5 +1,5 @@
 #include "engine/community_models/parakeet_tdt/encoder.h"
-#include "engine/community_models/parakeet_tdt/routing.h"
+#include "engine/community_models/parakeet_tdt/encoder_input_block.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
@@ -12,7 +12,6 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
-#include "engine/framework/runtime/graph_optimizer.h"
 
 #include "../../framework/modules/attention/attention_internal.h"
 
@@ -32,7 +31,18 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-engine::core::TensorValue build_metal_subsampling(
+// Broadcast each frame flag across channels. Materializing the full mask
+// uses a single CPU thread and is particularly costly before subsampling.
+core::TensorValue mask_cpu_frames(core::ModuleBuildContext & ctx, const core::TensorValue & input,
+                                  const core::TensorValue & keep_mask) {
+    const auto & dims = input.shape.dims;
+    core::validate_shape(keep_mask, core::TensorShape::from_dims({dims[0], dims[1]}), "keep_mask");
+    auto * mask = ggml_cast(ctx.ggml, keep_mask.tensor, GGML_TYPE_F32);
+    auto * frames = ggml_reshape_3d(ctx.ggml, mask, 1, dims[1], dims[0]);
+    return core::wrap_tensor(ggml_mul(ctx.ggml, input.tensor, frames), input.shape);
+}
+
+engine::core::TensorValue build_channels_last_subsampling(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input,
     const modules::DepthwiseConvSubsamplingWeights & weights,
@@ -41,24 +51,42 @@ engine::core::TensorValue build_metal_subsampling(
     const auto channels = weights.input_conv.weight.shape.dims[0];
     engine::modules::Conv2dConfig conv{1, channels, kernel, kernel,
         static_cast<int>(stride), static_cast<int>(stride), 1, 1, 1, 1, true};
+    const bool cpu = ctx.backend_type == core::BackendType::Cpu;
+    if (cpu) {
+        conv.impl = modules::Conv2dImpl::ChannelFast;
+        // Half weights use the canonical convolution. Add the bias after
+        // layout conversion to avoid expanding it over the full spectrogram.
+        conv.use_bias = false;
+    }
     auto x = engine::modules::ReshapeModule({engine::core::TensorShape::from_dims(
         {input.shape.dims[0], input.shape.dims[2], input.shape.dims[3], 1})}).build(ctx, input);
     x = engine::modules::Conv2dModule(conv).build(ctx, x, weights.input_conv,
         engine::modules::Conv2dLayout::ChannelsLast);
+    if (cpu) {
+        x = modules::AddModule(false, true).build(ctx, x, weights.input_conv.bias.value());
+    }
     auto mask = [&](const engine::core::TensorValue & value, size_t index) {
         const auto & dims = value.shape.dims;
         auto flat = engine::modules::ReshapeModule({engine::core::TensorShape::from_dims(
             {dims[0], dims[1], dims[2] * dims[3]})}).build(ctx, value);
-        flat = engine::modules::MaskingModule().build(ctx, flat, masks[index]);
+        flat = cpu
+            ? mask_cpu_frames(ctx, flat, masks[index])
+            : modules::MaskingModule().build(ctx, flat, masks[index]);
         return engine::modules::ReshapeModule({value.shape}).build(ctx, flat);
     };
     x = engine::modules::ReluModule().build(ctx, mask(x, 0));
     engine::modules::DepthwiseConv2dConfig depthwise{channels, kernel, kernel,
         static_cast<int>(stride), static_cast<int>(stride), 1, 1, 1, 1, true};
+    if (cpu) depthwise.impl = modules::Conv2dImpl::ChannelFast;
     for (size_t i = 0; i < weights.stages.size(); ++i) {
         const auto & layer = weights.stages[i];
-        x = engine::modules::DepthwiseConv2dModule(depthwise).build(ctx, x,
-            layer.depthwise, engine::modules::Conv2dLayout::ChannelsLast);
+        auto filter = layer.depthwise;
+        // Depthwise convolution computes in F32. Cast before layout selection
+        // so packed half weights can also use the CPU channels-last kernel.
+        if (cpu && filter.weight.type != GGML_TYPE_F32) {
+            filter.weight = core::wrap_tensor(ggml_cast(ctx.ggml, filter.weight.tensor, GGML_TYPE_F32), filter.weight.shape);
+        }
+        x = modules::DepthwiseConv2dModule(depthwise).build(ctx, x, filter, modules::Conv2dLayout::ChannelsLast);
         x = mask(x, i + 1);
         const auto weight = engine::modules::ReshapeModule({
             engine::core::TensorShape::from_dims({channels, channels})}).build(ctx, layer.pointwise.weight);
@@ -104,17 +132,25 @@ engine::core::TensorValue build_fastconformer_conv_module(
         input_btc,
         weights.conv_pw1);
     x = modules::GLUModule({core::uses_ggml_cuda_or_hip_backend(ctx.backend_type)}).build(ctx, x);
-    x = engine::modules::MaskingModule().build(ctx, x, keep_mask);
-    x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
-
-    const int64_t d_model = x.shape.dims[1];
-    x = pad_symmetric_1d(ctx, x, conv_kernel);
-    // use_bias=true: weights.conv_dw_bias holds the batch-norm bias term folded
-    // into the depthwise conv by fold_bn() in weights.cpp (-running_mean*scale +
-    // bn_bias) — it is not an optional/zero bias, it is load-bearing.
-    x = engine::modules::DepthwiseConv1dModule({d_model, conv_kernel, 1, 0, 1, true})
-            .build(ctx, x, {weights.conv_dw_weight, weights.conv_dw_bias});
-    x = engine::modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
+    const int64_t d_model = x.shape.dims[2];
+    if (ctx.backend_type == core::BackendType::Cpu) {
+        // Keep BTC through masking and padding. The CPU time-major depthwise
+        // kernel returns BTC, so the folded batch-norm bias broadcasts directly.
+        x = mask_cpu_frames(ctx, x, keep_mask);
+        const int pad = (conv_kernel - 1) / 2;
+        auto * padded = ggml_pad_ext(ctx.ggml, x.tensor, 0, 0, pad, pad, 0, 0, 0, 0);
+        x = core::wrap_tensor(padded, core::TensorShape::from_dims({1, x.shape.dims[1] + 2 * pad, d_model}));
+        x = modules::DepthwiseConv1dModule({d_model, conv_kernel, 1, 0, 1, false})
+                .build_time_major(ctx, x, {weights.conv_dw_weight, std::nullopt});
+        x = core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, weights.conv_dw_bias.tensor), x.shape);
+    } else {
+        x = modules::MaskingModule().build(ctx, x, keep_mask);
+        x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
+        x = pad_symmetric_1d(ctx, x, conv_kernel);
+        x = modules::DepthwiseConv1dModule({d_model, conv_kernel, 1, 0, 1, true})
+                .build(ctx, x, {weights.conv_dw_weight, weights.conv_dw_bias});
+        x = modules::TransposeModule({{0, 2, 1, 3}, 3}).build(ctx, x);
+    }
     x = engine::modules::SiluModule().build(ctx, x);
     return engine::modules::LinearModule({d_model, d_model, false}).build(ctx, x, weights.conv_pw2);
 }
@@ -161,23 +197,6 @@ engine::core::TensorValue relative_shift_view(
             static_cast<size_t>(seq_len - 1) * base->nb[0]),
         engine::core::TensorShape::from_dims({1, heads, seq_len, seq_len}),
         GGML_TYPE_F32);
-}
-
-engine::runtime::GraphOptimizationBackend graph_optimizer_backend_for(engine::core::BackendType type) {
-    switch (type) {
-        case engine::core::BackendType::Cpu:
-            return engine::runtime::GraphOptimizationBackend::Cpu;
-        case engine::core::BackendType::Cuda:
-        case engine::core::BackendType::Hip:
-            return engine::runtime::GraphOptimizationBackend::Gpu;
-        case engine::core::BackendType::Vulkan:
-        case engine::core::BackendType::Metal:
-        case engine::core::BackendType::WebGPU:
-        case engine::core::BackendType::Sycl:
-        case engine::core::BackendType::BestAvailable:
-            return engine::runtime::GraphOptimizationBackend::Other;
-    }
-    return engine::runtime::GraphOptimizationBackend::Other;
 }
 
 }  // namespace
@@ -253,8 +272,15 @@ engine::core::TensorValue build_encoder_layer(
     auto p = ai::reshape_heads(ctx, projected_pos_emb, heads, head_dim);
     auto p_heads = ai::permute_tensor(ctx, p, {0, 2, 1, 3});
 
-    auto q_u = ai::add_attention_bias(ctx, q_heads, weights.pos_bias_u, heads, head_dim);
-    auto q_v = ai::add_attention_bias(ctx, q_heads, weights.pos_bias_v, heads, head_dim);
+    const auto biased_query = [&](const core::TensorValue & bias) {
+        if (ctx.backend_type != core::BackendType::Cpu) {
+            return ai::add_attention_bias(ctx, q_heads, bias, heads, head_dim);
+        }
+        auto view = core::reshape_tensor(ctx, bias, core::TensorShape::from_dims({1, heads, 1, head_dim}));
+        return core::wrap_tensor(ggml_add(ctx.ggml, q_heads.tensor, view.tensor), q_heads.shape);
+    };
+    auto q_u = biased_query(weights.pos_bias_u);
+    auto q_v = biased_query(weights.pos_bias_v);
 
     auto matrix_bd_raw = engine::modules::MatMulModule().build(ctx, q_v, ai::permute_tensor(ctx, p_heads, {0, 1, 3, 2}));
     auto matrix_bd = relative_shift_view(ctx, matrix_bd_raw, seq_len);
@@ -419,9 +445,9 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
     }
 
     core::TensorValue x;
-    if (ctx.backend_type == core::BackendType::Metal) {
+    if (ctx.backend_type == core::BackendType::Metal || ctx.backend_type == core::BackendType::Cpu) {
         const auto input = core::reshape_tensor(ctx, graph->input, core::TensorShape::from_dims({1, 1, input_frames, feature_dim}));
-        x = build_metal_subsampling(ctx, input, enc_weights.subsampling, k, s,
+        x = build_channels_last_subsampling(ctx, input, enc_weights.subsampling, k, s,
             {graph->mask1, graph->mask2, graph->mask3});
         x = modules::LinearModule({enc.subsampling_channels * stage3_features, enc.hidden_size, true})
             .build(ctx, x, enc_weights.subsampling.projection);
@@ -449,9 +475,8 @@ void ParakeetFastConformerEncoderRuntime::ensure_graph(int64_t input_frames, int
 
     // No projector here — encoder outputs raw 1024-dim. Projection to 640 happens in decoder joint_enc.
     graph->output = x;
-    const auto backend = graph_optimizer_backend_for(execution_context_->backend_type());
     const auto alloc_start = Clock::now();
-    encoder.prepare(graph->output, assets_->impl->encoder_graph_options(backend));
+    encoder.prepare(graph->output);
     debug::timing_log_scalar("parakeet_tdt.encoder.graph_alloc_ms", engine::debug::elapsed_ms(alloc_start, Clock::now()));
     debug::trace_log_scalar("parakeet_tdt.encoder.graph_buffer_bytes", static_cast<int64_t>(encoder.workspace_bytes()));
     encoder.initialize_positions(positions_.get(enc.hidden_size, stage3_frames, enc.max_position_embeddings));

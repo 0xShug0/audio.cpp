@@ -1,32 +1,18 @@
 # MusicGen Small
 
-[MusicGen Small](https://huggingface.co/facebook/musicgen-small) (Meta, 0.4B) generates
-music from a text description. A T5-base text encoder conditions an autoregressive
-transformer over interleaved 32 kHz EnCodec codes (four codebooks, delay pattern), and the
-EnCodec decoder renders the codes to mono audio. This is a community port
-(`src/community_models/musicgen/`); inference needs no Python installation.
+[MusicGen Small](https://huggingface.co/facebook/musicgen-small) generates instrumental music from an English text description.
 
-Text-to-music is the supported path. Audio-prompt continuation, melody/style conditioning,
-and the medium/large/stereo variants are not implemented yet.
+| Field | Value |
+|---|---|
+| Family | `musicgen` (experimental community model) |
+| CLI task | `gen` |
+| Mode | `offline` |
+| Input | English text prompt |
+| Output | Mono 32 kHz audio, up to 30 seconds |
 
-## Conversion
+## Weights
 
-Download the `facebook/musicgen-small` snapshot (`model.safetensors`, `config.json`,
-`spiece.model`) — the checkpoint bundles the language model, the T5 text encoder and the
-EnCodec codec. Build `audiocpp_gguf`, then run:
-
-```bash
-python tools/gguf/musicgen_convert.py \
-  --source models/musicgen-small \
-  --type q8_0 \
-  --output models/musicgen-small-GGUF/musicgen-small-q8_0.gguf
-```
-
-Use `--type q4_k` for the smaller package. The Q4 recipe keeps codebook embeddings, output
-heads, packed cross-attention K/V and FFN down-projections at Q6_K and the text encoder at
-Q8_0; EnCodec decoder weights stay F32 in every package. The GGUF embeds the configuration,
-the SentencePiece model and the schema-v1 contract; the EnCodec encoder half and the T5
-decoder are excluded.
+[Convert the upstream checkpoint](#conversion) to a single F16, Q8_0 or Q4_K GGUF. The example uses Q8_0.
 
 ## Quick Start
 
@@ -54,21 +40,26 @@ audiocpp_cli --task gen --family musicgen \
 |---|---|---|
 | `musicgen.weight_type` | `native` | LM/text-encoder weight storage. EnCodec decoder weights always load at their stored F32 precision. |
 
-## Generation Notes
+## Limitations
 
-Guided generation runs two decoder streams (conditional and null) with separate KV caches,
-sequentially through one shared weight set. The null stream's cross-attention context is
-zeroed after the `cond_proj` projection (bias included), exactly as AudioCraft does;
-feeding zeros into the projection instead would leave the bias behind and change the model.
-Cross-attention attends over the (zero-padded) T5 rows, also as in AudioCraft.
+- Only the Small mono model supports this workflow. Audio continuation and melody or style conditioning are unavailable.
+- A fixed seed can produce different music across backends or package precisions. Set `temperature=0` for greedy decoding.
+- Audio that exceeds full scale is normalized to its peak. Quieter audio retains its original level.
 
-EnCodec output is not bounded to [-1, 1]. When the generated waveform peaks above full
-scale it is divided by its peak before writing; quieter takes are left untouched.
+## Conversion
 
-Matching seeds do not guarantee identical waveforms across backends or package precisions:
-autoregressive token choice is discontinuous in the logits, so small numeric differences
-compound. Greedy (`temperature=0`) CPU runs are the configuration used for parity checks
-against the Python reference.
+Download the `facebook/musicgen-small` snapshot (`model.safetensors`, `config.json`,
+`spiece.model`) — the checkpoint bundles the language model, the T5 text encoder and the
+EnCodec codec. Build `audiocpp_gguf`, then run:
+
+```bash
+python tools/gguf/musicgen_convert.py \
+  --source models/musicgen-small \
+  --type q8_0 \
+  --output models/musicgen-small-GGUF/musicgen-small-q8_0.gguf
+```
+
+Use `--type f16` or `--type q4_k` to choose a different precision. The smaller Q4_K package keeps some projections and embeddings at Q6_K and the text encoder at Q8_0. The audio decoder always uses F32.
 
 ## License
 

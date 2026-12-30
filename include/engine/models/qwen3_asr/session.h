@@ -62,6 +62,7 @@ private:
     std::vector<AudioChunkPlan> audio_chunk_plan(const runtime::TaskRequest & request);
     runtime::IOfflineVoiceTaskSession & vad_session();
     std::vector<runtime::TaskResult> run_batch(const Qwen3ASRRequest * requests, size_t count);
+    runtime::TaskResult run_offline_request(const runtime::TaskRequest & request);
     runtime::TaskResult run_single(const Qwen3ASRRequest & request);
     runtime::StreamEvent process_available_stream_chunks(bool final);
     runtime::StreamEvent process_one_stream_chunk(const runtime::AudioBuffer & audio);

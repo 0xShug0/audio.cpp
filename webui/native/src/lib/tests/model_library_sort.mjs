@@ -63,6 +63,7 @@ import {
     first_tag: null,
     tag_order: null
   });
+  assert.equal(formatModelAddedBadge(history.chotu_tts, '0.9.10-preview'), 'Added 2026-12-18 · v0.9.10-preview');
   console.log('PASS buildModelHistoryMap');
 }
 
@@ -130,14 +131,14 @@ import {
   assert.equal(parseModelLibrarySort('unknown'), 'alpha');
   assert.equal(parseModelLibrarySort(null), 'alpha');
   assert.equal(sortModeLabel('tag'), 'Release tag (newest)');
+  const untagged = { added_date: '2026-12-18', first_tag: null };
+  assert.equal(formatModelAddedBadge(untagged), 'Added 2026-12-18 · Unreleased');
+  assert.equal(formatModelAddedBadge(untagged, 'dev'), 'Added 2026-12-18 · Unreleased');
+  assert.equal(formatModelAddedBadge(untagged, 'v0.9.10'), 'Added 2026-12-18 · v0.9.10');
   assert.equal(
-    formatModelAddedBadge({ added_date: '2026-12-18', first_tag: null }),
-    'Added 2026-12-18 · Unreleased'
-  );
-  assert.equal(
-    formatModelAddedBadge({ added_date: '2026-12-11', first_tag: 'v0.9.8-mr3-acemusic' }),
+    formatModelAddedBadge({ added_date: '2026-12-11', first_tag: 'v0.9.8-mr3-acemusic' }, '0.9.10-preview'),
     'Added 2026-12-11 · v0.9.8-mr3-acemusic'
   );
-  assert.equal(formatModelAddedBadge({}), '');
+  assert.equal(formatModelAddedBadge({}, '0.9.10-preview'), '');
   console.log('PASS parseModelLibrarySort, sortModeLabel, formatModelAddedBadge');
 }

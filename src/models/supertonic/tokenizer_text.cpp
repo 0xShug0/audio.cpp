@@ -1,7 +1,7 @@
 #include "engine/models/supertonic/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/TN/rules.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
@@ -62,8 +62,9 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     const auto prepared = prep::prepare_text(text, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve,
                                                      prep::LetterCase::Preserve, prep::Quotes::Ascii});
     auto result = text::utf32_to_utf8(text::filter_codepoints(prepared, kExcludedRanges, text::CodepointFilter::Exclude));
-    // The tokenizer's symbol and expression substitutions can introduce spaces.
-    static constexpr std::pair<const char *, const char *> replacements[] = {
+    // Apply literal substitutions in order. Expressions can occur inside words,
+    // and the spacing rules consume spaces introduced by earlier replacements.
+    static const prep::Lexicon replacements = {
         {"–", "-"}, {"—", "-"}, {"_", " "}, {"`", "'"},
         {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "}, {"←", " "},
         {"©", ""}, {"\\", ""}, {"@", " at "}, {"e.g.,", "for example, "}, {"i.e.,", "that is, "},

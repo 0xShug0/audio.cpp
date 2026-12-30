@@ -31,6 +31,13 @@
   "options": {
     "request": [
       {
+        "name": "text_normalization",
+        "type": "bool",
+        "description": "Expand numbers and abbreviations in English portions of the target text before eSpeak. Leaves the reference transcript unchanged.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "reference_text",
         "type": "string",
         "description": "Transcript matching the reference voice audio; required for zero-shot cloning.",

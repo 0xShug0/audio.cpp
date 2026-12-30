@@ -53,12 +53,14 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | MOSS-TTS-v1.5 | `moss_tts_v15` | `tts`, `clon` | [MOSS-TTS-v1.5](models/moss_tts_v15.md) |
 | MOSS-VoiceGenerator | `moss_voicegen` | `vdes` | [MOSS-VoiceGenerator](models/moss_voicegen.md) |
 | NeuTTS | `neutts` | `tts` | [NeuTTS](#neutts) |
+| NeuTTS Mini 1 | `neutts_mini` | `tts`, `clon` | [NeuTTS Mini 1](models/neutts_mini.md) |
 | OmniVoice | `omnivoice` | `tts`, `clon`, `vdes` | [OmniVoice](#omnivoice), [full guide](models/omnivoice.md) |
 | OuteTTS | `outetts` | `tts`, `clon` | [OuteTTS](#outetts) |
 | Piper TTS | `piper_tts` | `tts` | [Piper TTS](models/piper_tts.md) |
 | Plapre 3 | `plapre` | `tts`, `clon` | [Plapre 3](models/plapre.md) |
 | PocketTTS | `pocket_tts` | `tts`, `clon` | [PocketTTS](#pockettts) |
 | PocketTTS Small | `pocket_tts_small` | `tts`, `clon` | [PocketTTS Small](models/pocket_tts_small.md) |
+| Pokka Mini | `pokka_tts` | `tts` | [Pokka](models/pokka_tts.md) |
 | Qwen3 TTS | `qwen3_tts` | `tts`, `clon`, `vdes` | [Qwen3 TTS](#qwen3-tts) |
 | Reverb-TTS | `reverb` | `tts`, `clon` | [Reverb-TTS](models/reverb.md) |
 | sanoTTS voice family | `sanotts` | `tts` | [sanoTTS](#sanotts) |
@@ -73,6 +75,7 @@ For adapter loading and merged GGUF export, see the [LoRA guide](lora.md).
 | VoxCPM2 | `voxcpm2` | `tts`, `clon`, `vdes` | [VoxCPM2](#voxcpm2) |
 | VoxMel | `voxmel_tts` | `tts`, `clon` | [VoxMel](models/voxmel_tts.md) |
 | Voxtral 4B TTS | `voxtral_tts` | `tts` | [Voxtral TTS](models/voxtral_tts.md) |
+| VoXtream3 (experimental) | `voxtream3` | `tts`, `clon` | [VoXtream3](community_models/voxtream3.md) |
 | XTTS v2 | `xtts_v2` | `tts` | [XTTS v2](community_models/xtts_v2.md) |
 | ZipVoice-Distill | `zipvoice` | `tts`, `clon` | [ZipVoice](models/zipvoice.md) |
 | ZONOS2 | `zonos2` | `tts`, `clon` | [ZONOS2](models/zonos2.md) |
@@ -767,15 +770,15 @@ audiocpp_cli --task tts --family pocket_tts \
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
 | `frames_after_eos` | integer >= -1 | `-1` | Extra frames after EOS; -1 uses the model-derived value. |
-| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Captured from the first request during session preparation. Legacy `max_steps` remains accepted. |
+| `max_frames` | integer >= 0 | `0` | Maximum generated audio frames; zero estimates the cap from text length. Legacy `max_steps` remains accepted. |
 | `text_chunk_tokens` | integer >= 1 | `50` | Tokenizer tokens per text chunk, not generated tokens. Legacy `max_tokens` retains this input-token meaning. |
-| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. Captured from the first request during session preparation. |
-| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. Captured from the first request during session preparation. |
-| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. Captured from the first request during session preparation. |
-| `eos_threshold` | float | `-4` | EOS detection threshold. Captured from the first request during session preparation. |
-| `noise_file` | path | not set | Precomputed noise schedule file. Captured from the first request during session preparation. |
-| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Captured from the first request during session preparation. Legacy `voice_embedding_path` remains accepted. |
-| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. Captured from the first request during session preparation. |
+| `temperature` | float | model default | Positive flow noise temperature; defaults to the model configuration. |
+| `seed` | integer >= 0 | random | Noise seed; omitted chooses a random seed. |
+| `noise_clamp` | float | `-1` | Noise clamp; a negative value disables clamping. |
+| `eos_threshold` | float | `-4` | EOS detection threshold. |
+| `noise_file` | path | not set | Precomputed noise schedule file. |
+| `voice_embedding_file` | path | not set | Precomputed voice-state embedding file. Legacy `voice_embedding_path` remains accepted. |
+| `truncate_clone_audio` | bool | `false` | Truncate voice clone audio. |
 | `text_chunk_size` | integer | not set | Optional per-request character chunk size; otherwise use sentence/token budgeting. |
 | `export_voice_state_file` | path | not set | Export the prepared voice state during session preparation. Legacy `export_voice_state_path` remains accepted. |
 
@@ -814,9 +817,18 @@ remains accepted with clone audio but does not affect voice encoding.
 | `pocket_tts.language` | text | `english` | Model language selection. |
 
 The legacy load name `language` and session name `offline_graph_capacity_mode`
-remain accepted. Use only one name for each control. Preparation-only request
-controls are captured when `prepare()` is called. With CLI `--requests`, they
-come from the first request and are retained for later requests in that batch.
+remain accepted. Use only one name for each control.
+
+With `--request-sequence`, the first request sets the default voice and generation
+options. Later requests can override them for one clip. The CLI prepares each
+request separately from the first `seed=-1` onward, so specify a voice on each
+of those requests. An explicit `text_chunk_tokens` replaces a prepared character
+budget. If both options appear on the same request, `text_chunk_size` wins.
+A new voice replaces the prepared voice. Switching from a preset to reference
+audio does not mix both. A new reference inherits `truncate_clone_audio`
+unless the request explicitly overrides it.
+A new seed clears the prepared noise schedule unless the request supplies a
+`noise_file`. Voice state export still runs only during preparation.
 
 ## Qwen3 TTS
 

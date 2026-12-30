@@ -13,6 +13,11 @@ const std::array<Builtin, 17> builtins = {{{"en", +[] { return english(); }}, {"
     {"ja", +[] { return japanese(); }}, {"da", +[] { return danish(); }}, {"fr", +[] { return french(); }}, {"de", +[] { return german(); }}, {"es", +[] { return spanish(); }}, {"ko", +[] { return korean(); }}, {"ru", +[] { return russian(); }}, {"it", +[] { return italian(); }}, {"tr", +[] { return turkish(); }}, {"nl", +[] { return dutch(); }}, {"hu", +[] { return hungarian(); }}, {"cs", +[] { return czech(); }}, {"vi", +[] { return vietnamese(); }}, {"hi", +[] { return hindi(); }}, {"ar", +[] { return arabic(); }}}};
 }
 
+bool has_language(std::string_view tag) {
+    for (const auto & entry : builtins) if (entry.tag == tag) return true;
+    return false;
+}
+
 Language make_language(std::string_view tag) {
     for (const auto & entry : builtins) if (entry.tag == tag) return entry.build();
     std::string available;

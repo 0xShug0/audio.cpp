@@ -210,6 +210,8 @@ endif()
 
 # tinyasr
 if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
+    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
     add_engine_test_target(tinyasr_probe tests/tinyasr/probe.cpp)
 endif()
 
@@ -1183,6 +1185,11 @@ target_include_directories(mms_text_processor_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/external/llama_tokenizer)
 add_engine_test(mms_wav2vec2_positional_conv_test tests/unittests/test_mms_wav2vec2_positional_conv.cpp)
 
+# pokka_tts (stage parity against tests/pokka_tts/reference.py dumps; checkpoint-dependent, run manually)
+if (pokka_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(pokka_tts_parity_probe tests/pokka_tts/parity_probe.cpp)
+endif()
+
 # musicgen (greedy parity probe; checkpoint-dependent, run manually with a GGUF)
 if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(musicgen_parity_probe tests/musicgen/parity_probe.cpp)
@@ -2101,6 +2108,113 @@ if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(gigaedge_tts_acoustic_parity_probe tests/gigaedge_tts/acoustic_parity_probe.cpp)
     # Manual probe: the text stage (normalized, stressed, plain and marked text) of every line of a file.
     add_engine_test_target(gigaedge_tts_frontend_probe tests/gigaedge_tts/frontend_probe.cpp)
+endif()
+
+# gigaedge_enhance
+if (gigaedge_enhance IN_LIST AUDIOCPP_LINKED_MODELS AND TARGET audiocpp_cli)
+    add_engine_test_target(gigaedge_enhance_concurrent_sessions_test
+        tests/gigaedge_enhance/test_concurrent_sessions.cpp)
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE "" CACHE PATH
+        "Local ai-sage/GigaEdge-Enhance checkout with quality48, hybrid48 and fast8 ONNX directories for parity tests")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF "" CACHE FILEPATH
+        "quality48 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF "" CACHE FILEPATH
+        "hybrid48 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF "" CACHE FILEPATH
+        "fast8 GGUF for the GigaEdge Enhance parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON "" CACHE FILEPATH
+        "Python with numpy, onnx, onnxruntime and PyYAML for the GigaEdge Enhance parity tests")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE "" CACHE FILEPATH
+        "Optional RK3588 RKNN engine for the quality48 board parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON "" CACHE FILEPATH
+        "Python with ai_edge_litert for the optional GigaEdge Enhance TFLite parity test")
+    set(AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH "" CACHE PATH
+        "Optional PYTHONPATH directory containing ai_edge_litert for the TFLite parity test")
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
+        add_test(NAME gigaedge_enhance_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}")
+        set_tests_properties(gigaedge_enhance_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF)
+        add_test(NAME gigaedge_enhance_fast8_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF}" 8000 1600)
+        set_tests_properties(gigaedge_enhance_fast8_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF)
+        add_test(NAME gigaedge_enhance_hybrid48_concurrent_sessions_test
+            COMMAND gigaedge_enhance_concurrent_sessions_test
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF}")
+        set_tests_properties(gigaedge_enhance_hybrid48_concurrent_sessions_test PROPERTIES TIMEOUT 600)
+    endif()
+    set(gigaedge_enhance_test_python "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_PYTHON}")
+    if (NOT gigaedge_enhance_test_python)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        set(gigaedge_enhance_test_python "${Python3_EXECUTABLE}")
+    endif()
+    if (gigaedge_enhance_test_python AND AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE)
+        add_test(NAME gigaedge_enhance_converter_guards
+            COMMAND "${gigaedge_enhance_test_python}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_converter_guards.py"
+                "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}")
+        set_tests_properties(gigaedge_enhance_converter_guards PROPERTIES TIMEOUT 600)
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF)
+            add_test(NAME gigaedge_enhance_quality48_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 4800 --mode both)
+            set_tests_properties(gigaedge_enhance_quality48_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (ENGINE_ENABLE_RKNN AND AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF AND
+            AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE)
+            add_test(NAME gigaedge_enhance_quality48_rknn_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --backend cpu --synthetic 4800 --mode both --tolerance 1e-2
+                    --session-option "gigaedge_enhance.exec_plan={\"network\":{\"impl\":\"rknn\",\"artifacts\":{\"main\":\"${AUDIOCPP_GIGAEDGE_ENHANCE_QUALITY48_RKNN_ENGINE}\"}}}")
+            set_tests_properties(gigaedge_enhance_quality48_rknn_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF)
+            add_test(NAME gigaedge_enhance_hybrid48_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/hybrid48/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_HYBRID48_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 4800 --mode both)
+            set_tests_properties(gigaedge_enhance_hybrid48_parity PROPERTIES TIMEOUT 600)
+        endif()
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF)
+            add_test(NAME gigaedge_enhance_fast8_parity
+                COMMAND "${gigaedge_enhance_test_python}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_native_parity.py"
+                    --model "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/fast8/onnx/model.onnx"
+                    --gguf "${AUDIOCPP_GIGAEDGE_ENHANCE_FAST8_GGUF}"
+                    --cli "$<TARGET_FILE:audiocpp_cli>"
+                    --synthetic 8000 --mode both --zero-gap-hops 2 --tolerance 0.02)
+            set_tests_properties(gigaedge_enhance_fast8_parity PROPERTIES TIMEOUT 600)
+        endif()
+    endif()
+    if (AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON AND AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE AND
+        EXISTS "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/quality48/tflite/model.tflite" AND
+        EXISTS "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}/hybrid48/tflite/model.tflite")
+        add_test(NAME gigaedge_enhance_tflite_parity
+            COMMAND "${AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHON}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/gigaedge_enhance/check_tflite_parity.py"
+                --source "${AUDIOCPP_GIGAEDGE_ENHANCE_TEST_SOURCE}"
+                --samples 4800 --tolerance 1e-5)
+        set_tests_properties(gigaedge_enhance_tflite_parity PROPERTIES TIMEOUT 600)
+        if (AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH)
+            set_tests_properties(gigaedge_enhance_tflite_parity PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${AUDIOCPP_GIGAEDGE_ENHANCE_TFLITE_PYTHONPATH}")
+        endif()
+    endif()
 endif()
 
 # yingmusic_singer_plus

@@ -36,7 +36,10 @@ int main() {
           "package_defaults":{"download":{"kind":"huggingface_snapshot","repo":"org/repo"}},
           "packages":[{"id":"demo","display_name":"Demo","format":"gguf",
             "precision":"f32","target_directory":"Demo",
-            "files":["a.gguf","b.gguf","fallback.gguf"]}]
+            "files":["a.gguf","b.gguf","fallback.gguf"]},
+            {"id":"demo_other","display_name":"Demo Other","format":"gguf",
+            "precision":"f16","target_directory":"Demo","files":["a.gguf","other.gguf"],
+            "download":{"kind":"modelscope_snapshot","repo":"org/repo","revision":"main"}}]
         })";
         server.Get(R"(/org/repo/resolve/main/(.*))", [&](const auto &request, auto &response) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -73,7 +76,7 @@ int main() {
         worker = std::thread([&] { server.listen_after_bind(); });
         while (!server.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         engine::package_manager::PackageManager manager(root, root / "models");
-        const auto inventory = json::parse(manager.inventory(true));
+        const auto inventory = json::parse(manager.inventory(true, "demo"));
         const auto &row = inventory.as_array().at(0);
         require(json::require_string(row, "state") == "ok", "inventory failed");
         require(row.find("size_bytes")->as_f32() == 21, "redirect body size used instead of file size");
@@ -92,9 +95,29 @@ int main() {
         const auto manifest = json::parse_file(root / "models" / "Demo" / ".audiocpp-package-demo.json");
         require(manifest.require("files").require("a.gguf").require("etag").as_string() == "same-etag",
             "Xet metadata must preserve the original CDN ETag for existing manifests");
-        const auto installed = json::parse(manager.inventory(true));
+        const auto installed = json::parse(manager.inventory(true, "demo"));
         require(json::require_string(installed.as_array().at(0), "version_state") == "up_to_date",
             "metadata/manifest comparison changed");
+
+        // A different provider for the same repository and revision does not
+        // change file ownership, but its ETags are not interchangeable.
+        const auto target = root / "models" / "Demo";
+        std::ofstream(target / "other.gguf") << "payload";
+        std::ofstream(target / ".audiocpp-package-demo_other.json") << R"({
+            "repo":"org/repo","requested_revision":"main",
+            "files":{"a.gguf":{"size":7,"etag":"other-provider-etag"}}
+        })";
+        manager.remove("demo");
+        require(fs::is_regular_file(target / "a.gguf"), "removal deleted a shared cross-provider file");
+        require(fs::is_regular_file(target / "other.gguf"), "removal deleted sibling weights");
+        manager.install("demo", false, nullptr, nullptr);
+        const auto reused_manifest = json::parse_file(target / ".audiocpp-package-demo.json");
+        require(reused_manifest.require("files").require("a.gguf").require("etag").as_string().empty(),
+            "cross-provider ETag must not be inherited");
+        manager.install("demo", true, nullptr, nullptr);
+        const auto other_manifest = json::parse_file(target / ".audiocpp-package-demo_other.json");
+        require(other_manifest.require("files").require("a.gguf").require("etag").as_string() == "other-provider-etag",
+            "cross-provider ETag must not be overwritten");
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         result = 1;

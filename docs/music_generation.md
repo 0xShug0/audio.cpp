@@ -17,6 +17,7 @@
 | MiniMax Music 3 | `minimax_music3` | text-to-music, lyrics conditioning | [MiniMax Music 3](#minimax-music-3) |
 | MOSS-SoundEffect v2 | `moss_soundeffect` | English/Chinese text to sound effects | [MOSS-SoundEffect v2](models/moss_soundeffect.md) |
 | MuLaCover | `mulacover` | reference audio or melody/chord MIDI to a cover song | [MuLaCover](models/mulacover.md) |
+| MusicGen Small (experimental) | `musicgen` | text to instrumental music | [MusicGen Small](models/musicgen.md) |
 | SoulX-FlashHead Lite | `soulx_flashhead` | speech-driven portrait video | [SoulX-FlashHead](models/soulx_flashhead.md) |
 | SoulX-Singer | `soulx_singer` | singing synthesis and singing voice conversion | [SoulX-Singer](models/soulx_singer.md) |
 | Stable Audio | `stable_audio` | music, SFX, init-audio, inpaint | [Stable Audio](#stable-audio) |

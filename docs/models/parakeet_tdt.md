@@ -111,7 +111,7 @@ python tools/gguf/parakeet_tdt_convert.py \
 ```
 
 Use `--type f16` and a different destination for an F16 package. The script
-checks the stock checkpoint identity and changes only its embedded configuration;
+checks the checkpoint identity and changes only its embedded configuration;
 projection weights are not divided by 32. The native converter performs the
 requested weight conversion and preserves the other sidecars.
 
@@ -166,6 +166,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `keep_language_tags` | `bool` | `false` | Keep language tag tokens in decoded text; default false. |
 | `audio_chunk_mode` | `auto`, `fixed`, `vad`, `none` | `auto` | Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed. |
 | `audio_chunk_duration_sec` | `float` | `30` | VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
+| `vad_speech_recovery` | `bool` | `false` | With audio_chunk_mode=vad, decode speech the VAD found once more where the decoder wrote no word for two seconds or longer; default false. |
 
 ## Session Options (use with `--session-option`)
 
@@ -272,6 +273,43 @@ carries the ShareAlike terms. See the upstream
 [weight license](https://huggingface.co/oruk/orukeet/blob/main/LICENSE-WEIGHTS).
 The converter records both in the staging `provenance.json`.
 
+## Parakeet Ultra checkpoint
+
+[Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (Moondream) is
+a post-trained version of `parakeet-tdt-0.6b-v3` with the same architecture,
+`config.json` and `tokenizer.json`, so it runs through this loader with no engine
+changes. Install the Q8_0 or F16 package:
+
+```bash
+python3 tools/model_manager_v2.py install parakeet_ultra_q8_0 --models-root models
+```
+
+To convert it yourself, download `config.json`, `tokenizer.json` and
+`model.safetensors` at revision `73175eb7aeb0d82f1e2a6b53b3aabc10a90bcd0b`. Copy
+`processor_config.json` from the stock v3 snapshot next to them, because the
+Moondream repository has none. Then run the stock converter:
+
+```bash
+python tools/gguf/parakeet_tdt_convert.py \
+    --source models/parakeet-ultra \
+    --converter build/<preset>/bin/audiocpp_gguf \
+    --output models/Parakeet-Ultra-GGUF/parakeet-ultra-q8_0.gguf \
+    --type q8_0
+```
+
+The files are 751 MB for Q8_0 and 1.26 GB for F16. Word error rate on the full
+FLEURS test sets, measured with `audiocpp_server` on Metal (Apple M5 Max), lower
+case and without punctuation:
+
+| Test set | v3 Q8_0 | Ultra Q8_0 | Ultra F16 |
+|---|---:|---:|---:|
+| Russian, 775 clips | 5.52% | 4.66% | 4.64% |
+| English, 647 clips | 5.41% | 4.84% | 4.85% |
+
+The other 23 languages were not measured here.
+
+License: CC BY 4.0, like the stock checkpoint.
+
 ## Usage Notes
 
 Request options are bare names. Session options use the
@@ -282,6 +320,11 @@ frames. SentencePiece fragments and following punctuation are merged into
 human-readable words. Each completed word ends at the next word's emission
 boundary; the final word ends at the final token's predicted duration boundary,
 clamped to the encoded audio.
+
+With `vad_speech_recovery=true`, as in the stateless long-form strategy, a word
+ends with the predicted duration of its last token, so a pause after it is not
+counted as part of the word, and punctuation that stands alone joins the word
+before it.
 
 ## Buffered streaming
 
@@ -342,6 +385,17 @@ spans instead of fixed windows. VAD mode uses
 limit, pass `--request-option audio_chunk_duration_sec=2`. `parakeet_tdt.vad_model_path`
 locates the bundled Silero VAD model. `auto` keeps the existing Parakeet
 `offline_mode` behavior.
+
+The decoder sometimes falls silent inside a chunk and writes nothing for a
+sentence or more. `--request-option vad_speech_recovery=true` compares the words
+of each chunk with the speech the VAD found. A gap between words that holds at
+least two seconds of speech is cut at its pauses and decoded once more, and the
+words found are put in its place. It is off by default: how much it finds depends
+on the recording, and every retry costs time. A retry is skipped when it would be
+shorter than a second or would repeat nearly the whole chunk, and its result is
+dropped when it has a single word or more than three tokens on one encoder frame.
+With `--log`, `parakeet_tdt.vad.recovery_retries`, `recovery_retried_sec`,
+`recovery_rejected` and `recovered_words` show what it did.
 
 ## Performance
 

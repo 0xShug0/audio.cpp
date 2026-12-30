@@ -40,19 +40,24 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     vocab = {char: i for i, char in enumerate(args.vocab.read_text(encoding="utf-8").splitlines()) if char}
     # Explicit expected prompt strings: no call into the C++ formatter under test.
+    # First for Habibi Unified, then for every checkpoint without the dialect tokens.
     cases = [
-        ("UNK", "", "Hello.", "⓪〈Hello.〉"),
-        ("MSA", "Hello.", "Again.", "①〈Hello. Again.〉"),
-        ("IRQ", "مرحبا", "أهلا", "⑤〈مرحباأهلا〉"),
-        ("unknown", "", "🙂", "⓪〈🙂〉"),
+        ("UNK", "", "Hello.", "⓪〈Hello.〉", "Hello."),
+        ("MSA", "Hello.", "Again.", "①〈Hello. Again.〉", "Hello. Again."),
+        ("IRQ", "مرحبا", "أهلا", "⑤〈مرحباأهلا〉", "مرحباأهلا"),
+        ("unknown", "", "🙂", "⓪〈🙂〉", "🙂"),
+        # F5-TTS replaces curly quotes and ';', Habibi and its vocabularies keep them.
+        ("UNK", "", "It’s ‘so’ “yes”; ok.", "⓪〈It’s ‘so’ “yes”; ok.〉",
+         "It’s ‘so’ “yes”; ok." if "‘" in vocab else "It's 'so' \"yes\", ok."),
     ]
     token_dir = args.output / "tokens"
     token_dir.mkdir(exist_ok=True)
-    for index, (dialect, reference, text, assembled) in enumerate(cases):
+    for index, (dialect, reference, text, unified, plain) in enumerate(cases):
         prefix = token_dir / f"case{index}"
         for suffix, value in (("dialect", dialect), ("ref", reference), ("gen", text)):
             prefix.with_suffix("." + suffix).write_text(value, encoding="utf-8")
-        ids = list_str_to_idx([assembled], vocab)[0].cpu().numpy().astype("<i4")
+        dialect_tokens = all(mark in vocab for mark in ("⓪", unified[0], "〈", "〉"))
+        ids = list_str_to_idx([unified if dialect_tokens else plain], vocab)[0].cpu().numpy().astype("<i4")
         ids.tofile(prefix.with_suffix(".ids"))
     (token_dir / "count").write_text(str(len(cases)))
     if not args.tokens_only:

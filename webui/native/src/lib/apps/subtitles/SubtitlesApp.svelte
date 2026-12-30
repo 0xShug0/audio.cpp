@@ -65,6 +65,7 @@
   let timing: { wall_ms?: number; audio_duration_ms?: number; rtf?: number } = {};
 
   let cues: SubtitleCue[] = [];
+  let generatedCues = '';
   let selectedIndex = -1;
   let playingCueIndex = -1;
   let playStopAt: number | null = null;
@@ -113,6 +114,10 @@
     error = '';
     try {
       choices = await loadModelChoices();
+      // Subtitles need word times, which models leave off by default.
+      for (const choice of choices) {
+        if (supportsReturnTimestamps(choice)) choice.request.options.return_timestamps = true;
+      }
       if (asrModel && !choices.some((choice) => choice.id === asrModel!.id)) {
         asrModel = null;
       }
@@ -142,6 +147,7 @@
     timingSource = 'none';
     timing = {};
     cues = [];
+    generatedCues = '';
     error = '';
     status = '';
     if (file) {
@@ -187,8 +193,10 @@
       signal.throwIfAborted();
 
       const options: Record<string, unknown> = { ...config.request.options };
-      if (supportsReturnTimestamps(config) && options.return_timestamps === undefined) {
-        options.return_timestamps = true;
+      if (supportsReturnTimestamps(config)) {
+        // Nemotron refuses word times for a translation: its text is not what was said.
+        if ((options.template_name ?? 'default') !== 'default') options.return_timestamps = false;
+        else if (options.return_timestamps === undefined) options.return_timestamps = true;
       }
 
       status = 'Transcribing...';
@@ -209,6 +217,7 @@
       timing = data.timing || {};
       const built = buildCuesFromTranscript(data, { maxChars, maxGapSec }, mediaDuration);
       cues = built.cues;
+      generatedCues = JSON.stringify(cues);
       timingSource = built.source;
       selectedIndex = cues.length > 0 ? 0 : -1;
       status = cues.length > 0
@@ -229,8 +238,13 @@
 
   function resegment() {
     if (!lastResponse) return;
+    if (JSON.stringify(cues) !== generatedCues &&
+        !confirm('Reapply length and spacing? Your subtitle edits will be discarded.')) {
+      return;
+    }
     const built = buildCuesFromTranscript(lastResponse, { maxChars, maxGapSec }, mediaDuration);
     cues = built.cues;
+    generatedCues = JSON.stringify(cues);
     timingSource = built.source;
     selectedIndex = cues.length > 0 ? 0 : -1;
     playingCueIndex = -1;

@@ -4,7 +4,7 @@
 
 #include "engine/framework/audio/fft.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/structural_modules.h"
@@ -48,7 +48,7 @@ constexpr int64_t kGraphFrameStep = 16;
 constexpr size_t kKeptGraphs = 3;
 
 struct DetokenizerWeights {
-    std::unique_ptr<WeightStores> stores;
+    std::unique_ptr<core::MatmulWeightStore> stores;
     TensorValue code_embedding;  // [codebooks * codebook_size, hidden]
     std::vector<lfm2_blocks::LayerWeights> layers;
     modules::NormWeights final_norm;
@@ -64,7 +64,8 @@ DetokenizerWeights load_weights(
     core::ExecutionContext & execution,
     bool cpu_repack) {
     DetokenizerWeights out;
-    out.stores = std::make_unique<WeightStores>(execution, "lfm2_audio.detokenizer.weights", kWeightContextBytes, cpu_repack);
+    out.stores = std::make_unique<core::MatmulWeightStore>(execution, "lfm2_audio.detokenizer.weights", kWeightContextBytes,
+        cpu_repack ? core::MatmulWeightStore::Repack::Supported : core::MatmulWeightStore::Repack::Disabled);
     auto & store = out.stores->plain();
     const auto native = assets::TensorStorageType::Native;
     const int64_t d = config.lfm.hidden_size;

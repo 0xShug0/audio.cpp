@@ -59,6 +59,9 @@ ModelRegistry make_default_registry(const std::optional<std::filesystem::path> &
  * VAD chunking. Only loaders that advertise offline VAD are considered; for a weight
  * file, the loader that uses exactly that file wins over a package in the same folder.
  * A path no VAD loader claims is loaded as Silero VAD, as before this helper existed.
+ * Silero VAD sessions of the returned model always run on one CPU thread, whatever backend
+ * the host asks for: that is faster than a GPU or more threads for its small graphs.
+ * They keep the backend implementation of a host that runs on the CPU.
  */
 std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request);
 

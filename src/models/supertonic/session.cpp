@@ -112,6 +112,7 @@ runtime::TaskResult SupertonicSession::run(const runtime::TaskRequest & request)
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("Supertonic run requires an offline session");
     }
+    const auto wall_start = std::chrono::steady_clock::now();
     const auto chunk_requests = build_chunk_requests(request);
     runtime::TaskResult result;
     runtime::AudioBuffer merged_audio;
@@ -119,6 +120,7 @@ runtime::TaskResult SupertonicSession::run(const runtime::TaskRequest & request)
         runtime::append_audio_buffer(merged_audio, synthesize_chunk(chunk_request));
     }
     result.audio_output = std::move(merged_audio);
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
     return result;
 }
 
@@ -259,7 +261,12 @@ std::vector<runtime::TaskRequest> SupertonicSession::build_chunk_requests(const 
 
 runtime::AudioBuffer SupertonicSession::synthesize_chunk(const runtime::TaskRequest & request) {
     const auto options = generation_options_from_request(request);
-    return runtime_->synthesize(request.text_input->text, options, tokenizer_);
+    const auto started = std::chrono::steady_clock::now();
+    auto audio = runtime_->synthesize(request.text_input->text, options, tokenizer_);
+    if (task_.mode == runtime::RunMode::Streaming) {
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+    }
+    return audio;
 }
 
 }  // namespace engine::models::supertonic

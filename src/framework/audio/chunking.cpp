@@ -307,7 +307,8 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
 std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
     const runtime::AudioBuffer & audio,
     runtime::IOfflineVoiceTaskSession & vad_session,
-    const VadAudioChunkOptions & options) {
+    const VadAudioChunkOptions & options,
+    std::vector<runtime::SpeechSegment> * speech_segments) {
     if (audio.channels <= 0) {
         throw std::runtime_error("Audio VAD chunker requires positive audio channels");
     }
@@ -326,10 +327,12 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
             ". If the input sample rate is unsupported, resample to a rate supported by the VAD model, "
             "or select another audio_chunk_mode supported by the ASR model.");
     }
-    return plan_vad_audio_chunks(
+    auto chunks = plan_vad_audio_chunks(
         vad_result.speech_segments,
         static_cast<int64_t>(audio.samples.size() / static_cast<size_t>(audio.channels)),
         options);
+    if (speech_segments != nullptr) *speech_segments = std::move(vad_result.speech_segments);
+    return chunks;
 }
 
 void attach_short_audio_chunks(std::vector<runtime::TimeSpan> & chunks, int64_t min_samples, int64_t max_samples) {

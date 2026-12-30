@@ -327,6 +327,22 @@ std::string instruction_with_boundary(std::string_view instruction) {
 
 }  // namespace
 
+const std::vector<std::string> & cosyvoice3_control_tokens() {
+    static const std::vector<std::string> tokens = [] {
+        std::vector<std::string> out;
+        for (const auto & token : cosyvoice3_special_tokens()) {
+            out.push_back(token.content);
+        }
+        return out;
+    }();
+    return tokens;
+}
+
+size_t cosyvoice3_spoken_text_begin(std::string_view text) {
+    const auto at = text.rfind(kEndOfPromptText);
+    return at == std::string_view::npos ? 0 : at + kEndOfPromptText.size();
+}
+
 class CosyVoice3TextTokenizer::Impl {
 public:
     explicit Impl(const CosyVoice3Assets & assets) {

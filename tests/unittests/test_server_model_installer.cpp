@@ -140,16 +140,39 @@ void test_native_package_lifecycle() {
           ],"sources":[]
         })JSON");
         set_base_url("http://127.0.0.1:18991");
-        auto fixture = std::async(std::launch::async, [] {
+        auto fixture = std::async(std::launch::async, [root] {
 #ifdef _WIN32
-            return std::system("python \"" AUDIOCPP_NATIVE_MANAGER_FIXTURE "\" --requests 16");
+            const std::string python = "python";
 #else
-            return std::system("python3 \"" AUDIOCPP_NATIVE_MANAGER_FIXTURE "\" --requests 16");
+            const std::string python = "python3";
 #endif
+            return std::system((python + " \"" AUDIOCPP_NATIVE_MANAGER_FIXTURE "\" --requests 16 --pause-dir \"" +
+                root.string() + "\"").c_str());
         });
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
         minitts::server::ModelInstaller installer(root, root / "models");
+        const auto paused = root / "paused";
+        const auto start_paused = [&](const std::string & id) {
+            write(root / "pause", "");
+            (void) installer.start(id, "", "", "", "", false);
+            for (int i = 0; i < 200 && !std::filesystem::exists(paused); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            require(std::filesystem::exists(paused), "fixture did not pause GET for " + id);
+        };
+        const auto check_busy_and_resume = [&](const std::string & id, auto operation) {
+            bool busy = false;
+            try { operation(); }
+            catch (const std::runtime_error & error) {
+                busy = std::string(error.what()).find("busy") != std::string::npos;
+            }
+            std::filesystem::remove(paused);
+            require(busy, "expected busy destination during " + id);
+            (void) wait_for(installer, id, "complete");
+            require(installer.package_info(id)->installed, "incomplete package after resuming " + id);
+        };
+
         require(installer.status("missing").find("\"state\":\"idle\"") != std::string::npos,
             "unknown jobs are idle");
         bool rejected = false;
@@ -161,12 +184,7 @@ void test_native_package_lifecycle() {
         require(started.find("\"state\":\"queued\"") != std::string::npos ||
                 started.find("\"state\":\"running\"") != std::string::npos,
             "native install starts asynchronously");
-        const auto sibling_started = installer.start("demo_f16", "", "", "", "", false);
-        require(sibling_started.find("\"state\":\"queued\"") != std::string::npos ||
-                sibling_started.find("\"state\":\"running\"") != std::string::npos,
-            "a sibling package can be queued while the first package is installing");
         auto complete = wait_for(installer, "demo_q8", "complete");
-        (void) wait_for(installer, "demo_f16", "complete");
         require(complete.find("\"progress_percent\":100") != std::string::npos,
             "completed install reports 100 percent");
         require(std::filesystem::is_regular_file(root / "models" / "Demo" / "model-q8.gguf"),
@@ -176,16 +194,10 @@ void test_native_package_lifecycle() {
         require(std::filesystem::is_regular_file(root / "models" / "Demo" / ".audiocpp-package-demo_q8.json"),
             "native install writes a version manifest");
 
-        // Packages in the same model family share a target directory. The
-        // package manager serializes them so common sidecars are published once.
+        start_paused("demo_f16");
+        check_busy_and_resume("demo_f16", [&] { installer.remove("demo_q8"); });
         require(std::filesystem::is_regular_file(root / "models" / "Demo" / "model-f16.gguf"),
             "sibling precision installs beside Q8");
-        auto removed = installer.remove("demo_q8");
-        require(removed.find("\"removed\":true") != std::string::npos, "Q8 removal succeeds");
-        require(!std::filesystem::exists(root / "models" / "Demo" / "model-q8.gguf"),
-            "Q8-owned file is removed");
-        require(std::filesystem::exists(root / "models" / "Demo" / "shared.json"),
-            "sidecar shared by installed F16 is retained");
 
         (void) installer.start("demo_slow", "", "", "", "", false);
         (void) wait_for(installer, "demo_slow", "running");
@@ -197,26 +209,28 @@ void test_native_package_lifecycle() {
         require(!std::filesystem::exists(root / "models" / "Slow" / "model.gguf"),
             "cancelled package is never published to its final path");
 
-        // A sibling queued behind an active install must be cancellable while
-        // it waits for the shared target-directory lock.
-        (void) installer.start("demo_slow", "", "", "", "", false);
-        (void) wait_for(installer, "demo_slow", "running");
+        start_paused("demo_slow");
+        // Removing a package in another destination can still make progress.
+        auto removed = installer.remove("demo_q8");
+        require(removed.find("\"removed\":true") != std::string::npos, "Q8 removal succeeds");
+        require(!std::filesystem::exists(root / "models" / "Demo" / "model-q8.gguf"),
+            "Q8-owned file is removed");
+        require(std::filesystem::exists(root / "models" / "Demo" / "shared.json"),
+            "sidecar shared by installed F16 is retained");
+
         (void) installer.start("demo_slow_sibling", "", "", "", "", false);
-        (void) wait_for(installer, "demo_slow_sibling", "queued");
-        const auto sibling_stopping = installer.stop("demo_slow_sibling");
-        require(sibling_stopping.find("\"state\":\"cancelling\"") != std::string::npos,
-            "queued sibling accepts cancellation while another package is active");
+        (void) wait_for(installer, "demo_slow_sibling", "running");
+        (void) installer.stop("demo_slow_sibling");
         (void) wait_for(installer, "demo_slow_sibling", "cancelled");
-        require(installer.status("demo_slow").find("\"state\":\"running\"") != std::string::npos,
-            "cancelling a queued sibling does not stop the active package");
-        (void) installer.stop("demo_slow");
-        (void) wait_for(installer, "demo_slow", "cancelled");
+        check_busy_and_resume("demo_slow", [&] {
+            (void) installer.clean_partial("demo_slow_sibling");
+        });
         require(!std::filesystem::exists(root / "models" / "Slow" / "sibling.gguf"),
             "cancelled queued sibling is never published");
 
-        const auto partial = root / "models" / ".Demo.abandoned";
+        const auto partial = root / "models" / ".Slow.abandoned";
         write(partial / "model.tmp", "partial");
-        const auto cleaned = installer.clean_partial("demo_q8");
+        const auto cleaned = installer.clean_partial("demo_slow_sibling");
         require(cleaned.find("\"cleaned\":true") != std::string::npos, "partial cleanup succeeds");
         require(!std::filesystem::exists(partial), "partial staging directory is removed");
 

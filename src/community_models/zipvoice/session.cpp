@@ -321,6 +321,9 @@ private:
         req.espeak_data_path = espeak_data_path_;
         if (const auto v = runtime::find_option(request.options, {"language", "lang"})) req.lang = *v;
         req.num_steps = num_steps_;
+        if (const auto v = runtime::find_option(request.options, {"text_normalization"})) {
+            req.text_normalization = runtime::parse_bool_option(*v, "text_normalization");
+        }
         req.guidance_scale = guidance_scale_;
         req.t_shift = t_shift_;
         if (const auto v = runtime::find_option(request.options, {"num_inference_steps"})) {

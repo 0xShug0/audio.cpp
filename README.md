@@ -13,33 +13,28 @@ Lost in a sea of audio model names, papers, and codebases? Explore **100+ audio 
 **Supported backends:** [![CPU](https://img.shields.io/badge/CPU-555555)](#linux-build) [![CUDA](https://img.shields.io/badge/CUDA-76B900?logo=nvidia&logoColor=white)](#linux-build) [![HIP/ROCm](https://img.shields.io/badge/HIP%2FROCm-ED1C24?logo=amd&logoColor=white)](#hiprocm-build) [![Vulkan](https://img.shields.io/badge/Vulkan-AC162C?logo=vulkan&logoColor=white)](#linux-build) [![Metal](https://img.shields.io/badge/Metal-000000?logo=apple&logoColor=white)](#metal-build) [![WebGPU](https://img.shields.io/badge/WebGPU-005A9C?logo=webgpu&logoColor=white)](#webgpu-build) [![SYCL](https://img.shields.io/badge/SYCL-0071C5?logo=intel&logoColor=white)](#sycl-build)
 
 
-> [!TIP]
+> [!IMPORTANT]
+> **2026-12-28 — v0.9.10-preview — Development checkpoint**
 >
-> **v0.9.9 highlights — since v0.9.8**
+> This preview lets you try changes since v0.9.9 while work on the next stable release continues. **Model interfaces and configuration options may change before v0.9.10.** If your application depends on a stable interface, stay on [v0.9.9](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.9).
 >
-> **Music generation** — Play along with [Magenta RealTime 3](docs/models/magenta_realtime_3.md) or generate songs from lyrics with [ACE Music V1 Flash](docs/models/ace_music.md). [Compose with ACE Music and render with YuE2](docs/models/ace_music.md#render-with-yue2) in one command, with [YuE2 RS-FTW 4.6B](docs/models/yue2.md#rs-ftw-46b) as an alternative renderer. ACE Music supports experimental native batching and a growing streaming window.
+> **Speech and music** — Try streaming speech synthesis and voice cloning with [NeuTTS Mini 1](docs/models/neutts_mini.md), feed text incrementally to [VoXtream3](docs/community_models/voxtream3.md), or explore [ZONOS3-Small](docs/models/zonos3_small.md) and [mesm-tts](docs/models/mesm_tts.md). [MusicGen Small](docs/models/musicgen.md) generates music from text prompts.
 >
-> **[LoRA adapters](docs/lora.md)** — ACE Music V1 Flash, Fish Drama 3 and Irodori-TTS v5 now support LoRA. Fish Drama 3 can also switch adapters per request.
+> **Transcription** — [TinyASR](docs/models/tinyasr.md) supports 23 languages across 12 language packs. Cohere Transcribe 2 adds hotword biasing for names and specialized vocabulary.
 >
-> **Speech and conversation** — New speech models include [LongCat-AudioDiT2](docs/models/longcat_audiodit2.md), [Irodori-TTS v5 Small and Small MF](docs/models/irodori_tts_v5.md), [Chotu-TTS](docs/models/chotu_tts.md), [Haru](docs/community_models/haru.md), [Fish Audio Realtime1-Mini Thinker and ATD](docs/community_models/fish_realtime.md), and [GigaAM VAD](docs/models/gigaam_vad.md).
+> **New [model index](docs/models/index.md)** — Browse models by task, check their support status and download available GGUF packages.
 >
-> **Voice cloning** — [WeSpeaker and ReDimNet2+](docs/models/speaker_encoders.md) extract speaker embeddings. The [verified voice cloning pipeline](assets/pipeline/verified_voice_cloning.json) uses WeSpeaker to score and filter generated clips by similarity to a reference voice.
+> **WebUI** — Choose a TinyASR language pack and precision, try NeuTTS Mini 1 and VoXtream3, filter the model library for available updates, and download audio as MP3.
 >
-> **Separation** — Split songs into 12 stems with [DeFormer](docs/models/deformer.md), isolate speech, music and effects with [DBS-TIGER or DBS-BSRNN](docs/models/dbs.md), or separate two speakers with [DialogueSidon2](docs/models/dialogue_sidon2.md).
+> **Performance and portability** — This preview improves the opt-in `optimized_v1` CPU kernels, accelerates Fish Audio on Metal, expands quantized embedding support on CUDA and HIP, and adds a portable Linux ARM64 CPU build.
 >
-> **Analysis and restoration** — Track beats and downbeats with [Beat This!](docs/models/beat_this.md) or restore high frequencies in compressed stereo audio with [Overtone](docs/models/overtone.md).
->
-> **WebUI** — The new **Audio to subtitles** app lets you transcribe, edit and export SRT or VTT files. ACE Music controls let you edit ABC scores and reuse saved semantic codes.
->
-> **CPU acceleration** — Enable `--backend cpu --backend-impl optimized_v1` on supported x86 systems. [Measured reductions in request time](https://github.com/0xShug0/audio.cpp/pull/1588) include **57% for Piper, 35–38% for Irodori-TTS, 31% for PocketTTS and 26% for CrisperWhisper**.
->
-> **Memory controls** — ACE Music adds `ace_music.mem_saver_level=2` to release language model buffers before offline rendering. The deprecated Boolean `ace_music.mem_saver` still works. MoE models can use a bounded RAM cache for offloaded experts.
+> **[Google Colab](https://colab.research.google.com/github/0xShug0/audio.cpp/blob/main/Notebooks/colab_audio_cpp.ipynb)** — The T4 prebuilt moves from CUDA 12.8 to CUDA 13.0. The notebook downloads the prebuilt from the latest stable release by default.
 
 audio.cpp is built for real end-to-end execution rather than one-off model demos. Its optimized, reusable building blocks support speech generation and recognition, separation, alignment, and multi-model workflows. Shared components make new models easier to integrate and let improvements benefit multiple model families while keeping inference efficient, maintainable, and portable.
 
 ## Features
 
-⭐ **185 audio model families and 268+ variants.** Run TTS, ASR, music generation, voice cloning, conversion, separation, and more locally through a shared CLI and server API.
+⭐ **191 audio model families and 287+ variants.** Run TTS, ASR, music generation, voice cloning, conversion, separation, and more locally through a shared CLI and server API.
 
 ⭐ **Built-in WebUI.** Generate and clone voices in Studio, compare models in Arena, manage models and voice libraries, and assemble narration with reusable speakers and passage editing in the TTS app.
 
@@ -150,6 +145,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **moss_ttsd** (C)<br>Chris [@christopherthompson81](https://github.com/christopherthompson81) | TTS, Clone, Dialogue | en, zh | [MOSS-TTSD](docs/models/moss_ttsd.md) | GGUF BF16/Q8/Q4 |
 | **moss_voicegen** (C)<br>Joost [@jrohde](https://github.com/jrohde) | Voice Design | en, zh | [MOSS-VoiceGenerator](docs/models/moss_voicegen.md) | GGUF |
 | **neutts** | TTS, Ctrl | en | [NeuTTS 2E](docs/models/neutts.md) | GGUF original precision, Stream |
+| **neutts_mini** | TTS, Clone | en, de, es, fr, it, ja, ko, pt, zh | [NeuTTS Mini 1](docs/models/neutts_mini.md) | GGUF Q8_0, Stream |
 | **omnivoice** | TTS, Clone, Design, Ctrl | 646+ langs | [OmniVoice](docs/models/omnivoice.md)<br>VoiceTut-TTS (Egyptian Arabic) | GGUF 16/Q8, Stream |
 | **outetts** (C)<br>Mirek [@mirek190](https://github.com/mirek190) | TTS, Clone | en, ar, zh, nl, fr, de, it, ja, ko, lt, ru, es, pt, be, bn, ka, hu, lv, fa, pl, sw, ta, uk | [OuteTTS 1.0 1B](docs/models/outetts.md) | GGUF, LoRA |
 | **personaplex** | Dialogue, S2S · Conversation | en | [PersonaPlex 7B v1](docs/models/personaplex.md) | GGUF Q4/Q8, Stream |
@@ -157,6 +153,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **plapre** | TTS, Clone, Ctrl, Edit | da | [Plapre 3](docs/models/plapre.md) | GGUF F32/BF16, Stream |
 | **pocket_tts** | TTS, Clone | en, fr, de, it, pt, es, el | [PocketTTS 100M](docs/tts.md#pockettts) | GGUF 16/Q8, Stream |
 | **pocket_tts_small** | TTS, Clone | en | [PocketTTS Small 18M / 7M / 2M](docs/models/pocket_tts_small.md)<br>Base / ReFL | GGUF F32, Stream |
+| **pokka_tts** (C) | TTS | en | [Pokka Mini](docs/models/pokka_tts.md) | GGUF FP32/F16/Q8 |
 | **qwen3_tts** | TTS, Clone, Design, Ctrl | zh, en, fr, de, it, ja, ko, pt, ru, es | [Qwen3-TTS 0.6B Base / CustomVoice](docs/models/qwen3_tts.md)<br>1.7B Base / CustomVoice / VoiceDesign | GGUF 16/Q8, Stream, LoRA |
 | **reverb** (C)<br>[@JRufer](https://github.com/JRufer) | TTS, Clone | en, de, fr, es, it, pl, pt | [Reverb-TTS](docs/models/reverb.md) | GGUF 16/Q8 |
 | **sanotts** (C)<br>Ashish [@voidash](https://github.com/voidash) | TTS | en, vi, id, cs, de, es, fr, it, pt, ro, ru, tr, ne, hi | [sanoTTS voice family](docs/models/sanotts.md) | GGUF FP32 |
@@ -224,7 +221,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **open_wake_word** | Wake | en | [OpenWakeWord Alexa](docs/models/open_wake_word.md) | GGUF F32, Stream |
 | **owsm** | ASR, Translate | 151 language codes | [OWSM v4 Base 102M](docs/models/owsm.md)<br>OWSM v4 Small 370M<br>OWSM v4 Medium 1B | GGUF F32 / Q8_0 / Q4_K (Small, Medium), Stream |
 | **owsm_ctc** | ASR, Translate | 151 language codes | [OWSM-CTC v4 1B](docs/models/owsm_ctc.md) | GGUF F32 / Q8_0, Stream |
-| **parakeet_tdt** (C)<br>[@dleiferives](https://github.com/dleiferives) | ASR | auto, bg, cs, da, de, el, en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk | [Parakeet-TDT 0.6B v3 / Orukeet r3](docs/models/parakeet_tdt.md) | GGUF F32/16/Q8, Stream |
+| **parakeet_tdt** (C)<br>[@dleiferives](https://github.com/dleiferives) | ASR | auto, bg, cs, da, de, el, en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, ru, sk, sl, sv, uk | [Parakeet-TDT 0.6B v3 / Orukeet r3 / Parakeet Ultra](docs/models/parakeet_tdt.md) | GGUF F32/16/Q8, Stream |
 | **phonon2_asr** (C)<br>Mirek [@mirek190](https://github.com/mirek190) | ASR | en | [Phonon-2](docs/models/phonon2_asr.md) | GGUF F32/16/BF16/Q8, Stream |
 | **pulsevad** | VAD | lang agnostic | [PulseVAD 2.1K Student / 81K Teacher](docs/models/pulsevad.md) | GGUF F32 |
 | **qwen3_asr** | ASR | zh, en, yue, ar, de, fr, es, pt, id, it, ko, ru, th, vi, ja, tr, hi, ms, nl, sv, da, fi, pl, cs, fil, fa, el, ro, hu, mk | [Qwen3-ASR 0.6B / 1.7B](docs/models/qwen3_asr.md)<br>QwenCleo-ASR (Egyptian Arabic)<br>Fourier 2B (English) | GGUF 16/Q8, Safetensors, Stream, LoRA |
@@ -261,6 +258,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **deformer** (C)<br>[@ChuxiJ](https://github.com/ChuxiJ) | Sep · 12-stem music separation | lang agnostic | [DeFormer-M / DeFormer-S](docs/models/deformer.md) | GGUF F32 |
 | **dettato** (C) | MIDI | music | [Dettato · Experimental](docs/models/dettato.md) | GGUF F16 |
 | **dialogue_sidon2** | Sep · Dialogue restoration | lang agnostic | [DialogueSidon2](docs/models/dialogue_sidon2.md) | GGUF F16 / Q8_0 |
+| **gigaedge_enhance** (C) | S2S · Speech enhancement | lang agnostic | [GigaEdge Enhance quality48 / hybrid48 / fast8](docs/models/gigaedge_enhance.md) | GGUF F32, RKNN (quality48), Stream, experimental |
 | **htdemucs** | Sep | lang agnostic | [HTDemucs](docs/audio_tools.md#htdemucs)<br>HTDemucs_ft | GGUF 16/Q8 |
 | **htdemucs_6stems** | Sep | lang agnostic | [HTDemucs 6-stem](docs/audio_tools.md#htdemucs-6-stem) | GGUF 16/Q8 |
 | **meanvc2** | VC | lang agnostic | [MeanVC2 120 ms / 40 ms](docs/models/meanvc2.md) | GGUF F32/Q4, Stream |
@@ -509,6 +507,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_windows.
 ```
 
 Common presets:
+
+If PowerShell says that running scripts is disabled, run a preset through `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`, as in the command above.
 
 ```powershell
 .\scripts\build_windows.ps1 -Preset windows-cuda-release -Target audiocpp_cli -DeploymentBuild

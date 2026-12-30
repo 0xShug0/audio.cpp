@@ -1,6 +1,7 @@
 #include "engine/models/sam_audio/codec.h"
 
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/audio/waveform_ops.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
@@ -532,106 +533,41 @@ class DacVAEDecoderGraph {
 public:
     DacVAEDecoderGraph(core::ExecutionContext & execution, const DacVAEDecoderModule & module,
                      const DacVAEConfig & config, int64_t batch, int64_t frames)
-        : backend_(execution.backend()) {
-        const int64_t samples = frames * std::accumulate(
-            config.decoder_rates.begin(), config.decoder_rates.end(), int64_t{1}, std::multiplies<>());
-        int64_t watermark_frames = samples;
-        for (auto it = config.watermark_rates.rbegin(); it != config.watermark_rates.rend(); ++it)
-            watermark_frames = (watermark_frames + *it - 1) / *it;
-        const size_t nodes = static_cast<size_t>(watermark_frames * batch * 256 + 16384);
-        context_.reset(ggml_init({
-            nodes * ggml_tensor_overhead() + 4 * ggml_graph_overhead_custom(nodes, false), nullptr, true}));
-        if (!context_) throw std::runtime_error("SAM Audio decoder context allocation failed");
-        core::ModuleBuildContext ctx{context_.get(), "sam_audio.codec.decoder", execution.backend_type()};
+        : prepared_(execution, {"sam_audio.codec.decoder",
+              kNodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(kNodes, false), kNodes, 0}) {
+        auto & ctx = prepared_.build_context();
         input_ = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({batch, config.codebook_dim, frames}));
-        message_ = core::make_tensor(ctx, GGML_TYPE_I32, TensorShape::from_dims({batch, 16}));
         ggml_set_input(input_.tensor);
-        ggml_set_input(message_.tensor);
         auto decoded = module.project_latents(ctx, input_);
         for (size_t block = 0; block <= config.decoder_rates.size(); ++block)
             decoded = module.build_block(ctx, decoded, block);
         base_ = module.watermark_base(ctx, decoded);
         ggml_set_output(base_.tensor);
-        auto * graph = ggml_new_graph_custom(context_.get(), nodes, false);
-        ggml_build_forward_expand(graph, base_.tensor);
-        const int main_end = ggml_graph_n_nodes(graph);
-        const auto encoded = module.watermark_encode(ctx, base_);
-        ggml_set_output(encoded.tensor);
-        ggml_build_forward_expand(graph, encoded.tensor);
-        const int encoder_end = ggml_graph_n_nodes(graph);
-        output_ = module.watermark_decode(ctx, module.embed_message(ctx, encoded, message_));
-        ggml_set_output(output_.tensor);
-        ggml_build_forward_expand(graph, output_.tensor);
-        const int ends[] = {main_end, encoder_end, ggml_graph_n_nodes(graph)};
-        ggml_tensor * outputs[] = {base_.tensor, encoded.tensor, output_.tensor};
-        int begin = 0;
-        // Keep the original stage optimizations and CUDA captures, but allocate their
-        // connected graph once so scratch can be reused after each stage finishes.
-        for (size_t i = 0; i < stages_.size(); ++i) {
-            auto * stage = ggml_new_graph_custom(context_.get(), ends[i] + 1024, false);
-            ggml_build_forward_expand(stage, outputs[i]);
-            std::copy(ggml_graph_nodes(graph) + begin, ggml_graph_nodes(graph) + ends[i],
-                      ggml_graph_nodes(stage));
-            ggml_graph_set_n_nodes(stage, ends[i] - begin);
-            stages_[i] = stage;
-            begin = ends[i];
+        ggml_build_forward_expand(prepared_.graph(), base_.tensor);
+        auto optimization = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Gpu);
+        if (execution.backend_type() == core::BackendType::Vulkan ||
+            execution.backend_type() == core::BackendType::Cpu) {
+            optimization.fold_unary_broadcast_repeats = false;
         }
-        for (size_t i = 0; i < stages_.size(); ++i) {
-            auto optimization = runtime::graph_optimization_options_for_backend(runtime::GraphOptimizationBackend::Gpu);
-            if (i != 0) optimization.fold_identity_materializations = false;
-            if (execution.backend_type() == core::BackendType::Vulkan ||
-                execution.backend_type() == core::BackendType::Cpu) {
-                optimization.fold_unary_broadcast_repeats = false;
-            }
-            runtime::optimize_graph(*stages_[i], optimization);
-        }
-        int count = 0;
-        for (auto * stage : stages_) {
-            const int size = ggml_graph_n_nodes(stage);
-            std::copy_n(ggml_graph_nodes(stage), size, ggml_graph_nodes(graph) + count);
-            count += size;
-        }
-        ggml_graph_set_n_nodes(graph, count);
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
-        if (!allocator_ || !ggml_gallocr_alloc_graph(allocator_.get(), graph))
-            throw std::runtime_error("SAM Audio decoder graph allocation failed");
+        runtime::optimize_graph(*prepared_.graph(), optimization);
+        prepared_.allocate();
         debug::timing_log_scalar("sam_audio.codec.decoder.graph_buffer_mb",
-                                 ggml_gallocr_get_buffer_size(allocator_.get(), 0) / 1048576.0);
+                                 prepared_.workspace_bytes() / 1048576.0);
     }
 
-    ~DacVAEDecoderGraph() {
-        for (auto * stage : stages_)
-            core::release_backend_graph_resources(backend_, stage, true);
-    }
-
-    std::vector<float> run(const std::vector<float> & latents, const std::vector<int32_t> & indices) {
+    std::vector<float> run(const std::vector<float> & latents) {
         core::write_tensor_f32(input_, latents);
-        core::write_tensor_i32(message_, indices);
-        const char * keys[] = {"sam_audio.codec.decoder.main.wall_ms",
-                              "sam_audio.codec.decoder.watermark_encoder.wall_ms",
-                              "sam_audio.codec.decoder.watermark_decoder.wall_ms"};
-        for (size_t i = 0; i < stages_.size(); ++i) {
-            const auto start = std::chrono::steady_clock::now();
-            if (core::compute_backend_graph(backend_, stages_[i]) != GGML_STATUS_SUCCESS)
-                throw std::runtime_error("SAM Audio decoder graph execution failed");
-            ggml_backend_synchronize(backend_);
-            debug::timing_log_scalar(keys[i], debug::elapsed_ms(start));
-            // Return the base waveform without running the watermark stages.
-            if (i == 0) return core::read_tensor_f32(base_.tensor);
-        }
-        auto decoded = core::read_tensor_f32(output_.tensor);
-        const auto base = core::read_tensor_f32(base_.tensor);
-        if (decoded.size() != base.size()) throw std::runtime_error("SAM Audio watermark output length mismatch");
-        for (size_t i = 0; i < decoded.size(); ++i) decoded[i] = base[i] + 0.25f * decoded[i];
-        return decoded;
+        const auto start = std::chrono::steady_clock::now();
+        prepared_.compute();
+        ggml_backend_synchronize(prepared_.execution().backend());
+        debug::timing_log_scalar("sam_audio.codec.decoder.main.wall_ms", debug::elapsed_ms(start));
+        return core::read_tensor_f32(base_.tensor);
     }
 
 private:
-    ggml_backend_t backend_;
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> context_{nullptr, ggml_free};
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_{nullptr, ggml_gallocr_free};
-    std::array<ggml_cgraph *, 3> stages_{};
-    TensorValue input_, message_, output_, base_;
+    static constexpr size_t kNodes = 16384;
+    core::PreparedGraph prepared_;
+    TensorValue input_, base_;
 };
 }  // namespace
 
@@ -732,7 +668,7 @@ std::vector<float> DacVAEDecoder::decode(const std::vector<float> & latents, int
     const auto start = std::chrono::steady_clock::now();
     if (!impl_->graph) impl_->graph = std::make_unique<DacVAEDecoderGraph>(
         impl_->execution, impl_->module, impl_->config, batch, frames);
-    auto decoded = impl_->graph->run(latents, indices);
+    auto decoded = impl_->graph->run(latents);
     debug::timing_log_scalar("sam_audio.codec.decoder.wall_ms", debug::elapsed_ms(start));
     return decoded;
 }

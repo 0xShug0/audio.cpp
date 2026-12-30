@@ -5,13 +5,13 @@ there are below. They were made before the encoder moved to the shared Zipformer
 
 ## Tests
 
-Without a checkpoint, with `ENGINE_BUILD_TESTS`:
+| Target | CMake option | Checks |
+|---|---|---|
+| `tinyasr_processing_test` | `ENGINE_BUILD_TESTS` | Input validation, text cleanup, segmentation and decoder searches |
+| `tinyasr_encoder_test` | `ENGINE_BUILD_MODEL_TESTS` | Changing input lengths, fused kernels against the GGML graph and repacked matrices against ordinary matrices |
+| `tinyasr_encoder_kernels_test` | `ENGINE_BUILD_MODEL_TESTS` | Each fused kernel against the GGML nodes it replaces |
 
-| Target | Checks |
-|---|---|
-| `tinyasr_processing_test` | Input check, text clean-up, segmentation, decoding next to the encoder, decoder searches |
-| `tinyasr_encoder_test` | A small random encoder: changing lengths, the fused kernels against the ggml graph, repacked matrices |
-| `tinyasr_encoder_kernels_test` | Each fused kernel against the ggml nodes it replaces |
+Both encoder tests use synthetic weights. Only the separate `tinyasr_probe` target requires a checkpoint.
 
 With `ENGINE_BUILD_MODEL_TESTS`, `tinyasr_probe` recognizes one span of a 16 kHz mono recording without the VAD. It prints
 the greedy token ids and the end-of-utterance score, a quick check of a checkpoint on another backend.

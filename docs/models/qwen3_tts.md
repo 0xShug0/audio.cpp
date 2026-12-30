@@ -163,6 +163,7 @@ These sampling controls are shared by the Qwen3 TTS Base, VoiceDesign, and Custo
 | `text_conditioning_mode` | `prefill` or `incremental` | `prefill` | With `x_vector_only_mode=true`: `prefill` places the whole text in the prompt; `incremental` places its first token there and feeds the rest one token per generated frame, which is the layout Python `generate_voice_clone` uses by default (`non_streaming_mode=False`). ICL prompts always interleave the text with the reference codes, and VoiceDesign and CustomVoice always prefill it; the option is rejected for them. |
 | `stream_frames_per_event` | positive integer | `12` | Codec frames per fixed event, or the maximum for growing events. Smaller values reduce chunk latency but increase decoding overhead. Ignored offline. |
 | `stream_chunk_policy` | `grow` or `fixed` | `grow` | Grow from one frame to the configured maximum, or emit fixed-size chunks. Ignored offline. |
+| `text_normalization` | bool | `false` | Rewrite numbers, dates, money and units of the text as words with the [shared text normalization](../framework/text_normalization.md) of the request `language`. The text is unchanged when the language is `auto` or has no pack (Portuguese). The reference transcript is not touched. |
 
 ### Session Options (use with `--session-option`)
 
@@ -198,6 +199,7 @@ In server configs, put the same keys and values in the model's `session_options`
 | `qwen3_tts.talker_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | inherits `weight_type` | Explicit talker weight storage override. |
 | `qwen3_tts.speech_encoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Reference speech encoder matmul weight storage. |
 | `qwen3_tts.speech_decoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Speech decoder matmul weight storage. |
+| `qwen3_tts.conv1d_direct` | `off`, `auto`, `scalar`, `avx2`, `avx512` | `off` | Speech decoder convolutions through the direct CPU kernels; see "Speech decoder on CPU". |
 | `qwen3_tts.conv_weight_type` | `native`, `f32`, `f16` | `f32`; `f16` with `cuda_perf` | Speech tokenizer and speaker encoder convolution weight storage. |
 | `qwen3_tts.talker_graph_arena_mb` | positive integer | `32` | Talker graph arena. |
 | `qwen3_tts.speech_encoder_graph_arena_mb` | positive integer | `32` | Reference speech encoder graph arena. |
@@ -207,6 +209,35 @@ In server configs, put the same keys and values in the model's `session_options`
 | `qwen3_tts.code_predictor_constant_context_mb` | positive integer | `4` | Code predictor constant tensor context. |
 | `qwen3_tts.speech_decoder_constant_context_mb` | positive integer | `4` | Speech decoder constant tensor context. |
 | `qwen3_tts.exec_plan` | JSON object of component plans, encoded as a string | `{}` | `{"speech_decoder":{"impl":"rknn","artifacts":{"main":"/models/decoder.rknn","first":"/models/decoder-first.rknn","window":"/models/decoder-window.rknn"}}}` selects the NPU decoder and skips GGML decoder weights. `main` is required; `first` optionally uses a smaller engine for the first streaming group; `window` optionally streams with window semantics. No decoder-specific params. See [component execution plans](../build/rockchip-npu.md#component-execution-plans). |
+
+## Speech decoder on CPU
+
+With `qwen3_tts.conv1d_direct=auto` a CPU session runs the input, output, residual and transposed convolutions of the
+speech decoder through the direct implementation of the framework's convolution modules
+([neural_modules.md](../framework/neural_modules.md)) instead of `ggml_conv_1d` and `ggml_conv_transpose_1d`. Both
+streaming decoders use them too. `auto` uses AVX-512F or AVX2+FMA when the CPU has them and keeps the ggml graphs on
+other CPUs and on every non-CPU backend. `scalar`, `avx2` and `avx512` force one kernel and are rejected on a non-CPU
+session or a CPU without it; `scalar` is a reference, not a fast path. The vector kernels need GCC or Clang on x86-64: an
+MSVC or clang-cl build has only `scalar`, and `auto` keeps the ggml graphs there. These convolutions keep F32 weights
+whatever `conv_weight_type` says. Loading takes about a second longer, because the weights are packed.
+
+The default `off` keeps the previous output bit for bit. With the kernels the waveform differs by float rounding: about
+100 dB SNR or more on the decoder output with F32 linear weights (`speech_decoder_weight_type=f32`), 57 to 95 dB with the
+Q8_0 GGUF, whose linear layers quantize activations and amplify the last bits. With `conv_weight_type=f16` it is about
+50 dB, the size of the F16 rounding in the ggml graphs. The output does not depend on the thread count.
+
+Measured with the Q8_0 GGUF of the 1.7B Base model, voice cloning with a 5.3 s reference, six lines of 2 to 4 s, median of
+three interleaved runs. Decoder time is per codec frame (80 ms) of new audio and includes decoding the reference with
+every line. `optimized_v1` is `--backend-impl optimized_v1`, which also fuses the SnakeBeta activations.
+
+| CPU | threads | CPU implementation | decoder `off` -> `auto` | real-time factor `off` -> `auto` |
+|---|---:|---|---|---|
+| AMD Ryzen 9 5950X (AVX2) | 6 | default | 98 ms -> 52 ms | 2.46 -> 1.88 |
+| AMD Ryzen 9 5950X (AVX2) | 6 | `optimized_v1` | 102 ms -> 43 ms | 2.53 -> 1.79 |
+| AMD Ryzen 9 5950X (AVX2) | 12 | default | 96 ms -> 40 ms | 2.39 -> 1.71 |
+| Intel Xeon Gold 5412U (AVX-512) | 6 | default | 83 ms -> 36 ms | 1.92 -> 1.34 |
+| Intel Xeon Gold 5412U (AVX-512) | 6 | `optimized_v1` | 66 ms -> 27 ms | 1.59 -> 1.09 |
+| Intel Xeon Gold 5412U (AVX-512) | 12 | default | 69 ms -> 20 ms | 1.39 -> 0.77 |
 
 ## Rockchip NPU decoder
 

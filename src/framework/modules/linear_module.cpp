@@ -98,7 +98,8 @@ core::TensorValue LinearModule::build(
         static_cast<int>(config_.cuda_nvfp4_f16_activation_lowering) +
         static_cast<int>(config_.vulkan_f32_activation_lowering) +
         static_cast<int>(config_.vulkan_q4_0_f32_activation_lowering) +
-        static_cast<int>(config_.metal_f32_activation_lowering);
+        static_cast<int>(config_.metal_f32_activation_lowering) +
+        static_cast<int>(config_.metal_q8_0_pair_lowering);
     if (lowering_count > 1) {
         throw std::runtime_error("LinearConfig cannot combine multiple matmul activation lowerings");
     }
@@ -130,6 +131,9 @@ core::TensorValue LinearModule::build(
     }
     if (config_.metal_f32_activation_lowering) {
         ggml_mul_mat_set_lowering(projected_raw, GGML_MUL_MAT_LOWERING_METAL_F32_INPUTS);
+    }
+    if (config_.metal_q8_0_pair_lowering) {
+        ggml_mul_mat_set_lowering(projected_raw, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR);
     }
     core::TensorValue projected = core::wrap_tensor(
         projected_raw,

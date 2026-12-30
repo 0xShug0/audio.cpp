@@ -41,6 +41,20 @@
         "type": "string",
         "required": false,
         "description": "Transcription instruction; empty uses the upstream diarization prompt."
+      },
+      {
+        "name": "do_sample",
+        "type": "bool",
+        "default": false,
+        "required": false,
+        "description": "Sample transcript tokens instead of using greedy decoding."
+      },
+      {
+        "name": "repetition_penalty",
+        "type": "float",
+        "default": 1.0,
+        "required": false,
+        "description": "Positive penalty for previously generated transcript tokens in both decoding modes. 1 disables the penalty."
       }
     ],
     "session": [],

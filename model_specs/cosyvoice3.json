@@ -77,6 +77,19 @@
         "required": false
       },
       {
+        "name": "language",
+        "type": "string",
+        "description": "Language of the text, a code or a name; used only by text normalization.",
+        "required": false
+      },
+      {
+        "name": "text_normalization",
+        "type": "bool",
+        "description": "Rewrite numbers, dates, money and units of the synthesis text as words with the shared text normalization of the request language. Needs a language with a pack; the text is unchanged when the language is auto, not set or has none (Cantonese). Control tokens, the text up to <|endofprompt|> and the reference transcript are not touched. Default false.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "text_chunk_size",
         "type": "int",
         "description": "Maximum Unicode codepoints per long-form text chunk; default 600.",

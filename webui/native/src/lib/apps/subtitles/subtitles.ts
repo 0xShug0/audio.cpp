@@ -52,7 +52,8 @@ export interface CueEditResult {
 }
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', '.ogv', '.avi']);
-const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+// Scripts written without spaces between words. Korean is not one of them.
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const NO_SPACE_BEFORE_RE = /^[,.;:!?%)}\]"'、。，．！？；：」』）］｝》】]/;
 const NO_SPACE_AFTER_RE = /[(\[{"'「『（［｛《【]$/;
 const SENTENCE_END_RE = /[.!?。！？…]$/;
@@ -104,6 +105,32 @@ export function joinSubtitleText(left: string, right: string): string {
   return `${a} ${b}`;
 }
 
+// Whether a cut at this position would divide a number such as 1,250,000, 3.14 or 12:30.
+function cutsNumber(text: string, position: number): boolean {
+  return /\d[.,:]?$/.test(text.slice(0, position)) && /^[.,:]?\d/.test(text.slice(position));
+}
+
+// Whether a cut at this position would take the sign or the currency off a number. A minus
+// after another number or a letter with upper and lower case, as in 2020-2024 and COVID-19,
+// is not a sign. After a Chinese letter it is.
+function cutsSign(text: string, position: number): boolean {
+  const before = text.slice(Math.max(0, position - 3), position);
+  const after = text.slice(position, position + 2);
+  return (/\p{Sc}$/u.test(before) && /^\d/.test(after)) ||
+    (/(^|[^\p{Lu}\p{Ll}\p{N}\p{Sc}%°+-])[-+−±]$/u.test(before) && /^\p{Sc}?\d/u.test(after));
+}
+
+const graphemes = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined;
+
+// Moves a cut out of the middle of a character, such as an emoji or a letter with its accents.
+// One that starts the text is only kept from being cut inside a surrogate pair.
+function characterBoundary(text: string, position: number): number {
+  const boundary = graphemes?.segment(text).containing(position)?.index || position;
+  return (text.codePointAt(boundary - 1) ?? 0) > 0xffff ? boundary - 1 : boundary;
+}
+
 function splitTextIntoChunks(text: string, maxChars: number): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
@@ -116,7 +143,7 @@ function splitTextIntoChunks(text: string, maxChars: number): string[] {
     // Prefer sentence or clause boundary in the back half of the window.
     const minPrefer = Math.max(1, Math.floor(maxChars * 0.45));
     for (let i = maxChars; i >= minPrefer; i -= 1) {
-      if (/[.!?。！？；;，,]/.test(remaining[i - 1])) {
+      if (/[.!?。！？；;，,]/.test(remaining[i - 1]) && !cutsNumber(remaining, i)) {
         splitAt = i;
         break;
       }
@@ -130,13 +157,22 @@ function splitTextIntoChunks(text: string, maxChars: number): string[] {
         }
       }
     }
-    // Hard split for long CJK or unbroken tokens.
+    // Hard split for long CJK or unbroken tokens, before a number rather than inside it.
     if (splitAt <= 0) {
-      splitAt = maxChars;
+      const longest = characterBoundary(remaining, maxChars);
+      splitAt = longest;
+      while (splitAt > 0 && cutsNumber(remaining, splitAt)) splitAt -= 1;
+      if (splitAt === 0) splitAt = longest;
+      // The sign goes with the number unless the line starts with it.
+      const start = normalized.length - remaining.length;
+      let signAt = splitAt;
+      while (signAt > 0 && cutsSign(normalized, start + signAt)) signAt -= 1;
+      if (signAt > 0) splitAt = signAt;
     }
     const piece = remaining.slice(0, splitAt).trim();
     if (piece) chunks.push(piece);
-    remaining = remaining.slice(splitAt).trim();
+    // An emoji longer than the line is cut into its parts. Drop the joiner between them.
+    remaining = remaining.slice(splitAt).replace(/^\u200d/, '').trim();
   }
   if (remaining) chunks.push(remaining);
   return chunks;
@@ -165,6 +201,39 @@ function distributeSpanAcrossChunks(chunks: string[], start: number, end: number
   return cues;
 }
 
+// Word lists come without the spacing of the transcript, and some without its punctuation.
+// Takes both from the transcript for words that follow each other in it. Words without a
+// space set here are joined by joinSubtitleText.
+function followTranscript(words: Array<{ word: string; space?: string }>, transcript: string): void {
+  const onlyMarks = (text: string) => !/[\p{L}\p{N}]/u.test(text);
+  let position = 0;
+  let previous: { word: string } | undefined;
+  for (const w of words) {
+    const found = transcript.indexOf(w.word, position);
+    if (found < 0) {
+      previous = undefined;
+      continue;
+    }
+    const between = transcript.slice(position, found);
+    position = found + w.word.length;
+    if (w === words[0] && onlyMarks(between)) {
+      w.word = between.trimStart() + w.word;
+    } else if (previous && onlyMarks(between)) {
+      // Marks before the space belong to the previous word. An opening mark or a dash starts this one.
+      const [, before, after] = between.match(
+        /^(.*?)(\s+[\p{Pd}\p{Ps}\p{Pi}].*|\s+\S*|[\p{Ps}\p{Pi}]*)$/su)!;
+      previous.word += before;
+      w.word = after.trimStart() + w.word;
+      w.space = /^\s/.test(after) ? ' ' : '';
+      // Long Whisper transcripts have a space after every Chinese character. joinSubtitleText drops it.
+      if (w.space && /[^\x00-\x7f]$/.test(previous.word) && /^[^\x00-\x7f]/.test(w.word)) w.space = undefined;
+    }
+    previous = w;
+  }
+  const rest = transcript.slice(position);
+  if (previous && onlyMarks(rest)) previous.word += rest.trimEnd();
+}
+
 export function buildCuesFromTranscript(
   response: TranscriptDetailResponse,
   rawOptions: SubtitleBuildOptions,
@@ -182,8 +251,11 @@ export function buildCuesFromTranscript(
       .map((w) => ({
         word: w.word.trim(),
         start: roundMs(Math.max(0, w.start_sample) / sampleRate),
-        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate)
+        end: roundMs(Math.max(w.start_sample, w.end_sample) / sampleRate),
+        endsSentence: SENTENCE_END_RE.test(w.word.trim()),
+        space: undefined as string | undefined
       }));
+    followTranscript(validWords, (response.text || '').replace(/\s*\n\s*/g, ' '));
 
     if (validWords.length > 0) {
       const cues: SubtitleCue[] = [];
@@ -194,8 +266,12 @@ export function buildCuesFromTranscript(
       for (let i = 1; i < validWords.length; i += 1) {
         const w = validWords[i];
         const gap = w.start - currentEnd;
-        const candidate = joinSubtitleText(currentText, w.word);
-        const endsSentence = SENTENCE_END_RE.test(currentText) && currentText.length >= Math.floor(maxChars * 0.6);
+        const candidate = w.space === undefined
+          ? joinSubtitleText(currentText, w.word)
+          : currentText + w.space + w.word;
+        // A quote or bracket put back after the period does not hide the end of the sentence.
+        const endsSentence = (validWords[i - 1].endsSentence || SENTENCE_END_RE.test(currentText)) &&
+          currentText.length >= Math.floor(maxChars * 0.6);
 
         if (gap > maxGapSec || candidate.length > maxChars || endsSentence) {
           cues.push({
@@ -287,7 +363,7 @@ export function splitCueAtCursor(
     return { cues: [...cues], focusIndex: index, focusCursor: cursorPos, changed: false };
   }
   const cue = cues[index];
-  const clampedCursor = Math.max(0, Math.min(cue.text.length, cursorPos));
+  const clampedCursor = characterBoundary(cue.text, Math.max(0, Math.min(cue.text.length, cursorPos)));
   const leftText = cue.text.slice(0, clampedCursor).trimEnd();
   const rightText = cue.text.slice(clampedCursor).trimStart();
   if (!leftText || !rightText) {
@@ -422,7 +498,11 @@ export function parseTimestamp(input: string): number | null {
 }
 
 function sanitizeCueText(text: string): string {
-  return text.replace(/-->/g, '—>').trim();
+  // Blank lines separate cues in SRT and WebVTT, even when pasted into one textarea.
+  return text.replace(/-->/g, '—>').trim()
+    .split(/\r\n?|\n/)
+    .filter(line => line.trim().length > 0)
+    .join('\n');
 }
 
 export function serializeSrt(cues: readonly SubtitleCue[]): string {

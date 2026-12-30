@@ -380,6 +380,13 @@ void Qwen3ASRSession::prepare(const runtime::SessionPreparationRequest & request
 }
 
 runtime::TaskResult Qwen3ASRSession::run(const runtime::TaskRequest & request) {
+    const auto wall_start = Clock::now();
+    auto result = run_offline_request(request);
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+    return result;
+}
+
+runtime::TaskResult Qwen3ASRSession::run_offline_request(const runtime::TaskRequest & request) {
     require_prepared("Qwen3 ASR run()");
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("Qwen3 ASR run() requires an offline session");
@@ -676,7 +683,9 @@ std::vector<runtime::TaskResult> Qwen3ASRSession::run_batch(const Qwen3ASRReques
     debug::timing_log_scalar("qwen3_asr.audio_encoder_ms", encoder_ms);
     debug::timing_log_scalar("qwen3_asr.thinker_ms", debug::elapsed_ms(thinker_start, thinker_end));
     debug::timing_log_scalar("qwen3_asr.postprocess_ms", postprocess_ms);
-    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start, wall_end));
+    if (task_.mode == runtime::RunMode::Streaming) {
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start, wall_end));
+    }
     return results;
 }
 

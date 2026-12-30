@@ -30,6 +30,13 @@ public:
             (task.mode != runtime::RunMode::Offline && task.mode != runtime::RunMode::Streaming)) {
             throw std::runtime_error("MOSS-Transcribe-Diarize supports offline and streaming ASR");
         }
+        // Released GGUFs may embed a spec that predates sampling support.
+        if (!contract_->request_option_keys.count("do_sample") ||
+            !contract_->request_option_keys.count("repetition_penalty")) {
+            auto extended = std::make_shared<model_spec::ModelContract>(*contract_);
+            extended->request_option_keys.insert({"do_sample", "repetition_penalty"});
+            contract_ = std::move(extended);
+        }
         default_max_tokens_ = io::json::require_i64(resources_->resources.parse_json("generation_config"), "max_new_tokens");
         model_ = std::make_unique<TranscribeRuntime>(resources_->resources, execution_context());
     }
@@ -51,9 +58,8 @@ public:
             throw std::runtime_error("MOSS-Transcribe-Diarize requires audio_input");
         }
         const auto started = std::chrono::steady_clock::now();
-        const auto max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, default_max_tokens_);
-        const auto instruction = runtime::find_option(request.options, {"instruct"}).value_or("");
-        const auto text = io::trim_ascii_whitespace(model_->transcribe(*request.audio_input, instruction, max_tokens));
+        const auto text = io::trim_ascii_whitespace(
+            model_->transcribe(*request.audio_input, generation_options(request)));
         auto result = parse_result(text, request.audio_input->sample_rate);
         debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
         return result;
@@ -76,9 +82,7 @@ public:
             throw std::runtime_error("MOSS-Transcribe-Diarize streaming requires complete audio_input");
         }
         reset();
-        const auto max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, default_max_tokens_);
-        const auto instruction = runtime::find_option(request.options, {"instruct"}).value_or("");
-        model_->start(*request.audio_input, instruction, max_tokens);
+        model_->start(*request.audio_input, generation_options(request));
         stream_sample_rate_ = request.audio_input->sample_rate;
         stream_started_ = true;
     }
@@ -120,6 +124,18 @@ public:
     }
 
 private:
+    GenerationOptions generation_options(const runtime::TaskRequest & request) const {
+        GenerationOptions options;
+        options.max_tokens = runtime::parse_positive_i64_option(request.options, {"max_tokens"}, default_max_tokens_);
+        options.instruction = runtime::find_option(request.options, {"instruct"}).value_or("");
+        if (const auto value = runtime::find_option(request.options, {"do_sample"})) {
+            options.do_sample = runtime::parse_bool_option(*value, "do_sample");
+        }
+        options.repetition_penalty = runtime::parse_positive_finite_float_option(
+            request.options, {"repetition_penalty"}).value_or(1.0F);
+        return options;
+    }
+
     static runtime::TaskResult parse_result(const std::string & text, int sample_rate) {
         static const std::regex pattern(
             R"(\[([0-9]+(?:\.[0-9]*)?|\.[0-9]+)\]\s*\[(S[0-9]+)\]([\s\S]*?)\[([0-9]+(?:\.[0-9]*)?|\.[0-9]+)\](?=\s*(?:\[|$)))");

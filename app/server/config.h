@@ -94,6 +94,7 @@ struct ServerConfig {
     std::optional<std::string> device_name;
     int threads = 4;
     bool lazy_load = false;
+    bool eager_load_thread = false;
     bool log_request_body = false;
     uint64_t max_request_body_bytes = kDefaultMaxRequestBodyBytes;
     // A single model runs one request at a time (serialized on model.mutex). If a

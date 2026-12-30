@@ -323,6 +323,14 @@ int main() {
         // Stride 16 fits AVX-512 lanes but requires phase interleaving on AVX2.
         {12, 5, 32, 1, 17, 0, 0, 0, 1.0F, 1.0F, true, false, 16, 0, 272},
     };
+    // Shapes of the Qwen3 speech decoder with fewer channels: a history longer than the chunk, then K equal to the stride.
+    std::mt19937 decoder_rng(1234);
+    const std::vector<Case> decoder_cases = {
+        {48, 48, 7, 9, 4, 54, 0, 0, 1.0F, 1.0F, true, true},
+        {48, 48, 7, 9, 32, 54, 0, 0, 1.0F, 1.0F, true, true},
+        {64, 64, 2, 1, 1, 0, 0, 0, 1.0F, 1.0F, true, false, 2, 0, 2},
+        {64, 64, 2, 1, 17, 0, 0, 0, 1.0F, 1.0F, true, false, 2, 0, 34},
+    };
     bool ok = true;
     for (const auto isa : {cd::Isa::Avx512, cd::Isa::Avx2, cd::Isa::Scalar}) {
         if (!cd::cpu_supports(isa)) {
@@ -337,6 +345,11 @@ int main() {
         for (const auto & c : cases) {
             for (const int threads : {1, 4}) {
                 ok = run(c, isa, threads, rng) && ok;
+            }
+        }
+        for (const auto & c : decoder_cases) {
+            for (const int threads : {1, 4}) {
+                ok = run(c, isa, threads, decoder_rng) && ok;
             }
         }
         for (const int threads : {1, 4}) {

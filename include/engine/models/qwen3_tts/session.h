@@ -3,6 +3,7 @@
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/streaming_audio.h"
+#include "engine/framework/text/language_normalizer.h"
 #include "engine/framework/runtime/streaming_tts_session.h"
 #include "engine/models/qwen3_tts/assets.h"
 #include "engine/models/qwen3_tts/prompt_tts_voice_clone.h"
@@ -94,6 +95,7 @@ private:
     bool mem_saver_ = false;
     // Voice the concatenated codes of all text chunks in one decode pass; false voices each chunk.
     bool stitch_decode_ = false;
+    engine::text::LanguageNormalizer text_normalizer_;
     Qwen3TextTokenizer text_tokenizer_;
     Qwen3Talker talker_;
     std::shared_ptr<const Qwen3TalkerWeightsRuntime> talker_weights_;

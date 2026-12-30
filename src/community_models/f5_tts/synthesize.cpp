@@ -193,6 +193,10 @@ std::unordered_map<std::string, int32_t> load_vocab(const std::string & dir) {
     }
     if (!cur.empty()) lines.push_back(cur);
     for (size_t i = 0; i < lines.size(); ++i) {
+        // The vocab.txt of F5-TTS itself has CRLF line ends. Python reads it in text
+        // mode and never sees the '\r'; left in the key, no character is found and
+        // every token becomes id 0.
+        if (!lines[i].empty() && lines[i].back() == '\r') lines[i].pop_back();
         if (!lines[i].empty()) map.emplace(lines[i], static_cast<int32_t>(i));
     }
     return map;
@@ -236,10 +240,32 @@ std::string apply_ref_trailing_space(std::string ref_text) {
     return ref_text;
 }
 
-// Habibi prompt assembly: dialect token + 〈ref_text + gen_chunk〉.
+// F5-TTS replaces curly quotes and ';' in front of its tokenizer (Python:
+// convert_char_to_pinyin), Habibi takes the text as it is (text_list_formatter). '‘' tells
+// them apart: all Habibi vocabularies have it, those of F5-TTS and its finetunes do not.
+std::string replace_punctuation(
+    const std::unordered_map<std::string, int32_t> & vocab, const std::string & s) {
+    if (vocab.count("\xE2\x80\x98") != 0) return s;
+    static const std::vector<text::CodepointReplacement> rules{
+        {{0x201C, 0x201D}, "\""}, {{0x2018, 0x2019}, "'"}, {{';', ';'}, ","}};
+    return text::replace_codepoints(s, rules);
+}
+
+// Prompt assembly. Habibi Unified: dialect token + 〈ref_text + gen_chunk〉. It is trained
+// with these tokens and has all of them in its vocabulary. F5-TTS, its finetunes and
+// Habibi Specialized take plain text (Python: dialect_id=None).
 std::string assemble_chunk_text(
+    const std::unordered_map<std::string, int32_t> & vocab,
     const std::string & dialect, const std::string & ref_text, const std::string & chunk) {
-    return std::string(dialect_token(dialect)) + "\xE3\x80\x88" + ref_text + chunk + "\xE3\x80\x89";
+    const std::string token = dialect_token(dialect);
+    const std::string open = "\xE3\x80\x88";
+    const std::string close = "\xE3\x80\x89";
+    // All of them, for every dialect: the brackets and single circled digits are ordinary
+    // CJK characters that another vocabulary may contain.
+    for (const std::string & mark : {std::string(dialect_token("UNK")), token, open, close}) {
+        if (vocab.count(mark) == 0) return replace_punctuation(vocab, ref_text + chunk);
+    }
+    return token + open + ref_text + chunk + close;
 }
 
 std::vector<int32_t> tokenize_text(
@@ -902,7 +928,6 @@ std::vector<std::string> chunk_text(const std::string & text, size_t max_chars) 
 struct ChunkResult {
     std::vector<float> gen_mel_rows;  // [gen][100]
     int gen_frames = 0;
-    int duration_real = 0;
 };
 
 // Trim head/tail silence from a chunk's generated mel rows. The model parks
@@ -953,10 +978,10 @@ void trim_chunk_mel_silence(
 // 2048 is twice that, and such a pass never reaches inference: ggml_new_object
 // died on GGML_ASSERT(obj_new) with a core dump (measured: 10.2 s reference +
 // 44-char text = 1856 frames, `needed 12894420288, available 12884901888`).
-// Clamp the CPU budget inside the smaller ceiling, with the 64-frame graph bucket
-// accounted for: 960 + 63 < 1024. The reference truncation and the text chunking
-// both derive from this budget, so one clamp bounds all three. CUDA builds the
-// graph into a no_alloc context and keeps the full range.
+// Clamp the CPU budget inside the smaller ceiling: 960 < 1024. The reference
+// truncation and the text chunking both derive from this budget, so one clamp
+// bounds all three. CUDA builds the graph into a no_alloc context and keeps the
+// full range.
 int frame_budget(const F5SynthesisRequest & request) {
     const int budget = request.frame_budget > 0 ? request.frame_budget : 2048;
     return request.use_cuda ? budget : std::min(budget, 960);
@@ -1007,8 +1032,9 @@ ChunkResult synthesize_chunk(
     // longer inputs are split upstream by chunk_text instead of truncated.
     const int kChunkFrameCap = frame_budget(request);
     if (duration > kChunkFrameCap) duration = kChunkFrameCap;
-    const int duration_real = duration;
-    duration = (duration + 63) / 64 * 64;  // graph bucket reuse
+    // The graph gets exactly this length, as in the Python reference. The model spreads the
+    // text over all frames it is given: rounding up here and cutting the surplus off after
+    // sampling removes the end of the last word.
 
     std::vector<float> cond(static_cast<size_t>(duration) * kNMel, 0.0F);
     for (int t = 0; t < ref_frames && t < duration; ++t) {
@@ -1043,9 +1069,8 @@ ChunkResult synthesize_chunk(
         *out_final_latent_rows = y;
     }
     ChunkResult out;
-    const int gen_frames = std::max(0, duration_real - ref_frames);
+    const int gen_frames = std::max(0, duration - ref_frames);
     out.gen_frames = gen_frames;
-    out.duration_real = duration_real;
     out.gen_mel_rows.resize(static_cast<size_t>(gen_frames) * kNMel);
     for (int t = 0; t < gen_frames; ++t) {
         for (int m = 0; m < kNMel; ++m) {
@@ -1164,7 +1189,7 @@ F5SynthesisResult f5_synthesize(
     // chunking semantics): chained references drift the voice and decay
     // the energy chunk over chunk (observed: two voices + fade to silence).
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
-        const std::string full = assemble_chunk_text(request.dialect, ref_text, chunks[ci]);
+        const std::string full = assemble_chunk_text(vocab, request.dialect, ref_text, chunks[ci]);
         const auto chunk_ids = tokenize_text(vocab, full);
         auto out = synthesize_chunk(
             model_path, request, ref_mel, ref_frames, ref_voiced_frames, chunk_ids,
@@ -1204,6 +1229,7 @@ F5SynthesisResult f5_synthesize(
 std::vector<float> f5_test_mel(const std::vector<float> & wav) { return compute_mel(wav); }
 std::vector<float> f5_test_vocos(const std::string & vp, const std::vector<float> & mel) { return vocos_decode(vp, mel); }
 std::vector<float> f5_test_vocos_gpu(const std::string & vp, const std::vector<float> & mel, const F5ComputeDevice & dev) { return vocos_decode_gpu(vp, mel, dev); }
+#endif
 std::vector<int32_t> f5_test_token_ids(
     const std::string & model_path,
     const std::string & dialect,
@@ -1212,9 +1238,8 @@ std::vector<int32_t> f5_test_token_ids(
     const std::string dir = std::filesystem::path(model_path).parent_path().string();
     const auto vocab = load_vocab(dir);
     const std::string full = assemble_chunk_text(
-        dialect, apply_ref_trailing_space(ref_text), gen_text);
+        vocab, dialect, apply_ref_trailing_space(ref_text), gen_text);
     return tokenize_text(vocab, full);
 }
-#endif
 
 }  // namespace engine::models::f5_tts

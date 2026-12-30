@@ -79,15 +79,18 @@ constexpr std::array<int64_t, 2> kStrixHaloCachedChunkFrames{300, 105};
 constexpr float kCodebookEps = 1.0e-5F;
 constexpr float kMaskNegInf = -1.0e9F;
 
+// With `direct`, the module configuration of an offline graph, `data` is packed for the CPU kernel of the session.
 struct CausalConv {
     modules::Conv1dWeights data;
     int dilation = 1;
     bool depthwise = false;
+    std::optional<modules::Conv1dConfig> direct = std::nullopt;
 };
 
 struct CausalUpsample {
     modules::ConvTranspose1dWeights data;
     int stride;
+    std::optional<modules::ConvTranspose1dConfig> direct = std::nullopt;
 };
 
 struct LayerNormWeights {
@@ -235,6 +238,25 @@ public:
         return context;
     }
 
+    // The history alone, for a module that reads it in front of the input.
+    core::TensorValue convolution_history(
+        core::ModuleBuildContext & ctx, const void * layer,
+        const core::TensorValue & input, int64_t history) {
+        const int64_t frames = input.shape.dims[2];
+        auto shape = input.shape;
+        shape.dims[2] = history;
+        auto cache = state_.tensor(layer, 0, shape);
+        core::TensorValue next;
+        if (frames >= history) {
+            next = modules::SliceModule({2, frames - history, history}).build(ctx, input);
+        } else {
+            auto older = modules::SliceModule({2, frames, history - frames}).build(ctx, cache);
+            next = modules::ConcatModule({2}).build(ctx, older, input);
+        }
+        updates_.push_back({cache.tensor, next.tensor});
+        return cache;
+    }
+
     core::TensorValue transposed_convolution_output(
         core::ModuleBuildContext & ctx, const void * layer,
         const core::TensorValue & raw, int64_t emit, int64_t overlap) {
@@ -356,7 +378,8 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
     ggml_backend_t backend,
     core::BackendType backend_type,
     assets::TensorStorageType linear_weight_storage_type,
-    assets::TensorStorageType conv_weight_storage_type) {
+    assets::TensorStorageType conv_weight_storage_type,
+    modules::conv1d_direct::Isa direct_isa) {
     auto weights = std::make_shared<Qwen3SpeechTokenizerDecoderWeights>();
     weights->store = std::make_shared<core::BackendWeightStore>(
         backend,
@@ -369,6 +392,31 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
                           int dilation = 1, bool depthwise = false) {
         return CausalConv{binding::conv1d_from_source(*weights->store, source, name, conv_weight_storage_type,
                                                       out, depthwise ? 1 : in, kernel, true), dilation, depthwise};
+    };
+    const bool use_direct = direct_isa != modules::conv1d_direct::Isa::Off;
+    const auto dense_conv = [&](const std::string & name, int64_t in, int64_t out, int64_t kernel, int dilation = 1) {
+        if (!use_direct) return conv(name, in, out, kernel, dilation);
+        modules::Conv1dConfig config{in, out, kernel, 1, 0, dilation};
+        config.impl = modules::Conv1dImpl::Direct;
+        config.direct_config.isa = direct_isa;
+        config.direct_config.pad_left = (kernel - 1) * dilation;
+        auto data = binding::conv1d_from_f32(*weights->store, source.require_f32(name + ".weight", {out, in, kernel}), config);
+        data.bias = weights->store->load_f32_tensor(source, name + ".bias", {out});
+        return CausalConv{std::move(data), dilation, false, config};
+    };
+    const auto upsample = [&](const std::string & name, int64_t in, int64_t out, int64_t kernel, int64_t stride) {
+        if (!use_direct) {
+            return CausalUpsample{binding::conv_transpose1d_from_source(*weights->store, source, name,
+                conv_weight_storage_type, in, out, kernel, true), static_cast<int>(stride)};
+        }
+        modules::ConvTranspose1dConfig config{in, out, kernel, static_cast<int>(stride)};
+        config.impl = modules::ConvTranspose1dImpl::Direct;
+        config.direct_config.isa = direct_isa;
+        config.direct_config.crop_right = kernel - stride;
+        auto data = binding::conv_transpose1d_from_f32(
+            *weights->store, source.require_f32(name + ".weight", {in, out, kernel}), config);
+        data.bias = weights->store->load_f32_tensor(source, name + ".bias", {out});
+        return CausalUpsample{std::move(data), static_cast<int>(stride), config};
     };
 
     for (int64_t layer = 0; layer < config.num_semantic_quantizers; ++layer) {
@@ -393,6 +441,7 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         linear_weight_storage_type,
         split_dim,
         config.hidden_size);
+    // Always a ggml graph: under 0.1 % of the work, and Q8_0 transformer layers behind it would amplify other rounding.
     weights->pre_conv = conv("decoder.pre_conv.conv", config.hidden_size, config.latent_dim, 3);
     weights->transformer_input_proj = binding::linear_from_source(*weights->store, source,
         "decoder.pre_transformer.input_proj", linear_weight_storage_type, config.hidden_size, config.latent_dim, true);
@@ -419,8 +468,7 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         const std::string prefix = "decoder.upsample." + std::to_string(i);
         UpsampleStageWeights stage;
         const auto stride = config.upsampling_ratios[i];
-        stage.upconv = {binding::conv_transpose1d_from_source(*weights->store, source, prefix + ".0.conv",
-            conv_weight_storage_type, config.latent_dim, config.latent_dim, stride, true), static_cast<int>(stride)};
+        stage.upconv = upsample(prefix + ".0.conv", config.latent_dim, config.latent_dim, stride, stride);
         stage.convnext.dwconv = conv(prefix + ".1.dwconv.conv", config.latent_dim, config.latent_dim, 7, 1, true);
         stage.convnext.norm = load_layer_norm(source, prefix + ".1.norm", config.latent_dim);
         stage.convnext.pwconv1 = binding::linear_from_source(*weights->store, source,
@@ -431,7 +479,7 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         weights->upsample_stages.push_back(std::move(stage));
     }
 
-    weights->decoder_input_conv = conv("decoder.decoder.0.conv", config.latent_dim, config.decoder_dim, 7);
+    weights->decoder_input_conv = dense_conv("decoder.decoder.0.conv", config.latent_dim, config.decoder_dim, 7);
     int64_t channels = config.decoder_dim;
     for (size_t i = 0; i < config.upsample_rates.size(); ++i) {
         const std::string prefix = "decoder.decoder." + std::to_string(i + 1) + ".block";
@@ -440,17 +488,16 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
         block.input_alpha = source.require_f32(prefix + ".0.alpha", {channels});
         block.input_beta = source.require_f32(prefix + ".0.beta", {channels});
         const auto stride = config.upsample_rates[i];
-        block.upconv = {binding::conv_transpose1d_from_source(*weights->store, source, prefix + ".1.conv",
-            conv_weight_storage_type, channels, out_channels, 2 * stride, true), static_cast<int>(stride)};
+        block.upconv = upsample(prefix + ".1.conv", channels, out_channels, 2 * stride, stride);
         for (int unit_index = 0; unit_index < 3; ++unit_index) {
             const std::string unit = prefix + "." + std::to_string(unit_index + 2);
             ResidualUnitWeights residual;
             residual.act1_alpha = source.require_f32(unit + ".act1.alpha", {out_channels});
             residual.act1_beta = source.require_f32(unit + ".act1.beta", {out_channels});
-            residual.conv1 = conv(unit + ".conv1.conv", out_channels, out_channels, 7, unit_index == 0 ? 1 : unit_index == 1 ? 3 : 9);
+            residual.conv1 = dense_conv(unit + ".conv1.conv", out_channels, out_channels, 7, unit_index == 0 ? 1 : unit_index == 1 ? 3 : 9);
             residual.act2_alpha = source.require_f32(unit + ".act2.alpha", {out_channels});
             residual.act2_beta = source.require_f32(unit + ".act2.beta", {out_channels});
-            residual.conv2 = conv(unit + ".conv2.conv", out_channels, out_channels, 1);
+            residual.conv2 = dense_conv(unit + ".conv2.conv", out_channels, out_channels, 1);
             block.residual_units.push_back(std::move(residual));
         }
         weights->decoder_blocks.push_back(std::move(block));
@@ -460,9 +507,48 @@ std::shared_ptr<const Qwen3SpeechTokenizerDecoderWeights> load_weights(
     const auto activation = "decoder.decoder." + std::to_string(final_index);
     weights->output_alpha = source.require_f32(activation + ".alpha", {channels});
     weights->output_beta = source.require_f32(activation + ".beta", {channels});
-    weights->output_conv = conv("decoder.decoder." + std::to_string(final_index + 1) + ".conv", channels, 1, 7);
+    weights->output_conv = dense_conv("decoder.decoder." + std::to_string(final_index + 1) + ".conv", channels, 1, 7);
     weights->store->upload();
     return weights;
+}
+
+// The direct modules read frames as contiguous rows. ggml calls a transposed single frame contiguous, so check the step.
+core::TensorValue contiguous_rows(core::ModuleBuildContext & build_ctx, const core::TensorValue & input) {
+    if (input.tensor->nb[0] == sizeof(float)) return input;
+    return core::wrap_tensor(ggml_cont(build_ctx.ggml, input.tensor), input.shape, GGML_TYPE_F32);
+}
+
+core::TensorValue direct_conv1d(
+    core::ModuleBuildContext & build_ctx,
+    const core::TensorValue & input,
+    const CausalConv & conv,
+    DecoderStreamGraphState * stream,
+    const std::optional<core::TensorValue> & residual = std::nullopt) {
+    auto config = *conv.direct;
+    const auto x = contiguous_rows(build_ctx, input);
+    std::optional<core::TensorValue> history;
+    if (stream != nullptr && config.direct_config.pad_left > 0) {
+        history = stream->convolution_history(build_ctx, &conv.data, x, config.direct_config.pad_left);
+        config.direct_config.pad_left = 0;
+    }
+    return modules::Conv1dModule(config).build_with_history(build_ctx, x, conv.data, history, residual);
+}
+
+core::TensorValue direct_conv_transpose1d(
+    core::ModuleBuildContext & build_ctx,
+    const core::TensorValue & input,
+    const CausalUpsample & upsample,
+    DecoderStreamGraphState * stream) {
+    auto config = *upsample.direct;
+    const auto x = contiguous_rows(build_ctx, input);
+    // Earlier input frames whose kernels reach into this chunk; the samples in front of it are dropped again.
+    const int64_t context = (config.kernel_size - 1) / config.stride;
+    std::optional<core::TensorValue> history;
+    if (stream != nullptr && context > 0) {
+        history = stream->convolution_history(build_ctx, &upsample.data, x, context);
+        config.direct_config.crop_left = context * config.stride;
+    }
+    return modules::ConvTranspose1dModule(config).build_with_history(build_ctx, x, upsample.data, history);
 }
 
 core::TensorValue causal_conv1d(
@@ -470,6 +556,7 @@ core::TensorValue causal_conv1d(
     const core::TensorValue & input,
     const CausalConv & conv,
     DecoderStreamGraphState * stream = nullptr) {
+    if (conv.direct) return direct_conv1d(build_ctx, input, conv, stream);
     const auto & weights = conv.data;
     const auto & dims = weights.weight.shape.dims;
     const auto out_channels = dims[0];
@@ -542,6 +629,7 @@ core::TensorValue causal_conv_transpose1d(
     const core::TensorValue & input,
     const CausalUpsample & upsample,
     DecoderStreamGraphState * stream = nullptr) {
+    if (upsample.direct) return direct_conv_transpose1d(build_ctx, input, upsample, stream);
     const auto & weights = upsample.data;
     const auto & dims = weights.weight.shape.dims;
     const auto out_channels = dims[1];
@@ -849,6 +937,7 @@ core::TensorValue residual_unit(
         constants,
         weights.act2_alpha,
         weights.act2_beta);
+    if (weights.conv2.direct) return direct_conv1d(build_ctx, hidden, weights.conv2, stream, input);
     hidden = causal_conv1d(build_ctx, hidden, weights.conv2, stream);
     return modules::AddModule{}.build(build_ctx, input, hidden);
 }
@@ -1118,7 +1207,8 @@ Qwen3SpeechTokenizerDecoderRuntime::Qwen3SpeechTokenizerDecoderRuntime(
     assets::TensorStorageType linear_weight_storage_type,
     assets::TensorStorageType conv_weight_storage_type,
     bool flash_attention,
-    bool stateful_stream)
+    bool stateful_stream,
+    modules::conv1d_direct::Policy conv1d_direct)
     : execution_context_(&execution_context),
       graph_arena_bytes_(graph_arena_bytes),
       flash_attention_(flash_attention),
@@ -1126,13 +1216,22 @@ Qwen3SpeechTokenizerDecoderRuntime::Qwen3SpeechTokenizerDecoderRuntime(
     if (source == nullptr) {
         throw std::runtime_error("Qwen3 speech tokenizer decoder requires a tensor source");
     }
+    auto direct_isa = modules::conv1d_direct::Isa::Off;
+    try {
+        direct_isa = modules::conv1d_direct::select(conv1d_direct, execution_context_->backend_type());
+    } catch (const std::invalid_argument & error) {
+        throw std::runtime_error(std::string("Qwen3 speech decoder: ") + error.what());
+    }
+    debug::trace_log_scalar("qwen3_tts.speech_decoder.conv1d_direct",
+        std::string_view(modules::conv1d_direct::isa_name(direct_isa)));
     weights_ = load_weights(
         *source,
         config,
         execution_context_->backend(),
         execution_context_->backend_type(),
         linear_weight_storage_type,
-        conv_weight_storage_type);
+        conv_weight_storage_type,
+        direct_isa);
     constants_ = std::make_unique<core::ConstantTensorCache>(
         execution_context_->backend(),
         std::max(1, execution_context_->config().threads),

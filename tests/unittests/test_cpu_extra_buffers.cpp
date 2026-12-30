@@ -10,7 +10,7 @@
 // does, CPU_REPACK's does not).
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/modules/weight_binding.h"
 #include "test_assert.h"
 
@@ -252,6 +252,35 @@ void test_linear_layout(ggml_backend_t backend, const engine::assets::TensorSour
     std::cout << "Q8 linear packed=" << pack << '\n';
 }
 
+void test_matmul_store(const engine::assets::TensorSource & source) {
+    using Store = core::MatmulWeightStore;
+    core::ExecutionContext execution({core::BackendType::Cpu, 0, 2});
+    auto * backend = execution.backend();
+    auto * cpu = ggml_backend_get_default_buffer_type(backend);
+    for (auto policy : {Store::Repack::Disabled, Store::Repack::Supported, Store::Repack::Quantized}) {
+        Store store(execution, "mixed", 1024 * 1024, policy);
+        auto plain = store.plain().load_tensor(source, "matmul.weight", kNative, {64, kCols});
+        std::vector<core::TensorValue> matrices;
+        for (const auto & spec : kWeights) {
+            matrices.push_back(store.load_matmul(source, spec.name, {spec.rows, kCols}));
+        }
+        auto second = store.load_matmul(source, "matmul.weight", {64, kCols});
+        store.upload();
+        require(ggml_backend_buffer_get_type(plain.tensor->buffer) == cpu, "lookup stays plain");
+        require(second.tensor->buffer == matrices.front().tensor->buffer, "reuse buffer for matching matrices");
+        for (size_t i = 0; i < matrices.size(); ++i) {
+            const auto & spec = kWeights[i];
+            const bool eligible = policy == Store::Repack::Supported ||
+                (policy == Store::Repack::Quantized && ggml_is_quantized(spec.type));
+            auto * expected = eligible ? probe_extra_buffer_type(backend, spec.type, spec.rows) : nullptr;
+            require(ggml_backend_buffer_get_type(matrices[i].tensor->buffer) == (expected ? expected : cpu),
+                    std::string(spec.name) + " placement");
+        }
+        require_close_outputs(run(backend, second.tensor, 33), run(backend, plain.tensor, 33),
+                              "mixed store output", kWeights[0].tolerance);
+    }
+}
+
 void test_extra_buffers(ggml_backend_t backend, const engine::assets::TensorSource & source) {
     ggml_backend_buffer_type_t cpu = ggml_backend_get_default_buffer_type(backend);
     std::cout << "CPU extra buffer types:";
@@ -330,6 +359,7 @@ int main() {
             core::set_backend_threads(backend, 2);
             try {
                 test_extra_buffers(backend, *source);
+                test_matmul_store(*source);
                 test_linear_layout(backend, *source, false);
                 for (auto impl = ggml_backend_dev_get_impls(ggml_backend_get_device(backend)); impl && *impl; ++impl) {
                     if (std::string(*impl) != "optimized_v1") continue;

@@ -434,6 +434,87 @@ void test_fluid_speech() {
 }
 }  // namespace
 
+void test_missed_speech() {
+    using namespace engine::community_models::parakeet_tdt;
+    const auto word = [](int64_t start, int64_t end) {
+        engine::runtime::WordTimestamp out;
+        out.span = {start, end};
+        return out;
+    };
+    const auto heard = [](int64_t start, int64_t end) {
+        engine::runtime::SpeechSegment out;
+        out.span = {start, end};
+        return out;
+    };
+    const std::vector<engine::runtime::WordTimestamp> words = {word(120, 150), word(150, 180), word(600, 640)};
+    // Speech runs on after the second word, stops twice, and ends with a passage after the last word.
+    const auto missed = find_missed_speech(
+        words, {heard(100, 260), heard(300, 420), heard(590, 700), heard(760, 900)}, {100, 1000}, 100);
+    engine::test::require_eq(missed.size(), size_t(2), "gaps with enough speech");
+    engine::test::require_eq(missed[0].next_word, size_t(2), "words of the first gap go before the third word");
+    engine::test::require(missed[0].gap.start_sample == 180 && missed[0].gap.end_sample == 600, "gap between two words");
+    engine::test::require_eq(missed[0].speech.size(), size_t(3), "all speech of the gap");
+    engine::test::require(missed[0].speech.front().span.start_sample == 180 &&
+                              missed[0].speech.back().span.end_sample == 600,
+                          "speech is limited to the gap");
+    engine::test::require_eq(missed[1].next_word, size_t(3), "words of the last gap go to the end");
+    engine::test::require(missed[1].speech.front().span.start_sample == 640 &&
+                              missed[1].speech.back().span.end_sample == 900,
+                          "speech after the last word");
+    engine::test::require(find_missed_speech(words, {heard(100, 180), heard(590, 640)}, {100, 1000}, 100).empty(),
+                          "a pause is not missed speech");
+    engine::test::require(find_missed_speech(words, {heard(100, 270)}, {100, 1000}, 100).empty(),
+                          "short speech without a word is left alone");
+    const auto silent = find_missed_speech({}, {heard(0, 300)}, {100, 1000}, 100);
+    engine::test::require(silent.size() == 1 && silent[0].next_word == 0 &&
+                              silent[0].speech.front().span.start_sample == 100,
+                          "a span without any word");
+
+    // At 10 samples a second: pauses over 0.5 s, padding 0.1 s, parts from 1 s to 0.9 of a 30 s chunk.
+    const auto retries = [&](std::vector<engine::runtime::SpeechSegment> speech, engine::runtime::TimeSpan gap,
+                             int64_t max_samples) {
+        return plan_missed_speech_retries({0, gap, std::move(speech)}, 5, 1, 10, max_samples);
+    };
+    const auto parts = retries({heard(100, 120), heard(124, 150), heard(170, 175), heard(190, 230)}, {100, 240}, 270);
+    engine::test::require_eq(parts.size(), size_t(2), "cut at the long pauses, without the short part");
+    engine::test::require(parts[0].start_sample == 100 && parts[0].end_sample == 151, "a short pause is kept");
+    engine::test::require(parts[1].start_sample == 189 && parts[1].end_sample == 231, "padding inside the gap");
+    engine::test::require(retries({heard(0, 300)}, {0, 300}, 270).empty(), "a whole chunk is not decoded again");
+    engine::test::require(retries({heard(300, 320)}, {300, 320}, 18).empty(), "nor is a short whole chunk");
+    const auto nearly_full = retries({heard(100, 399)}, {100, 399}, 300);
+    engine::test::require(nearly_full.size() == 1 && nearly_full[0].start_sample == 100 &&
+                              nearly_full[0].end_sample == 399,
+                          "padding adds no empty part of its own");
+
+    engine::test::require(is_reliable_retry(4, {3, 5, 5, 5, 9, 12}), "ordinary speech");
+    engine::test::require(!is_reliable_retry(4, {3, 5, 5, 5, 5, 12}), "too many tokens on one frame");
+    engine::test::require(!is_reliable_retry(1, {3, 5}), "one word for seconds of speech");
+    engine::test::require(!is_reliable_retry(0, {}), "no words");
+
+    std::vector<engine::runtime::WordTimestamp> crowded = {word(0, 160), word(160, 160), word(160, 200), word(320, 320)};
+    separate_words(crowded, 80, 1000);
+    engine::test::require(crowded[0].span.end_sample == 160 && crowded[1].span.start_sample == 160 &&
+                              crowded[1].span.end_sample == 200 && crowded[2].span.start_sample == 200 &&
+                              crowded[2].span.end_sample == 240 && crowded[3].span.end_sample == 400,
+                          "every word has a length and none overlap");
+    std::vector<engine::runtime::WordTimestamp> last = {word(320, 320), word(320, 320)};
+    separate_words(last, 80, 360);
+    engine::test::require(last[0].span.end_sample == 340 && last[1].span.start_sample == 340 &&
+                              last[1].span.end_sample == 360,
+                          "words on the last frame stay inside the audio");
+
+    auto spoken = words;
+    spoken[0].word = "Et";
+    spoken[1].word = "alors?";
+    spoken[2].word = "Oui.";
+    const std::string text = "Et alors ? Oui.";
+    engine::test::require_eq(word_text_position(text, spoken, 0), size_t(0), "text of the first word");
+    engine::test::require_eq(word_text_position(text, spoken, 1), size_t(3), "text of the second word");
+    engine::test::require_eq(word_text_position(text, spoken, 2), size_t(11), "a space before punctuation is kept");
+    engine::test::require_eq(word_text_position(text, spoken, 3), text.size(), "after the last word");
+    engine::test::require_eq(word_text_position("", {}, 0), size_t(0), "empty text");
+}
+
 int main() {
     const auto root = std::filesystem::temp_directory_path() /
         ("audiocpp-parakeet-variant-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -444,6 +525,7 @@ int main() {
         test_token_duration_timestamps();
         test_stateless_punctuation();
         test_lone_space_starts_word();
+        test_missed_speech();
         engine::test::require(
             &engine::community_models::parakeet_tdt::implementation_for_family("haas_asr") ==
                 &engine::community_models::parakeet_tdt::kHaasImplementation, "Haas selects its registered KDA implementation");
