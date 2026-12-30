@@ -708,7 +708,6 @@ struct PackageManager::Impl {
         const auto root = models_root / package.target_directory;
         for (const auto & other : packages) {
             if (other.id == package.id || other.repo != package.repo || other.revision != package.revision ||
-                other.download_kind != package.download_kind ||
                 !package_installed(other, models_root)) continue;
             const auto other_root = models_root / other.target_directory;
             for (const auto & remote : package.files) {
@@ -833,6 +832,7 @@ std::string PackageManager::install(
             RemoteFileInfo info;
             info.size = std::filesystem::file_size(output);
             for (const auto * owner : shared.at(output)) {
+                if (owner->download_kind != package.download_kind) continue;
                 const auto manifest = read_manifest(*owner, impl_->models_root);
                 if (manifest.is_null()) continue;
                 const auto * stored = manifest.require("files").find(remote);
@@ -854,6 +854,7 @@ std::string PackageManager::install(
                 const auto owners = shared.find(output);
                 if (owners == shared.end()) continue;
                 for (const auto * owner : owners->second) {
+                    if (owner->download_kind != package.download_kind) continue;
                     const auto manifest = read_manifest(*owner, impl_->models_root);
                     if (manifest.is_null()) continue;
                     auto updated = manifest.as_object();
