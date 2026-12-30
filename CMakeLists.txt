@@ -557,6 +557,7 @@ add_library(engine_core OBJECT
     src/framework/assets/bundled_assets.cpp
     src/framework/core/module.cpp
     src/framework/core/backend.cpp
+    src/framework/core/matmul_weight_store.cpp
     src/framework/core/cancel.cpp
     src/framework/core/attention_fallback.cpp
     src/framework/core/deferred_tensor_writer.cpp
@@ -3734,7 +3735,6 @@ audiocpp_add_model(lfm2_audio
         src/community_models/lfm2_audio/tts.cpp
         src/community_models/lfm2_audio/interleaved.cpp
         src/community_models/lfm2_audio/session.cpp
-        src/community_models/lfm2_audio/weight_stores.cpp
     INCLUDES
         engine/community_models/lfm2_audio/session.h
     LOADERS

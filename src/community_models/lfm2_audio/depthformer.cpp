@@ -3,7 +3,7 @@
 #include "lfm2_blocks.h"
 
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/primitive_modules.h"
@@ -45,7 +45,7 @@ struct CodebookWeights {
 };
 
 struct DepthformerWeights {
-    std::unique_ptr<WeightStores> stores;
+    std::unique_ptr<core::MatmulWeightStore> stores;
     TensorValue input_weight;  // depth_linear, [codebooks * hidden, input_size]
     TensorValue input_bias;    // [codebooks * hidden]
     std::vector<modules::DecoderLayerWeights> layers;
@@ -55,7 +55,8 @@ struct DepthformerWeights {
 DepthformerWeights load_weights(
     const assets::TensorSource & source, const Lfm2DepthformerConfig & config, core::ExecutionContext & execution, bool cpu_repack) {
     DepthformerWeights out;
-    out.stores = std::make_unique<WeightStores>(execution, "lfm2_audio.depthformer.weights", kWeightContextBytes, cpu_repack);
+    out.stores = std::make_unique<core::MatmulWeightStore>(execution, "lfm2_audio.depthformer.weights", kWeightContextBytes,
+        cpu_repack ? core::MatmulWeightStore::Repack::Supported : core::MatmulWeightStore::Repack::Disabled);
     auto & store = out.stores->plain();
     const auto native = assets::TensorStorageType::Native;
     const int64_t d = config.hidden_size;

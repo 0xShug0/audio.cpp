@@ -356,7 +356,7 @@ TensorValue lookup_of(Lfm3Weights & stores, ggml_backend_t backend, const assets
     if (core::supports_embedding(backend, table.tensor->type)) {
         return table;
     }
-    return stores.plain().load_tensor(source, name, assets::TensorStorageType::F16, {table.shape.dims[0], table.shape.dims[1]});
+    return stores.placement.plain().load_tensor(source, name, assets::TensorStorageType::F16, {table.shape.dims[0], table.shape.dims[1]});
 }
 
 
@@ -672,6 +672,7 @@ std::shared_ptr<const Lfm3AudioAssets> load_lfm3_audio_assets(const std::filesys
 
 modules::LfmDecoderWeights load_lfm3_stack_weights(Lfm3Weights & stores, const assets::TensorSource & source, const std::string & prefix,
     const modules::LfmDecoderConfig & config, Lfm3StackLayout layout) {
+    auto & plain = stores.placement.plain();
     const int64_t d = config.hidden_size;
     const int64_t hd = config.head_dim;
     struct TensorNames {
@@ -719,11 +720,11 @@ modules::LfmDecoderWeights load_lfm3_stack_weights(Lfm3Weights & stores, const a
     for (size_t layer = 0; layer < config.layers.size(); ++layer) {
         const std::string p = prefix + names.layers + std::to_string(layer) + ".";
         modules::LfmDecoderLayerWeights w;
-        w.operator_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.operator_norm, d);
-        w.ffn_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.ffn_norm, d);
+        w.operator_norm = modules::binding::norm_weight_from_source(plain, source, p + names.operator_norm, d);
+        w.ffn_norm = modules::binding::norm_weight_from_source(plain, source, p + names.ffn_norm, d);
         if (config.sandwich_norm) {
-            w.post_operator_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.post_operator_norm, d);
-            w.post_ffn_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.post_ffn_norm, d);
+            w.post_operator_norm = modules::binding::norm_weight_from_source(plain, source, p + names.post_operator_norm, d);
+            w.post_ffn_norm = modules::binding::norm_weight_from_source(plain, source, p + names.post_ffn_norm, d);
         }
         w.feed_forward.gate_proj = modules::binding::linear_from_source(stores, source, p + names.w1, assets::TensorStorageType::Native, config.intermediate_size, d, false);
         w.feed_forward.up_proj = modules::binding::linear_from_source(stores, source, p + names.w3, assets::TensorStorageType::Native, config.intermediate_size, d, false);
@@ -735,7 +736,7 @@ modules::LfmDecoderWeights load_lfm3_stack_weights(Lfm3Weights & stores, const a
             w.conv.out_proj = modules::binding::linear_from_source(stores, source, p + names.conv_out, assets::TensorStorageType::Native, d, d, false);
             const auto kernel_shape = (layout == Lfm3StackLayout::Hf || layout == Lfm3StackLayout::HfEncoder) ? std::vector<int64_t>{d, 1, k} : std::vector<int64_t>{d, k};
             const auto kernel = source.require_f32(p + names.conv_kernel + ".weight", kernel_shape);
-            w.conv.kernel = stores.plain().make_f32(TensorShape::from_dims({d, 1, k}), kernel);
+            w.conv.kernel = plain.make_f32(TensorShape::from_dims({d, 1, k}), kernel);
         } else {
             const int64_t q_rows = config.num_attention_heads * hd;
             const int64_t kv_rows = config.num_key_value_heads * hd;
@@ -743,8 +744,8 @@ modules::LfmDecoderWeights load_lfm3_stack_weights(Lfm3Weights & stores, const a
             w.attention.k_proj = modules::binding::linear_from_source(stores, source, p + names.k, assets::TensorStorageType::Native, kv_rows, d, false);
             w.attention.v_proj = modules::binding::linear_from_source(stores, source, p + names.v, assets::TensorStorageType::Native, kv_rows, d, false);
             w.attention.out_proj = modules::binding::linear_from_source(stores, source, p + names.o, assets::TensorStorageType::Native, d, q_rows, false);
-            w.attention.q_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.q_norm, hd);
-            w.attention.k_norm = modules::binding::norm_weight_from_source(stores.plain(), source, p + names.k_norm, hd);
+            w.attention.q_norm = modules::binding::norm_weight_from_source(plain, source, p + names.q_norm, hd);
+            w.attention.k_norm = modules::binding::norm_weight_from_source(plain, source, p + names.k_norm, hd);
             if (config.attention_gate) {
                 w.attention.gate_proj = modules::binding::linear_from_source(stores, source, p + names.gate, assets::TensorStorageType::Native, config.num_attention_heads, d, false);
             }
@@ -752,12 +753,12 @@ modules::LfmDecoderWeights load_lfm3_stack_weights(Lfm3Weights & stores, const a
         out.layers.push_back(std::move(w));
     }
 
-    out.final_norm = modules::binding::norm_weight_from_source(stores.plain(), source, prefix + names.final_norm, d);
+    out.final_norm = modules::binding::norm_weight_from_source(plain, source, prefix + names.final_norm, d);
     const auto rotated = config.full_rope.rotary_dims;
     if (rotated > 0 && rotated < hd) {
         std::vector<float> factors(static_cast<size_t>(hd / 2), 1e30f);
         std::fill_n(factors.begin(), rotated / 2, 1.0f);
-        out.full_freq_factors = stores.plain().make_f32(TensorShape::from_dims({hd / 2}), std::move(factors));
+        out.full_freq_factors = plain.make_f32(TensorShape::from_dims({hd / 2}), std::move(factors));
     }
     return out;
 }
@@ -774,7 +775,7 @@ Lfm3BackboneWeights load_lfm3_backbone_weights(const Lfm3AudioAssets & assets, c
     Lfm3BackboneWeights out;
     auto * backend = execution.backend();
     out.stores = std::make_unique<Lfm3Weights>(execution, "lfm3_audio.backbone.weights", 16ull * 1024ull * 1024ull, options);
-    auto & plain = out.stores->plain();
+    auto & plain = out.stores->placement.plain();
     out.stack = load_lfm3_stack_weights(*out.stores, source, gguf ? "" : "lfm.model.", config.stack,
         gguf ? Lfm3StackLayout::GgufBackbone : Lfm3StackLayout::Hf);
 
@@ -783,13 +784,13 @@ Lfm3BackboneWeights load_lfm3_backbone_weights(const Lfm3AudioAssets & assets, c
     out.token_lookup = lookup_of(*out.stores, backend, source, token_name, table);
     // The tied head gets its own repacked copy where a CPU extra buffer supports it.
     const bool repack = storage == assets::TensorStorageType::Native &&
-                        out.stores->matmul_buffer_type(table.tensor->type, config.vocab_size, d) != nullptr;
+                        out.stores->placement.can_repack(table.tensor->type, config.vocab_size, d);
     out.text_head = repack ? out.stores->load_tensor(source, token_name, assets::TensorStorageType::Native, {config.vocab_size, d}) : table;
 
     const auto frames = plain.load_tensor(frame_source, frame_name, lfm3_storage_type(backend, stored_type(frame_source, frame_name), options),
         {assets.depth.codebooks * assets.depth.audio_vocab_size, d});
     out.frame_lookup = lookup_of(*out.stores, backend, frame_source, frame_name, frames);
-    out.stores->upload();
+    out.stores->placement.upload();
     return out;
 }
 
@@ -805,7 +806,7 @@ Lfm3EncoderWeights load_lfm3_encoder_weights(const Lfm3AudioAssets & assets, cor
     const std::string projector = gguf ? "mm.a.mlp." : "mlp.model.";
     Lfm3EncoderWeights out;
     out.stores = std::make_unique<Lfm3Weights>(execution, "lfm3_audio.encoder.weights", 4ull * 1024ull * 1024ull, options);
-    auto & store = out.stores->plain();
+    auto & store = out.stores->placement.plain();
     const int64_t c = config.conv_channels;
     const int64_t d = config.decoder.hidden_size;
     const int64_t o = config.output_size;
@@ -832,7 +833,7 @@ Lfm3EncoderWeights load_lfm3_encoder_weights(const Lfm3AudioAssets & assets, cor
     out.tensors.projector_norm = modules::binding::norm_from_source(store, source, projector + "0", d);
     out.tensors.projector_1 = linear(projector + "1", d, o);
     out.tensors.projector_2 = linear(projector + "3", o, o);
-    out.stores->upload();
+    out.stores->placement.upload();
     return out;
 }
 
@@ -849,7 +850,7 @@ Lfm3DepthWeights load_lfm3_depth_weights(const Lfm3AudioAssets & assets, core::E
     auto * backend = execution.backend();
     Lfm3DepthWeights out;
     out.stores = std::make_unique<Lfm3Weights>(execution, "lfm3_audio.depth.weights", 1024 * ggml_tensor_overhead(), options);
-    auto & store = out.stores->plain();
+    auto & store = out.stores->placement.plain();
     out.input_weight = out.stores->load_tensor(source, projection + ".weight", assets::TensorStorageType::Native, {books * d, config.input_size});
     out.input_bias = store.load_f32_tensor(source, projection + ".bias", {books * d});
 
@@ -887,7 +888,7 @@ Lfm3DepthWeights load_lfm3_depth_weights(const Lfm3AudioAssets & assets, core::E
     }
     out.stack = load_lfm3_stack_weights(*out.stores, source, gguf ? "a.gen.code." : "depthformer.model.", config.stack,
         gguf ? Lfm3StackLayout::GgufAudio : Lfm3StackLayout::Hf);
-    out.stores->upload();
+    out.stores->placement.upload();
     return out;
 }
 
@@ -904,7 +905,7 @@ Lfm3CodecWeights load_lfm3_codec_weights(const Lfm3AudioAssets & assets, core::E
     const int64_t q = config.quantizer_dim;
     Lfm3CodecWeights out;
     out.stores = std::make_unique<Lfm3Weights>(execution, "lfm3_audio.codec.weights", 1024 * ggml_tensor_overhead(), options);
-    auto & plain = out.stores->plain();
+    auto & plain = out.stores->placement.plain();
     out.project_out = plain.load_f32_tensor(source, project_out + ".weight", {q, latent});
     out.project_out_bias = plain.load_f32_tensor(source, project_out + ".bias", {q});
     out.from_quantizer = out.stores->load_tensor(source, from_quantizer + ".weight", assets::TensorStorageType::Native, {d, q});
@@ -922,7 +923,7 @@ Lfm3CodecWeights load_lfm3_codec_weights(const Lfm3AudioAssets & assets, core::E
     } else {
         out.window = source.require_f32_tensor("decoder.istft.window", {config.n_fft}).values;
     }
-    out.stores->upload();
+    out.stores->placement.upload();
     return out;
 }
 
