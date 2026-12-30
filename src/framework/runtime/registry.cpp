@@ -365,9 +365,31 @@ bool claims_exact_file(const IVoiceModelLoader & loader, const ModelLoadRequest 
     }
 }
 
-}  // namespace
+// Silero computes one small graph for every 32 ms of audio. A GPU spends most of that time on submitting work and
+// copying the state back, and more CPU threads cost more than they save.
+class HostedSileroModel final : public ILoadedVoiceModel {
+public:
+    explicit HostedSileroModel(std::unique_ptr<ILoadedVoiceModel> model) : model_(std::move(model)) {}
 
-std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
+    const ModelMetadata & metadata() const noexcept override { return model_->metadata(); }
+    const CapabilitySet & capabilities() const noexcept override { return model_->capabilities(); }
+    std::unique_ptr<IVoiceTaskSession> create_task_session(
+        const TaskSpec & task, const SessionOptions & options) const override {
+        auto cpu_options = options;
+        auto & backend = cpu_options.backend;
+        // An implementation belongs to one backend: a CPU host's is kept, a GPU host's does not exist on the CPU.
+        if (backend.type != engine::core::BackendType::Cpu) backend.impl.clear();
+        backend.type = engine::core::BackendType::Cpu;
+        backend.device = 0;
+        backend.threads = 1;
+        return model_->create_task_session(task, cpu_options);
+    }
+
+private:
+    std::unique_ptr<ILoadedVoiceModel> model_;
+};
+
+std::unique_ptr<ILoadedVoiceModel> load_any_vad_model(const ModelLoadRequest & request) {
     engine::assets::ScopedGgufMapping mapping(gguf_mapping_option(request));
     engine::assets::ScopedGgufMetadataCache gguf_metadata_cache;
     engine::model_spec::ScopedSpecOverride spec_override(request.model_spec_override, request.model_path);
@@ -449,6 +471,16 @@ std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & reque
     throw std::runtime_error(
         "no VAD model built into this binary can load " + request.model_path.string() +
         " (built VAD families: " + built + "; loading it as Silero VAD failed: " + silero_error + ")");
+}
+
+}  // namespace
+
+std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request) {
+    auto model = load_any_vad_model(request);
+    if (model->metadata().family == "silero_vad") {
+        return std::make_unique<HostedSileroModel>(std::move(model));
+    }
+    return model;
 }
 
 }  // namespace engine::runtime
