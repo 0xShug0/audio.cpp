@@ -59,6 +59,7 @@ private:
   std::vector<AudioChunkPlan>
   audio_chunk_plan(const runtime::TaskRequest &request);
   runtime::IOfflineVoiceTaskSession &vad_session();
+  runtime::TaskResult run_offline_request(const runtime::TaskRequest &request);
   runtime::TaskResult run_single(const AsrRequest &request);
   void process_available_stream_chunks(bool final);
   void process_one_stream_chunk(const runtime::AudioBuffer &audio);

@@ -2525,7 +2525,6 @@ runtime::AudioBuffer SupertonicRuntime::synthesize(
     const std::string & text,
     const SupertonicGenerationOptions & options,
     const SupertonicTextTokenizer & tokenizer) {
-    const auto total_start = std::chrono::steady_clock::now();
     auto timing_start = std::chrono::steady_clock::now();
     const auto & style = state_->style(options.voice);
     engine::debug::timing_log_scalar("supertonic.style_ms", engine::debug::elapsed_ms(timing_start));
@@ -2553,8 +2552,6 @@ runtime::AudioBuffer SupertonicRuntime::synthesize(
         static_cast<size_t>(chunk_audio.duration_seconds * static_cast<float>(out.sample_rate)));
     out.samples.resize(trim);
     engine::debug::trace_log_scalar("supertonic.output_samples", static_cast<int64_t>(out.samples.size()));
-    const double total_ms = engine::debug::elapsed_ms(total_start);
-    engine::debug::timing_log_scalar("session.wall_ms", total_ms);
     return out;
 }
 

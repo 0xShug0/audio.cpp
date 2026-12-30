@@ -228,6 +228,14 @@ void FunAsrNanoSession::prepare(
 
 runtime::TaskResult
 FunAsrNanoSession::run(const runtime::TaskRequest &request) {
+  const auto wall_start = Clock::now();
+  auto result = run_offline_request(request);
+  debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+  return result;
+}
+
+runtime::TaskResult
+FunAsrNanoSession::run_offline_request(const runtime::TaskRequest &request) {
   require_prepared("Fun-ASR-Nano run()");
   validate_request_options(request.options);
   const auto chunks = audio_chunk_plan(request);
@@ -347,7 +355,6 @@ FunAsrNanoSession::audio_chunk_plan(const runtime::TaskRequest &request) const {
 }
 
 runtime::TaskResult FunAsrNanoSession::run_single(const AsrRequest &request) {
-  const auto wall_start = Clock::now();
 
   const auto resample_start = Clock::now();
   const auto mono =
@@ -406,7 +413,6 @@ runtime::TaskResult FunAsrNanoSession::run_single(const AsrRequest &request) {
                            debug::elapsed_ms(decoder_start, decoder_end));
   debug::timing_log_scalar("fun_asr_nano.decode_ms",
                            debug::elapsed_ms(decode_start, decode_end));
-  debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
   debug::trace_log_scalar("fun_asr_nano.audio_input_frames",
                           audio_frame_count(request.audio));
   debug::trace_log_scalar("fun_asr_nano.frontend_frames", features.frames);

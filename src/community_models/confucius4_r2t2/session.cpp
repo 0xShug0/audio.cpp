@@ -254,6 +254,7 @@ R2T2ASRResult R2T2ASRSession::run_single(const R2T2ASRRequest & request) {
 }
 
 runtime::TaskResult R2T2ASRSession::run(const runtime::TaskRequest & request) {
+    const auto wall_start = std::chrono::steady_clock::now();
     require_prepared("R2T2 ASR run()");
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("R2T2 ASR run() requires an offline session");
@@ -299,6 +300,7 @@ runtime::TaskResult R2T2ASRSession::run(const runtime::TaskRequest & request) {
         merged.text_output = runtime::Transcript{"", ""};
     }
     merged.text_output->text = text.str();
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
     return merged;
 }
 
