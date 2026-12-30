@@ -373,7 +373,13 @@ void PreparedGraph::release_buffers() {
         release_backend_graph_resources(execution_.backend(), entry->graph, true);
     }
     std::unordered_set<ggml_backend_buffer_t> buffers;
-    if (persistent_buffer_) buffers.insert(persistent_buffer_.get());
+    if (persistent_buffer_) {
+        // For split allocations, tensors reference the child buffers directly.
+        ggml_backend_buffer_t const * children;
+        const size_t count = ggml_backend_buffer_get_sub_buffers(persistent_buffer_.get(), &children);
+        if (count) buffers.insert(children, children + count);
+        else buffers.insert(persistent_buffer_.get());
+    }
     for (const auto * tensor : scratch_tensors_) if (tensor->buffer) buffers.insert(tensor->buffer);
     for (auto * context : {context_.get(), persistent_context_.get()}) {
         if (!context) continue;

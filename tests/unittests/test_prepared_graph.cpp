@@ -706,7 +706,20 @@ void check_buffer_release(core::ExecutionContext & execution) {
     auto * metadata = ctx.ggml;
     auto * allocation_graph = owner.graph();
     for (int cycle = 0; cycle < 3; ++cycle) {
-        owner.allocate_persistent();
+        if (cycle == 1) {
+            // Force the two persistent roots into separate buffers, then reuse the same graph.
+            auto * type = ggml_backend_get_default_buffer_type(execution.backend());
+            struct RestoreLimit {
+                ggml_backend_buffer_type_t type;
+                decltype(type->iface.get_max_size) original;
+                ~RestoreLimit() { type->iface.get_max_size = original; }
+            } restore{type, type->iface.get_max_size};
+            type->iface.get_max_size = [](ggml_backend_buffer_type_t) -> size_t { return width * sizeof(float); };
+            owner.allocate_persistent();
+            require(input.tensor->buffer != saved.tensor->buffer, "persistent allocation did not split");
+        } else {
+            owner.allocate_persistent();
+        }
         owner.allocate_releasable();
         for (int request = 0; request < 6; ++request) {
             const float value = static_cast<float>(cycle * 9 + request);
