@@ -113,6 +113,14 @@ Offline:
 audiocpp_cli --task vad --family silero_vad --model assets/framework/models/silero_vad --backend cuda --audio assets/resources/sample_16k.wav --segments-out segments.json
 ```
 
+`--segments-out` writes a JSON array of speech segments:
+
+```json
+[{"start_sample":54304,"end_sample":76256,"confidence":1}]
+```
+
+`start_sample` and `end_sample` are counted at the input file's sample rate. Divide by that rate to get seconds (for example, 54304 / 16000 = 3.39 s).
+
 Offline VAD chunk planning:
 
 ```bash
