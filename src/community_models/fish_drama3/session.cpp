@@ -82,7 +82,12 @@ codecs::FishDacCodes join_codes(const std::vector<Drama3Take> & takes) {
 
 Drama3Session::Drama3Session(runtime::TaskSpec task, const runtime::SessionOptions & options,
                              std::shared_ptr<const Drama3Assets> assets)
-    : runtime::RuntimeSessionBase(options), task_(task), assets_(std::move(assets)) {
+    : runtime::RuntimeSessionBase(options), task_(task),
+      duration_limit_sec_(runtime::parse_int_option(options.options, {"fish_drama3.duration_limit_sec"}).value_or(12000)),
+      assets_(std::move(assets)) {
+    if (duration_limit_sec_ <= 0) {
+        throw runtime::InvalidRequestError("fish_drama3.duration_limit_sec must be positive");
+    }
     if (!assets_ || (task.task != runtime::VoiceTaskKind::Tts && task.task != runtime::VoiceTaskKind::VoiceCloning)) {
         throw std::runtime_error("Fish Drama 3 supports TTS and voice cloning");
     }
@@ -151,6 +156,10 @@ runtime::TaskResult Drama3Session::synthesize(const runtime::TaskRequest & reque
         }
         if (const auto value = runtime::parse_positive_finite_float_option(effective.options, {"duration_sec"})) {
             if (streaming) throw runtime::InvalidRequestError("Drama 3 duration_sec requires offline mode");
+            if (static_cast<double>(*value) > duration_limit_sec_) {
+                throw runtime::InvalidRequestError("Drama 3 duration_sec must not exceed " +
+                                                   std::to_string(duration_limit_sec_) + " seconds");
+            }
             postprocess.duration_seconds = *value;
         }
     } catch (const std::runtime_error & error) {

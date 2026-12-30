@@ -240,7 +240,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `previous_takes` | `string` | Model/session default | Continuation/edit history as a JSON array of {text, vq_codes or audio_path}; a string generates that earlier take first. |
 | `previous_takes_file` | `string` | Model/session default | JSON history file containing a take object or an ordered array of earlier takes. Avoids the Windows command-line length limit for VQ grids. |
 | `max_tokens` | `int` | `1024` | Maximum generated acoustic frames per text chunk (about 21.5 frames/second). Declared range: minimum 1. |
-| `duration_sec` | `float` | unset | Exact target output duration in seconds (offline only). The full take is generated to EOS, then pitch-preservingly time-compressed if longer than the target or padded with silence if shorter. Speech is never cut mid-utterance. Targets requiring more than 4x compression are rejected. |
+| `duration_sec` | `float` | unset | Exact target output duration in seconds (offline only, positive, up to `fish_drama3.duration_limit_sec`). The full take is generated to EOS, then pitch-preservingly time-compressed if longer than the target or padded with silence if shorter. Speech is never cut mid-utterance. Targets requiring more than 4x compression are rejected. |
 | `postprocess_output` | `bool` | `false` | Trim leading/trailing silence and apply 10 ms edge fades to offline output before duration fitting. Streaming chunk events are not postprocessed. |
 | `text_chunk_size` | `int` | `128` | Maximum characters per long-form chunk. Declared range: minimum 1. |
 | `skip_empty_chunks` | `bool` | `false` | Log and skip chunks that emit EOS before producing audio. The request fails if all chunks are empty. |
@@ -287,6 +287,7 @@ are rejected without staging, preserving alias equivalence.
 | `fish_drama3.prefill_cache_dir` | `string` | Empty | Optional cache root for reference-prefix snapshots. Requires reuse_reference_prefill. An empty path disables persistence. |
 | `fish_drama3.reference_cache_slots` | `int` | `8` | Encoded reference voices kept in host memory (0 to 64), least recently used evicted first. A hit needs the exact same waveform. Zero disables the in-memory cache. Each slot keeps its waveform (up to 5.3 MB). |
 | `fish_drama3.profile_first_audio` | `bool` | `false` | Emit first-audio stage timings to stderr for performance diagnosis. Disabled by default. |
+| `fish_drama3.duration_limit_sec` | `int` | `12000` | Maximum explicit offline duration target in seconds. Minimum 1. |
 | `fish_drama3.context_length` | `int` | `2048` | Cache capacity for prompt plus generated frames; includes references and history. Declared range: minimum 1. |
 | `moe_cpu_expert_layers` | `int` | `4` | Number of the 40 expert banks kept and evaluated on CPU; use 4 for a 24 GB profile or 24 for a 16 GB profile. Dense layers and the tower use the selected backend. Declared range: minimum 0, maximum 40. |
 | `moe_cpu_expert_mmap` | `bool` | `false` | Resident CPU expert layers read their native expert banks from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load. The first tokens may fault pages in when the file is not cached. Default false. |
@@ -624,6 +625,14 @@ the requested duration:
 - `postprocess_output` is `false` by default, so the raw generated audio is
   fitted directly. Set `postprocess_output=true` to trim leading/trailing
   silence and apply short 10 ms edge fades before duration fitting.
+
+The default limit is 12,000 seconds per explicit offline target. At 44.1 kHz mono,
+the padded float32 buffer alone can occupy 1.97 GiB. Encoding and serving the
+response require additional memory. To lower the limit to 10 minutes,
+set `"fish_drama3.duration_limit_sec": 600` in the model's `session_options` on the
+server or pass `--session-option fish_drama3.duration_limit_sec=600` on the CLI.
+Larger targets require more memory for silence padding. Omitting `duration_sec`
+leaves long-form generation unchanged.
 
 `duration_sec` requires offline mode (`mode: "offline"`). In streaming mode the
 request is rejected because chunk events are emitted while generation is still

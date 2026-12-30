@@ -84,7 +84,7 @@
       {
         "name": "duration_sec",
         "type": "float",
-        "description": "Exact target output duration in seconds for offline generation. The complete take is generated to EOS, then pitch-preservingly time-compressed when longer than the target or padded with silence when shorter; speech is never truncated mid-utterance. Targets that require more than 4x time compression are rejected.",
+        "description": "Exact target output duration in seconds for offline generation, limited by fish_drama3.duration_limit_sec. The complete take is generated to EOS, then pitch-preservingly time-compressed when longer than the target or padded with silence when shorter; speech is never truncated mid-utterance. Targets that require more than 4x time compression are rejected.",
         "required": false,
         "min": 0
       },
@@ -316,6 +316,14 @@
         "description": "Emit first-audio stage timings to stderr for performance diagnosis. Disabled by default.",
         "required": false,
         "default": false
+      },
+      {
+        "name": "duration_limit_sec",
+        "type": "int",
+        "description": "Maximum explicit offline duration_sec in seconds. Does not limit generation without a duration target.",
+        "required": false,
+        "min": 1,
+        "default": 12000
       },
       {
         "name": "context_length",
