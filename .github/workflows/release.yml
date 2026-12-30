@@ -1093,6 +1093,12 @@ jobs:
           for d in */; do
             name="${d%/}"
             echo "Packing ${name}"
+            # The CLI resolves the default Silero VAD relative to the executable.
+            if [[ -f "${d}audiocpp_cli" || -f "${d}audiocpp_cli.exe" ]]; then
+              mkdir -p "${d}assets/framework/models"
+              cp -R ../assets/framework/models/silero_vad "${d}assets/framework/models/"
+              test -s "${d}assets/framework/models/silero_vad/silero_vad_16k.safetensors"
+            fi
             case "$name" in
               hip-release-*)
                 # HIP archives are prepacked to preserve executable permissions.
