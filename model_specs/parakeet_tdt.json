@@ -102,6 +102,17 @@
         "description": "With audio_chunk_mode=vad, decode speech the VAD found once more where the decoder wrote no word for two seconds or longer; default false.",
         "required": false,
         "default": false
+      },
+      {
+        "name": "word_end_strategy",
+        "type": "enum",
+        "description": "Where a word ends. next_word: where the next word begins, so a pause after the word is part of it. last_token: with the predicted duration of its last token. The stateless long-form strategy and vad_speech_recovery always use last_token; default next_word.",
+        "values": [
+          "next_word",
+          "last_token"
+        ],
+        "required": false,
+        "default": "next_word"
       }
     ],
     "session": [

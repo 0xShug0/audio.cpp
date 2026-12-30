@@ -167,6 +167,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `audio_chunk_mode` | `auto`, `fixed`, `vad`, `none` | `auto` | Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed. |
 | `audio_chunk_duration_sec` | `float` | `30` | VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
 | `vad_speech_recovery` | `bool` | `false` | With audio_chunk_mode=vad, decode speech the VAD found once more where the decoder wrote no word for two seconds or longer; default false. |
+| `word_end_strategy` | `next_word`, `last_token` | `next_word` | Where a word ends. next_word: where the next word begins, so a pause after the word is part of it. last_token: with the predicted duration of its last token. The stateless long-form strategy and vad_speech_recovery always use last_token; default next_word. |
 
 ## Session Options (use with `--session-option`)
 
@@ -321,10 +322,13 @@ human-readable words. Each completed word ends at the next word's emission
 boundary; the final word ends at the final token's predicted duration boundary,
 clamped to the encoded audio.
 
-With `vad_speech_recovery=true`, as in the stateless long-form strategy, a word
-ends with the predicted duration of its last token, so a pause after it is not
-counted as part of the word, and punctuation that stands alone joins the word
-before it.
+With `--request-option word_end_strategy=last_token`, a word ends with the
+predicted duration of its last token, so a pause after it is not counted as part
+of the word, and punctuation that stands alone joins the word before it. Every
+word keeps a length: one whose last token has no duration lasts one encoder
+frame, and words that start on the same frame share it. The option works in every
+`audio_chunk_mode` and in buffered streaming. The stateless long-form strategy
+and `vad_speech_recovery=true` end words this way without it.
 
 ## Buffered streaming
 
