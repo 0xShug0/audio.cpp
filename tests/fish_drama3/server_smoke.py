@@ -19,8 +19,10 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--output-directory', type=Path, required=True)
+parser.add_argument('--duration-limit-sec', type=int, default=12000, help='Expected offline session limit')
 parser.add_argument('--base-url', default='http://127.0.0.1:8035')
 parser.add_argument('--timeout', type=float, default=600, help='Per-request timeout, including a cold model load')
+parser.add_argument('--offline-model', help='Offline Drama 3 model ID for exact duration checks')
 parser.add_argument('--lora-ids', nargs=2, metavar=('A', 'B'),
                     help='Check two distinct Drama 3 tower adapters installed under fish_drama3.lora_root')
 arguments = parser.parse_args()
@@ -99,6 +101,28 @@ try:
     info['wall_seconds_including_lazy_load'] = time.perf_counter() - started
     (arguments.output_directory / 'drama3-http.wav').write_bytes(payload)
     report['checks']['wav_response'] = info
+
+    if arguments.offline_model:
+        limit = arguments.duration_limit_sec
+        # Exercise the exact boundary with a small configured limit, avoiding a multi-GiB default response.
+        target = min(limit, 12)
+        offline = {**speech, 'model': arguments.offline_model}
+        with request('/v1/audio/speech', offline) as response:
+            _, original = wav_info(response.read())
+        with request('/v1/audio/speech', {**offline, 'options': {'duration_sec': target}}) as response:
+            with wave.open(io.BytesIO(response.read()), 'rb') as audio:
+                assert audio.getnframes() == target * audio.getframerate()
+                assert audio.readframes(len(original) // audio.getsampwidth()) == original
+                assert not audio.readframes(audio.getnframes()).strip(b'\x00')
+        try:
+            request('/v1/audio/speech', {**offline, 'options': {'duration_sec': limit + 0.01}})
+        except urllib.error.HTTPError as error:
+            detail = json.load(error)['error']
+            assert error.code == 400 and detail['type'] == 'invalid_request_error', detail
+            assert 'duration_sec' in detail['message'] and str(limit) in detail['message'], detail
+        else:
+            raise AssertionError('Excessive duration accepted')
+        report['checks']['offline_duration_limit'] = limit
 
     speech['response_format'] = 'pcm'
     speech['stream_format'] = 'sse'

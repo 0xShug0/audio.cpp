@@ -28,6 +28,7 @@ private:
     runtime::TaskResult synthesize(const runtime::TaskRequest & request, bool streaming);
     Drama3Take conditioning_take(const engine::io::json::Value & value);
     runtime::TaskSpec task_;
+    const int duration_limit_sec_;
     std::shared_ptr<const Drama3Assets> assets_;
     std::unique_ptr<Drama3Generator> generator_;
     runtime::TaskRequest defaults_;
