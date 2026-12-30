@@ -125,6 +125,11 @@ if ((audiocpp_abi_version() & 0xffff) < 0x0400) {
     /* custom-schema result access is not available */
 }
 
+/* audiocpp_stream_set_event_callback arrived in 0.5. */
+if ((audiocpp_abi_version() & 0xffff) < 0x0500) {
+    /* use the pull API without resolving the callback symbol */
+}
+
 /* audiocpp_session_backend arrived in 0.6. */
 if ((audiocpp_abi_version() & 0xffff) < 0x0600) {
     /* resolved session backend inspection is not available */
@@ -313,8 +318,7 @@ from both batch execution functions.
 
 ## Streaming
 
-Pull-based, mirroring `IStreamingVoiceTaskSession`. No callback crosses the FFI
-boundary.
+Pull-based by default, mirroring `IStreamingVoiceTaskSession`.
 
 ```c
 audiocpp_session_create(model, "vad", "streaming", &backend, NULL, &session);
@@ -341,6 +345,87 @@ names, so it is read through the result accessors: `partial_text` appears as
 the result's text, and any voice-activity event carrying a segment appears as a
 speech segment. `audiocpp_stream_next_event()` sets `*out_event` to NULL when
 the queue is empty — that is `AUDIOCPP_OK`, not an error.
+
+### Streaming callbacks (ABI 0.5)
+
+Sessions that publish events to a sink (such as streaming TTS) can register a
+synchronous `audiocpp_stream_event_callback`. A NULL session returns
+`AUDIOCPP_ERR_INVALID_ARGUMENT`; an offline session returns
+`AUDIOCPP_ERR_NOT_AVAILABLE`. A pull-only streaming session may accept
+registration without delivering any callbacks.
+
+The callback's event, its result view, and any pointers returned by result or
+event accessors are borrowed for that invocation only. Copy any audio samples,
+strings, or other data you need after the callback returns into caller-owned
+storage before returning. Do not free the callback event or its result view.
+Events returned through `audiocpp_stream_push()` or
+`audiocpp_stream_next_event()` are owned by the caller and must be freed with
+`audiocpp_event_free()`; copy any data you need after freeing the event.
+
+For a streaming TTS session that accepts a text request, the following C example
+retains the first nonempty audio event that fits in a caller-owned buffer. The
+final result is still retrieved with `audiocpp_stream_finish()`.
+
+```c
+#include "audiocpp.h"
+#include <string.h>
+
+struct audio_capture {
+    float samples[8192];
+    size_t frames;
+    int rate;
+    int channels;
+};
+
+static void on_stream_event(const audiocpp_event * event, void * user_data) {
+    struct audio_capture * capture = user_data;
+    const float * samples;
+    size_t frames;
+    int rate, channels;
+    if (capture->frames == 0 &&
+        audiocpp_result_audio(audiocpp_event_as_result(event),
+                              &samples, &frames, &rate, &channels) == AUDIOCPP_OK &&
+        frames > 0 && channels > 0 &&
+        frames <= sizeof(capture->samples) / sizeof(float) / (size_t)channels) {
+        memcpy(capture->samples, samples, frames * (size_t)channels * sizeof(float));
+        capture->frames = frames;
+        capture->rate = rate;
+        capture->channels = channels;
+    }
+}
+
+audiocpp_status run_tts(audiocpp_session * session, const audiocpp_request * request,
+                        struct audio_capture * capture, audiocpp_result ** result) {
+    *result = NULL;
+    uint32_t abi = audiocpp_abi_version();
+    if ((abi >> 16) != AUDIOCPP_ABI_VERSION_MAJOR || (abi & 0xffff) < 0x0500) {
+        return AUDIOCPP_ERR_NOT_AVAILABLE;
+    }
+    capture->frames = 0;
+    audiocpp_status status = audiocpp_stream_set_event_callback(session, on_stream_event, capture);
+    if (status != AUDIOCPP_OK) return status;
+
+    status = audiocpp_stream_start(session, request);
+    if (status == AUDIOCPP_OK) status = audiocpp_stream_finish(session, result);
+
+    audiocpp_status cleared = audiocpp_stream_set_event_callback(session, NULL, NULL);
+    return status == AUDIOCPP_OK ? cleared : status;
+}
+```
+
+This example links against ABI 0.5 or later. Bindings that load symbols dynamically
+must check the major and the 0.5 minor threshold before resolving
+`audiocpp_stream_set_event_callback`; use the pull API on older compatible
+libraries. Keep the callback and its `user_data` context alive until the sink
+has been successfully cleared (or the session is freed). The caller also owns
+any final result returned by `run_tts` and must free it with
+`audiocpp_result_free()`.
+
+Passing NULL as the callback clears the sink, leaving subsequent runs to the
+family's usual pull/final-result behavior. Callback delivery does not imply
+that a push returns no event: Moonshine ASR, for example, can both deliver and
+return an empty, non-final event for the same audio chunk. A callback or a
+non-NULL event alone does not guarantee an audio or text payload.
 
 ## Cancellation
 
