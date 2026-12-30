@@ -2,7 +2,7 @@
   "schema_version": 1,
   "family": "sheetsage2",
   "display_name": "SheetSage2",
-  "description": "SheetSage2 audio-to-symbolic transcription. This native path consumes an input recording from a self-contained GGUF and emits an ABC score artifact.",
+  "description": "SheetSage2 audio-to-symbolic transcription. This native path consumes an input recording from a self-contained GGUF and returns an ABC score with timed events by default, or MIDI or JSON on request.",
   "category": "audio_tools",
   "status": "supported",
   "tasks": [
@@ -27,6 +27,18 @@
   },
   "options": {
     "request": [
+      {
+        "name": "output_format",
+        "type": "enum",
+        "description": "Return an ABC score with timed events (abc), a Standard MIDI file (midi), or timed events alone (json).",
+        "required": false,
+        "default": "abc",
+        "values": [
+          "abc",
+          "midi",
+          "json"
+        ]
+      },
       {
         "name": "max_tokens",
         "type": "int",

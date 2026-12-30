@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -315,6 +316,9 @@ std::vector<std::byte> write_standard_midi_file(
         throw std::runtime_error("MIDI tempo_us_per_beat must fit in a tempo meta event");
     }
     require_u7(options.velocity, "MIDI velocity");
+    if (options.separate_named_tracks && !options.preserve_note_events) {
+        throw std::invalid_argument("Separate MIDI tracks require preserved note events");
+    }
 
     const auto clean_notes = options.preserve_note_events ? notes : clean_midi_notes(notes);
     const auto events = note_events_from_notes(clean_notes, options.preserve_note_events);
@@ -330,18 +334,20 @@ std::vector<std::byte> write_standard_midi_file(
     append_u8(meta_track, 0x2f);
     append_u8(meta_track, 0x00);
 
-    std::map<int, std::vector<std::byte>> tracks;
-    std::map<int, int64_t> track_ticks;
-    std::map<int, int> channels;
+    using TrackKey = std::pair<int, std::string_view>;
+    std::map<TrackKey, std::vector<std::byte>> tracks;
+    std::map<TrackKey, int64_t> track_ticks;
+    std::map<TrackKey, int> channels;
     std::vector<int> available_channels{0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
-    std::vector<int> track_order;
+    std::vector<TrackKey> track_order;
     for (const auto & event : events) {
-        const int key = event_key_program(event);
+        const int program = event_key_program(event);
+        const TrackKey key{program, options.separate_named_tracks ? std::string_view(event.track_name) : std::string_view{}};
         if (!tracks.count(key)) {
             track_order.push_back(key);
             auto & track = tracks[key];
             track_ticks[key] = 0;
-            const bool is_drum = key == kDrumProgram;
+            const bool is_drum = program == kDrumProgram;
             const int channel = is_drum
                 ? 9
                 : (available_channels.empty() ? 15 : available_channels.front());
@@ -351,7 +357,7 @@ std::vector<std::byte> write_standard_midi_file(
             channels[key] = channel;
             const std::string name = !event.track_name.empty()
                 ? event.track_name
-                : (is_drum ? std::string("drums") : "program " + std::to_string(key));
+                : (is_drum ? std::string("drums") : "program " + std::to_string(program));
             append_u8(track, 0x00);
             append_u8(track, 0xff);
             append_u8(track, 0x03);
@@ -359,7 +365,7 @@ std::vector<std::byte> write_standard_midi_file(
             append_bytes(track, name);
             append_u8(track, 0x00);
             append_u8(track, static_cast<uint8_t>(0xc0 | channels[key]));
-            append_u8(track, static_cast<uint8_t>(is_drum ? 0 : key));
+            append_u8(track, static_cast<uint8_t>(is_drum ? 0 : program));
         }
         const int64_t absolute_tick = seconds_to_tick(event.time_seconds, options);
         if (absolute_tick < 0) {
@@ -376,7 +382,7 @@ std::vector<std::byte> write_standard_midi_file(
         append_u8(track, static_cast<uint8_t>(event.pitch));
         append_u8(track, static_cast<uint8_t>(event.velocity > 0 ? (event.midi_velocity ? event.midi_velocity : options.velocity) : 0));
     }
-    for (const int key : track_order) {
+    for (const auto & key : track_order) {
         auto & track = tracks[key];
         append_u8(track, 0x00);
         append_u8(track, 0xff);
@@ -391,7 +397,7 @@ std::vector<std::byte> write_standard_midi_file(
     append_u16_be(file, static_cast<uint16_t>(1 + track_order.size()));
     append_u16_be(file, static_cast<uint16_t>(options.ticks_per_beat));
     append_midi_track(file, meta_track);
-    for (const int key : track_order) {
+    for (const auto & key : track_order) {
         append_midi_track(file, tracks[key]);
     }
     return file;

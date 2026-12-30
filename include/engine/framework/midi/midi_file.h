@@ -27,6 +27,8 @@ struct MidiFileOptions {
     // Already-decoded events: keep supplied durations/overlaps, including drums.
     // Invalid times are rejected rather than repaired.
     bool preserve_note_events = false;
+    // Keep separately named parts even when they use the same instrument.
+    bool separate_named_tracks = false;
 };
 
 // Raw note positions preserve metrical timing; no tempo conversion or cleanup.

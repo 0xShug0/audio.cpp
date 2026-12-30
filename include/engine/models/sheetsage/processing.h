@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -45,6 +46,7 @@ std::string sheetsage2_key_label(int64_t index);
 std::string sheetsage2_chord_label(bool full_chord, int64_t index);
 SheetSage2Note sheetsage2_note_from_pitch_duration(int pitch_id, int64_t duration_bin);
 
+std::vector<std::byte> events_to_midi(const std::vector<SheetSage2Event> & events, double duration);
 std::string events_to_abc(const std::vector<SheetSage2Event> & events, double duration);
 std::string events_json(const std::vector<SheetSage2Event> & events);
 

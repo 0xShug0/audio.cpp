@@ -34,7 +34,7 @@
 | RVC | `rvc` | `vc` | [RVC](#rvc) |
 | SAM Audio | `sam_audio` | `s2s` prompt-conditioned separation | [SAM Audio](models/sam_audio.md) |
 | Seed-VC | `seed_vc` | `vc`, `svc` | [Seed-VC](#seed-vc) |
-| SheetSage2 | `sheetsage2` | `midi` audio to ABC score | [SheetSage2](#sheetsage2) |
+| SheetSage2 | `sheetsage2` | `midi` audio to ABC, MIDI and events | [SheetSage2](#sheetsage2) |
 | Sidon | `sidon` | `s2s` single-speaker speech restoration | [Sidon](models/sidon.md) |
 | SoulX-Singer SVC | `soulx_singer` | `svc` singing voice conversion | [SoulX-Singer](models/soulx_singer.md) |
 | TF-GridNet | `tf_gridnet` | `sep` | [TF-GridNet](models/tf_gridnet.md) |
@@ -558,17 +558,25 @@ audiocpp_cli --task vc --family seed_vc --model models/Seed-VC --backend cuda --
 
 ## SheetSage2
 
-SheetSage2 transcribes music into an ABC score. It uses the `midi` task route but
-writes ABC notation, not a binary MIDI file.
+Select the output of the offline `midi` task with the `output_format` request option.
+
+| `output_format` | Returned artifacts |
+|---|---|
+| `abc` (default) | ABC score and timed events JSON |
+| `midi` | Standard MIDI file with separate Vocal, Ins and Chords tracks when present |
+| `json` | Timed events JSON only |
+
+Use `--out-dir transcription` to save both default artifacts or `--out score.abc` for the score alone.
+To export MIDI directly, run
 
 ```bash
 audiocpp_cli --task midi --family sheetsage2 \
   --model models/SheetSage2-GGUF/sheetsage2-orig.gguf \
   --backend cuda --threads 8 --audio song.wav \
-  --out score.abc --log
+  --request-option output_format=midi --out transcription.mid --log
 ```
 
-Use the original-precision package; Q8 is not supported. The resulting score can
+Use the original-precision package; Q8 is not supported. The default ABC score can
 condition [YuE2](models/yue2.md) through `abc_file` with `cot=melody` or `cot=full`.
 
 ### Encoder attention memory
