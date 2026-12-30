@@ -78,7 +78,7 @@ void ensure_pre_encode_graph(
     next->graph = ggml_new_graph_custom(next->ggml, kGraphNodes, false);
     ggml_build_forward_expand(next->graph, next->output.tensor);
     debug::timing_log_context_reservation("nemotron_3_diar.pre_encode.graph", next->ggml);
-    if (!weights.extra_stores.empty()) {
+    if (!weights.store->extra_buffers().empty()) {
         core::validate_backend_graph_with_cpu_extra_buffers(
             execution.backend(), next->graph, "Nemotron 3 diarization pre-encode");
     }
@@ -150,7 +150,7 @@ void ensure_encoder_graph(
         graph_config.head = std::move(head);
         graph_config.masked_attention = true;
         graph_config.arena_bytes = arena_bytes;
-        graph_config.validate_cpu_extra_buffers = !weights.extra_stores.empty();
+        graph_config.validate_cpu_extra_buffers = !weights.store->extra_buffers().empty();
         next->runtime = std::make_unique<modules::RopeTransformerEncoderRuntime>(execution,
             encoder, weights.encoder, std::move(graph_config));
         graph = std::move(next);

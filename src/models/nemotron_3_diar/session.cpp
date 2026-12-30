@@ -174,7 +174,7 @@ Session::Session(
     const auto repack_opt = runtime::find_option(options.options, {"nemotron_3_diar.cpu_repack"});
     const bool cpu_repack = repack_opt && runtime::parse_bool_option(*repack_opt, "nemotron_3_diar.cpu_repack");
     weights_ = load_weights(
-        *assets_, execution_context().backend(), execution_context().backend_type(),
+        *assets_, execution_context(),
         storage, weight_context_bytes_, cpu_repack && task_.mode == runtime::RunMode::Offline);
     assets_->model_weights->release_storage();
     use_flash_attention_ = core::resolve_flash_attention(

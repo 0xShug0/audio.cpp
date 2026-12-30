@@ -3,7 +3,7 @@
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/audio/nemo_mel_frontend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/modules/speech_encoders/rope_transformer_encoder_runtime.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
@@ -72,14 +72,13 @@ struct ModelConfig {
 };
 
 struct ModelWeights {
-    std::shared_ptr<core::BackendWeightStore> store;
+    std::shared_ptr<core::MatmulWeightStore> store;
     modules::LinearWeights pre_encode;
     modules::RopeTransformerEncoderWeights encoder;
     modules::LinearWeights encoder_projection;
     modules::Conv1dWeights subpixel_upsample;
     modules::LinearWeights head_hidden;
     modules::LinearWeights speaker_head;
-    std::vector<std::shared_ptr<core::BackendWeightStore>> extra_stores;
 };
 
 struct Assets {
@@ -98,8 +97,7 @@ std::shared_ptr<const Assets> load_assets(
 
 std::shared_ptr<ModelWeights> load_weights(
     const Assets & assets,
-    ggml_backend_t backend,
-    core::BackendType backend_type,
+    const core::ExecutionContext & execution,
     assets::TensorStorageType storage_type,
     size_t context_bytes,
     bool cpu_repack = false);

@@ -263,15 +263,15 @@ int main() {
         const int64_t stacked = cfg.encoder.feature_size * cfg.encoder.subsampling_factor;
 
         const auto plain_weights = load_weights(
-            assets, backend, core::BackendType::Cpu,
+            assets, execution,
             engine::assets::TensorStorageType::Native, 2ull * 1024ull * 1024ull, false);
-        require(plain_weights->extra_stores.empty(), "cpu_repack=false must leave extra_stores empty");
+        require(plain_weights->store->extra_buffers().empty(), "cpu_repack=false must leave extra buffers empty");
         check_tensor_buft(plain_weights->pre_encode.weight.tensor, nullptr, plain_buft, "plain pre_encode");
         check_tensor_buft(plain_weights->encoder.layers[0].qkv.weight.tensor, nullptr, plain_buft, "plain qkv");
         check_tensor_buft(plain_weights->subpixel_upsample.weight.tensor, nullptr, plain_buft, "plain subpixel");
 
         const auto packed_weights = load_weights(
-            assets, backend, core::BackendType::Cpu,
+            assets, execution,
             engine::assets::TensorStorageType::Native, 2ull * 1024ull * 1024ull, true);
         const auto pre_exp = expected_buft(backend, extra_bufts, GGML_TYPE_Q8_0, stacked, hidden);
         const auto qkv_exp = expected_buft(backend, extra_bufts, GGML_TYPE_Q8_0, hidden, 3 * hidden);
@@ -295,10 +295,10 @@ int main() {
         check_tensor_buft(packed_weights->speaker_head.bias->tensor, nullptr, plain_buft, "bias stays plain");
 
         const bool any_extra = pre_exp || qkv_exp || out_exp || ffn_in_exp || ffn_out_exp || proj_exp || head_exp || spk_exp;
-        require(packed_weights->extra_stores.empty() == !any_extra, "extra_stores presence matches probe");
+        require(packed_weights->store->extra_buffers().empty() == !any_extra, "extra buffers presence matches probe");
 
         const auto f32_weights = load_weights(
-            assets, backend, core::BackendType::Cpu,
+            assets, execution,
             engine::assets::TensorStorageType::F32, 2ull * 1024ull * 1024ull, true);
         const auto f32_exp = expected_buft(backend, extra_bufts, GGML_TYPE_F32, hidden, 3 * hidden);
         check_tensor_buft(f32_weights->encoder.layers[0].qkv.weight.tensor, f32_exp, plain_buft, "f32 qkv");
@@ -336,8 +336,8 @@ int main() {
         require(out_a1 == out_a2, "reused graph A-B-A changed output");
         require(out_a1 != out_b, "reused graph produced constant output");
 
-        std::cout << "nemotron_3_diar_cpu_repack_test: PASS (extra_stores="
-                  << packed_weights->extra_stores.size() << ")\n";
+        std::cout << "nemotron_3_diar_cpu_repack_test: PASS (extra buffers="
+                  << packed_weights->store->extra_buffers().size() << ")\n";
         return 0;
     } catch (const std::exception & error) {
         std::cerr << "nemotron_3_diar_cpu_repack_test: FAIL: " << error.what() << "\n";
