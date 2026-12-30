@@ -1277,27 +1277,35 @@ void DotsSession::ensure_flow_loaded() {
 }
 
 void DotsSession::release_conditioning_phase_components() {
-    if (!mem_saver_) {
+    if (mem_saver_) {
+        speaker_encoder_.reset();
+        audio_vae_ = DotsAudioVAEComponent();
         return;
     }
-    speaker_encoder_.reset();
-    audio_vae_ = DotsAudioVAEComponent();
+    if (speaker_encoder_) {
+        speaker_encoder_->release_runtime_graphs();
+    }
+    audio_vae_.release_runtime_graphs();
 }
 
 void DotsSession::release_generation_phase_components() {
-    if (!mem_saver_) {
+    if (mem_saver_) {
+        llm_ = DotsQwen2Component();
+        patch_encoder_ = DotsPatchEncoderComponent();
+        flow_ = DotsFlowComponent();
         return;
     }
-    llm_ = DotsQwen2Component();
-    patch_encoder_ = DotsPatchEncoderComponent();
-    flow_ = DotsFlowComponent();
+    llm_.release_runtime_graphs();
+    patch_encoder_.release_runtime_graphs();
+    flow_.release_runtime_graphs();
 }
 
 void DotsSession::release_audio_phase_components() {
-    if (!mem_saver_) {
+    if (mem_saver_) {
+        audio_vae_ = DotsAudioVAEComponent();
         return;
     }
-    audio_vae_ = DotsAudioVAEComponent();
+    audio_vae_.release_runtime_graphs();
 }
 
 runtime::AudioBuffer DotsSession::synthesize_chunked(
