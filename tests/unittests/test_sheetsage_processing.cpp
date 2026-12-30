@@ -1,5 +1,8 @@
 #include "engine/models/sheetsage/processing.h"
 
+#include "engine/framework/midi/midi_file.h"
+#include "test_assert.h"
+
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -33,6 +36,33 @@ int main() {
             }
             return events;
         };
+        using engine::midi::read_standard_midi_file;
+        using engine::models::sheetsage::events_to_midi;
+        using engine::test::require;
+        require(read_standard_midi_file(events_to_midi({}, 1.0)).notes.empty(), "empty transcription");
+        auto parts = beats(9);
+        parts[0].notes = {{64, 0}, {64, 1}};
+        parts[0].note_end_times = {0.125F, 4.5F};
+        parts[0].chord = "C:maj/2";
+        parts[6].chord = "N";
+        const auto midi = read_standard_midi_file(events_to_midi(parts, 4.0));
+        require(midi.ticks_per_beat == 960 && midi.notes.size() == 12, "two melodies and two inverted chords");
+        int vocal = -1, instrumental = -1;
+        std::array<int, 2> bass{};
+        for (const auto & note : midi.notes) {
+            if (note.pitch == 64 && note.offset_tick == 240) vocal = note.channel;
+            if (note.pitch == 64 && note.offset_tick == 7680) instrumental = note.channel;
+            if (note.pitch == 38 && note.onset_tick == 0 && note.offset_tick == 3840) ++bass[0];
+            if (note.pitch == 38 && note.onset_tick == 3840 && note.offset_tick == 5760) ++bass[1];
+        }
+        require(vocal >= 0 && instrumental >= 0 && vocal != instrumental, "preserve separate melodies and clip to input");
+        require(bass[0] == 1 && bass[1] == 1, "rearticulate inversion bass on downbeat and stop at N");
+        for (int i = 0; i <= 360; ++i) {
+            auto chord = beats(1);
+            chord.front().chord = engine::models::sheetsage::sheetsage2_chord_label(true, i);
+            const auto sequence = read_standard_midi_file(events_to_midi(chord, 1.0));
+            require(sequence.notes.empty() == (i == 0), "chord vocabulary " + *chord.front().chord);
+        }
         for (const auto & test : cases) {
             auto events = beats(9);
             events[0].key = test[0];

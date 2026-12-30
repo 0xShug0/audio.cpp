@@ -289,6 +289,59 @@ void test_reader_rejects_malformed_data() {
     }
 }
 
+void test_program_grouping_golden() {
+    // Python mido 1.3.3, type 1, 480 PPQ, 120 BPM. Program 5 keeps the first
+    // name and clips the overlapping pitch at tick 480. Program 40 stays separate.
+    const auto expected = bytes_from_hex(
+        "4d546864000000060001000301e0"
+        "4d54726b0000000b00ff510307a12000ff2f00"
+        "4d54726b0000001e00ff03015a00c00500903c258360803c0000903c5b8170803c0000ff2f00"
+        "4d54726b0000001600ff03015a00c1288170914064826881400000ff2f00");
+    const std::vector<engine::midi::MidiNote> notes{
+        {false, 5, 0.5, 0.75, 60, "A", 91},
+        {false, 40, 0.25, 0.625, 64, "Z"},
+        {false, 5, 0.0, 1.0, 60, "Z", 37},
+    };
+    require_bytes_eq(engine::midi::write_standard_midi_file(notes), expected, "default program grouping");
+
+    engine::midi::MidiFileOptions options;
+    options.preserve_note_events = true;
+    const auto tracks = parse_midi(engine::midi::write_standard_midi_file(notes, options));
+    require_eq(tracks.size(), size_t{3}, "preserving overlaps alone must not split named parts");
+    require_eq(tracks[1].events.size(), size_t{4}, "both notes stay in program 5");
+    require_eq(tracks[1].events.back().tick, uint32_t{960}, "preserve original overlap");
+}
+
+void test_named_parts_golden() {
+    // Python mido 1.3.3. Independent tracks in onset order, not input or key order.
+    // Z/5 has notes at ticks 0..960 and 1200..1440, Z/40 at 240..600,
+    // A/5 at 480..720. The two program-5 parts overlap on the same pitch.
+    const auto expected = bytes_from_hex(
+        "4d546864000000060001000401e0"
+        "4d54726b0000000b00ff510307a12000ff2f00"
+        "4d54726b0000001f00ff03015a00c00500903c258740803c008170903e648170803e0000ff2f00"
+        "4d54726b0000001600ff03015a00c1288170914064826881400000ff2f00"
+        "4d54726b0000001600ff03014100c2058360923c5b8170823c0000ff2f00");
+    const std::vector<engine::midi::MidiNote> notes{
+        {false, 5, 0.5, 0.75, 60, "A", 91},
+        {false, 40, 0.25, 0.625, 64, "Z"},
+        {false, 5, 0.0, 1.0, 60, "Z", 37},
+        {false, 5, 1.25, 1.5, 62, "Z"},
+    };
+    engine::midi::MidiFileOptions options;
+    options.separate_named_tracks = true;
+    bool rejected = false;
+    try {
+        engine::midi::write_standard_midi_file(notes, options);
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "program-based cleanup would truncate another part's note");
+
+    options.preserve_note_events = true;
+    require_bytes_eq(engine::midi::write_standard_midi_file(notes, options), expected, "named track grouping");
+}
+
 void test_preserved_events_and_velocities() {
     const std::vector<engine::midi::MidiNote> notes{
         {false, 0, 0.0, 1.0, 60, "piano", 37},
@@ -336,6 +389,8 @@ int main(int argc, char ** argv) {
         test_empty_midi_has_header_and_tempo_track();
         test_multi_track_notes_and_drums();
         test_overlap_is_trimmed_before_serializing();
+        test_program_grouping_golden();
+        test_named_parts_golden();
         test_preserved_events_and_velocities();
         test_reader_roundtrip();
         test_reader_running_status_and_overlapping_notes();

@@ -962,6 +962,10 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
         throw std::runtime_error("SheetSage2 run() requires audio_input");
     }
     const auto total_start = Clock::now();
+    const auto format = runtime::find_option(request.options, {"output_format"}).value_or("abc");
+    if (format != "abc" && format != "midi" && format != "json") {
+        throw runtime::InvalidRequestError("SheetSage2 output_format must be abc, midi or json");
+    }
     const int64_t max_tokens = runtime::parse_positive_i64_option(
         request.options,
         {"max_tokens", "sheetsage2.max_tokens"},
@@ -1071,35 +1075,37 @@ runtime::TaskResult SheetSage2Session::run(const runtime::TaskRequest & request)
     engine::debug::timing_log_scalar("sheetsage2.decoder.generate_ms", generation_ms);
 
     const auto post_start = Clock::now();
-    const auto abc = events_to_abc(
-        stitched_events,
-        static_cast<double>(waveform.size()) / static_cast<double>(assets_->config.sampling_rate));
-    const auto json = events_json(stitched_events);
-    engine::debug::timing_log_scalar("sheetsage2.postprocess_ms", engine::debug::elapsed_ms(post_start, Clock::now()));
-
+    const double duration = static_cast<double>(waveform.size()) / assets_->config.sampling_rate;
     runtime::TaskResult result;
-    result.text_output = runtime::Transcript{abc, "abc"};
-    result.artifact_output = runtime::make_text_artifact(
-        runtime::ArtifactKind::Custom,
-        "score",
-        abc,
-        {
-            {"mime", "text/vnd.abc"},
-            {"format", "abc"},
-            {"extension", "abc"},
-            {"tokens", std::to_string(last_ids.size())},
-            {"memory_steps", std::to_string(last_memory_steps)},
-            {"windows", std::to_string(windows.size())},
-        });
-    result.output_artifacts.push_back(runtime::make_text_artifact(
-        runtime::ArtifactKind::Custom,
-        "events",
-        json,
-        {
-            {"mime", "application/json"},
-            {"format", "sheetsage2-events-json"},
-            {"extension", "json"},
-        }));
+    if (format == "midi") {
+        result.artifact_output = runtime::make_voice_artifact(
+            runtime::ArtifactKind::Midi, "transcription", events_to_midi(stitched_events, duration),
+            {{"mime", "audio/midi"}, {"format", "midi"}, {"extension", "mid"}});
+    } else {
+        auto events = runtime::make_text_artifact(
+            runtime::ArtifactKind::Custom, "events", events_json(stitched_events),
+            {{"mime", "application/json"}, {"format", "sheetsage2-events-json"}, {"extension", "json"}});
+        if (format == "json") {
+            result.artifact_output = std::move(events);
+        } else {
+            const auto abc = events_to_abc(stitched_events, duration);
+            result.text_output = runtime::Transcript{abc, "abc"};
+            result.artifact_output = runtime::make_text_artifact(
+                runtime::ArtifactKind::Custom,
+                "score",
+                abc,
+                {
+                    {"mime", "text/vnd.abc"},
+                    {"format", "abc"},
+                    {"extension", "abc"},
+                    {"tokens", std::to_string(last_ids.size())},
+                    {"memory_steps", std::to_string(last_memory_steps)},
+                    {"windows", std::to_string(windows.size())},
+                });
+            result.output_artifacts.push_back(std::move(events));
+        }
+    }
+    engine::debug::timing_log_scalar("sheetsage2.postprocess_ms", engine::debug::elapsed_ms(post_start, Clock::now()));
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(total_start, Clock::now()));
     return result;
 }
