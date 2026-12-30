@@ -106,9 +106,12 @@ std::unordered_map<std::string, std::string> normalize_request_options(
         contract.request_option_keys.end()) {
         validation_options.erase("audio_chunk_duration_sec");
     }
-    if (contract.metadata.family == "parakeet_tdt" &&
-        contract.request_option_keys.find("vad_speech_recovery") == contract.request_option_keys.end()) {
-        validation_options.erase("vad_speech_recovery");
+    if (contract.metadata.family == "parakeet_tdt") {
+        for (const auto * key : {"vad_speech_recovery", "word_end_strategy"}) {
+            if (contract.request_option_keys.find(key) == contract.request_option_keys.end()) {
+                validation_options.erase(key);
+            }
+        }
     }
     if (const auto value = runtime::find_option(options, {"vad_speech_recovery"})) {
         (void)runtime::parse_bool_option(*value, "vad_speech_recovery");
@@ -337,6 +340,9 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
     if (const auto value = runtime::find_option(request.options, {"keep_language_tags"})) {
         opts.keep_language_tags = runtime::parse_bool_option(*value, "keep_language_tags");
     }
+    if (const auto value = runtime::find_option(request.options, {"word_end_strategy"})) {
+        opts.word_end = parse_word_end_strategy(*value);
+    }
     if (assets_->hotwords) {
         opts.hotwords = assets_->hotwords->prepare(request);
     } else if (request.options.count("hotwords") || request.option_arrays.count("hotwords")) {
@@ -547,6 +553,13 @@ runtime::TaskResult ParakeetTDTOfflineSession::run(const runtime::TaskRequest & 
         auto decoded = decoder_->decode(encoded, decode_options);
         result.text_output = runtime::Transcript{decoded.text, ""};
         result.word_timestamps = std::move(decoded.word_timestamps);
+    }
+    // VAD mode has done this for each chunk.
+    if (decode_options.word_end == ParakeetWordEnd::TokenDuration && chunk_mode != engine::audio::AudioChunkMode::Vad) {
+        separate_words(
+            result.word_timestamps,
+            assets_->config.frontend.hop_length * assets_->config.encoder.subsampling_factor,
+            target_samples);
     }
     // Internal decoding and chunk joins use frontend samples. Public spans use
     // the original request's clock, including after long-form normalization.
@@ -812,7 +825,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
         if (assets_->impl->window_timestamps)
             assets_->impl->window_timestamps(decoded.word_timestamps, original_window_samples);
         // The merge below drops words without a length. The gaps are measured between words, so keep them all.
-        if (recover) {
+        if (item_decode_options.word_end == ParakeetWordEnd::TokenDuration) {
             separate_words(
                 decoded.word_timestamps,
                 samples_per_frame,
@@ -1051,12 +1064,16 @@ ParakeetDecodedText ParakeetTDTStreamingSession::merged_decode() const {
     const int64_t audio_end_frame =
         (received_samples_ + samples_per_frame - 1) /
         samples_per_frame;
-    return decoder_->format_tokens(
+    auto decoded = decoder_->format_tokens(
         token_ids_,
         token_frame_indices_,
         token_durations_,
         streaming_decode_options_,
         audio_end_frame);
+    if (streaming_decode_options_.word_end == ParakeetWordEnd::TokenDuration) {
+        separate_words(decoded.word_timestamps, samples_per_frame, received_samples_);
+    }
+    return decoded;
 }
 
 bool ParakeetTDTStreamingSession::process_center_window(
