@@ -1702,7 +1702,7 @@ audiocpp_add_model(zipvoice
     SOURCES
         src/community_models/zipvoice/session.cpp
         src/community_models/zipvoice/synthesize.cpp
-        src/community_models/zipvoice/emilia_tokenizer.cpp
+        src/community_models/zipvoice/tokenizer.cpp
         src/community_models/zipvoice/weights.cpp
         src/community_models/zipvoice/zipformer.cpp
     INCLUDES

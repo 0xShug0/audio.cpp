@@ -1,17 +1,14 @@
-#include "engine/framework/text/codepoints.h"
 #include "engine/community_models/zipvoice/synthesize.h"
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/modules/vocoders/vocos_vocoder.h"
 
-#include "engine/community_models/zipvoice/emilia_tokenizer.h"
+#include "engine/community_models/zipvoice/tokenizer.h"
 #include "engine/community_models/zipvoice/weights.h"
 #include "engine/community_models/zipvoice/zipformer.h"
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/text/espeak_phonemizer.h"
-#include "engine/framework/text/preparation.h"
 #include "engine/framework/audio/conversion.h"
 
 #include "ggml-alloc.h"
@@ -22,14 +19,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <random>
 #include <thread>
-#include <unordered_map>
 
 namespace engine::models::zipvoice {
 namespace {
@@ -168,10 +163,8 @@ namespace {
 // ---------------------------------------------------------------------------
 // Session/device-owned weights and bounded runtime graph slots
 
-std::unordered_map<std::string, int32_t> load_tokens(const std::filesystem::path & path);
-
 struct LoadedModel {
-    std::string path;
+    std::filesystem::path config_dir;
     ZipVoiceConfig config;
     std::shared_ptr<core::ExecutionContext> execution;
     ZipVoiceWeights weights;
@@ -184,7 +177,7 @@ struct LoadedModel {
         bool operator==(const FmKey & o) const { return t == o.t && b == o.b && guidance == o.guidance; }
     };
     runtime::CacheSlots<FmKey, std::unique_ptr<ZipVoiceZipformerFlowDecoderGraph>> fm_graphs{1};
-    runtime::CacheSlots<std::vector<std::string>, std::unique_ptr<EmiliaTokenizer>> tokenizers{1};
+    std::unique_ptr<ZipVoiceTokenizer> tokenizer;
     std::unique_ptr<modules::VocosVocoder> vocos_graph;
     std::string vocos_path;
 };
@@ -241,17 +234,18 @@ std::shared_ptr<LoadedModel> load_model(
     if (!device.runtime) throw std::invalid_argument("zipvoice: runtime is null");
     auto & state = *device.runtime;
     std::lock_guard<std::mutex> lock(state.mutex);
-    const auto cache_config_dir = std::filesystem::is_directory(path)
+    const auto config_dir = std::filesystem::is_directory(path)
         ? std::filesystem::path(path) : std::filesystem::path(path).parent_path();
-    const std::string key = path + "::" + sidecars.path("model_config", cache_config_dir, "model.json").string() +
-        "::" + sidecars.path("tokens", cache_config_dir, "tokens.txt").string() +
+    const auto config_path = sidecars.path("model_config", config_dir, "model.json");
+    const auto tokens_path = sidecars.path("tokens", config_dir, "tokens.txt");
+    const std::string key = path + "::" + config_path.string() + "::" + tokens_path.string() +
         "::" + std::to_string(static_cast<int>(device.backend_type)) +
         "::" + std::to_string(device.device_index) + "::" + std::to_string(compute_threads(device)) +
         "::" + std::to_string(reinterpret_cast<uintptr_t>(device.execution.get()));
     if (state.model && state.key == key) return state.model;
     state.model.reset();
     auto model = std::make_unique<LoadedModel>();
-    model->path = path;
+    model->config_dir = config_dir;
     namespace fs = std::filesystem;
     const fs::path p(path);
     std::string prefix = "";
@@ -278,20 +272,12 @@ std::shared_ptr<LoadedModel> load_model(
         std::sort(candidates.begin(), candidates.end());
         source = engine::assets::open_tensor_source(candidates.back());
     }
-    const fs::path config_dir = fs::is_directory(p) ? p : p.parent_path();
-    const auto config_path = sidecars.path("model_config", config_dir, "model.json");
     model->config = load_zipvoice_config(config_dir, source.get(), &config_path);
     // vocab size from the embedding itself
     model->config.vocab_size = static_cast<int>(
         source->require_metadata("embed.weight").shape[0]);
-    // pad id from tokens.txt (the "_" entry per the reference tokenizers)
-    {
-        const auto vocab = load_tokens(sidecars.path("tokens", config_dir, "tokens.txt"));
-        const auto it = vocab.find("_");
-        if (it != vocab.end()) {
-            model->config.pad_id = it->second;
-        }
-    }
+    model->tokenizer = std::make_unique<ZipVoiceTokenizer>(tokens_path);
+    if (const auto pad = model->tokenizer->token_id("_")) model->config.pad_id = *pad;
     model->execution = device.execution;
     if (!model->execution) {
         model->execution = std::make_shared<core::ExecutionContext>(
@@ -640,23 +626,6 @@ struct Rng {
     }
 };
 
-// tokens.txt vocab: token -> id (tab separated)
-std::unordered_map<std::string, int32_t> load_tokens(const std::filesystem::path & tokens_path) {
-    std::unordered_map<std::string, int32_t> map;
-    const auto & path = tokens_path;
-    std::ifstream f(path);
-    if (!f) throw std::runtime_error("zipvoice: cannot open " + path.string());
-    std::string line;
-    while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const auto tab = line.find('\t');
-        if (tab == std::string::npos) continue;
-        map.emplace(line.substr(0, tab), std::stoi(line.substr(tab + 1)));
-    }
-    if (map.empty()) throw std::runtime_error("zipvoice: empty tokens.txt");
-    return map;
-}
-
 
 }  // namespace
 
@@ -847,62 +816,21 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
     std::vector<int32_t> tokens = request.token_ids;
     std::vector<int32_t> prompt_tokens = request.prompt_token_ids;
     if (tokens.empty() || prompt_tokens.empty()) {
-        // Keep the dictionary frontend with the session, just like the graphs.
-        // Loading its tables and Jieba dictionary for every chunk is avoidable.
-        // Serialize encoding too: Emilia lazily initializes its phonemizer.
         std::lock_guard<std::mutex> lock(model.mutex);
-        const std::filesystem::path path(model_path);
-        const std::filesystem::path dir =
-            std::filesystem::is_directory(path) ? path : path.parent_path();
-        const auto vocab = load_tokens(sidecars.path("tokens", dir, "tokens.txt"));
-        std::unique_ptr<audio::EspeakPhonemizer> phonemizer;
-        EmiliaTokenizer * emilia = nullptr;
-        if (request.tokenizer == "espeak") {
-            phonemizer = std::make_unique<audio::EspeakPhonemizer>(
-                std::filesystem::path{request.espeak_library_path}, request.espeak_data_path,
-                std::vector<std::string>{request.lang});
-        } else if (request.tokenizer == "emilia") {
-            // Chinese/mixed frontend: needs the baked pypinyin tables (from
-            // the bundle or next to tokens.txt) and an espeak-ng installation
-            // for English segments.
-            EmiliaTokenizer::TablePaths tables;
-            tables.chars = sidecars.path("zh_chars", dir, "zh_chars.tsv");
-            tables.phrases = sidecars.path("zh_phrases", dir, "zh_phrases.tsv");
-            tables.jieba_dict = sidecars.path("zh_jieba_dict", dir, "zh_jieba_dict.txt");
-            tables.hmm_model = sidecars.path("zh_hmm_model", dir, "zh_hmm_model.txt");
-            const std::vector<std::string> key{
-                sidecars.path("tokens", dir, "tokens.txt").string(),
-                tables.chars.string(), tables.phrases.string(),
-                tables.jieba_dict.string(), tables.hmm_model.string(),
-                request.espeak_library_path, request.espeak_data_path, request.lang};
-            if (!model.tokenizers.find(key)) {
-                model.tokenizers.clear();
-                model.tokenizers.put(key, std::make_unique<EmiliaTokenizer>(
-                    tables, vocab, EmiliaTokenizer::EspeakConfig{
-                        request.espeak_library_path, request.espeak_data_path, request.lang}));
-            }
-            emilia = model.tokenizers.find(key)->get();
-        } else if (request.tokenizer != "simple") {
-            throw std::invalid_argument("zipvoice: tokenizer must be espeak, emilia, or simple");
+        ZipVoiceTokenizer::EspeakConfig espeak{request.espeak_library_path, request.espeak_data_path, request.lang};
+        if (request.tokenizer == "emilia") {
+            if (espeak.lang.empty()) espeak.lang = "en-us";
+            const auto & dir = model.config_dir;
+            model.tokenizer->set_mandarin_tables({
+                sidecars.path("zh_chars", dir, "zh_chars.tsv"),
+                sidecars.path("zh_phrases", dir, "zh_phrases.tsv"),
+                sidecars.path("zh_jieba_dict", dir, "zh_jieba_dict.txt"),
+                sidecars.path("zh_hmm_model", dir, "zh_hmm_model.txt")});
         }
-        const auto encode = [&](const std::string & text) {
-            if (emilia) {
-                return emilia->encode(text);
-            }
-            audio::EspeakOptions options;
-            options.punctuation_mode = audio::EspeakPunctuation::RestoreClauseTerminators;
-            const auto phones = phonemizer ? text::normalization::normalize_unicode(
-                phonemizer->phonemize(text, options), text::normalization::UnicodeForm::NFD) : text;
-            std::vector<int32_t> ids;
-            for (const auto & ch : text::split_codepoints(phones)) {
-                if (const auto it = vocab.find(ch); it != vocab.end()) {
-                    ids.push_back(it->second);
-                }
-            }
-            return ids;
-        };
-        if (tokens.empty()) tokens = encode(request.text);
-        if (prompt_tokens.empty()) prompt_tokens = encode(request.ref_text);
+        if (tokens.empty())
+            tokens = model.tokenizer->encode(request.text, request.tokenizer, espeak, request.text_normalization);
+        if (prompt_tokens.empty())
+            prompt_tokens = model.tokenizer->encode(request.ref_text, request.tokenizer, espeak);
     }
 
     // prompt audio -> 24k mono

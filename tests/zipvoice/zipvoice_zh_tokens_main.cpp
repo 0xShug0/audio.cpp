@@ -1,16 +1,15 @@
 // Token-level parity test for the zipvoice Chinese frontend (emilia mode):
-// compares EmiliaTokenizer::encode against reference ids dumped from the
+// compares ZipVoiceTokenizer::encode against reference ids dumped from the
 // upstream tokenizer by tests/zipvoice/zh_reference_ids.py.
 //
 // Usage: zipvoice_zh_tokens <reference_ids.json> <model-dir>
-#include "engine/community_models/zipvoice/emilia_tokenizer.h"
+#include "engine/community_models/zipvoice/tokenizer.h"
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -56,19 +55,6 @@ std::vector<Case> parse_cases(const std::string & json) {
     return cases;
 }
 
-std::unordered_map<std::string, int32_t> load_vocab(const std::filesystem::path & dir) {
-    std::ifstream in(dir / "tokens.txt");
-    if (!in) throw std::runtime_error("cannot open tokens.txt in " + dir.string());
-    std::unordered_map<std::string, int32_t> vocab;
-    std::string line;
-    while (std::getline(in, line)) {
-        const auto tab = line.find('\t');
-        if (tab == std::string::npos) continue;
-        vocab.emplace(line.substr(0, tab), std::stoi(line.substr(tab + 1)));
-    }
-    return vocab;
-}
-
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -78,15 +64,13 @@ int main(int argc, char ** argv) {
     }
     using namespace engine::models::zipvoice;
     const std::filesystem::path model_dir = argv[2];
-    const auto vocab = load_vocab(model_dir);
-    EmiliaTokenizer tokenizer(
-        EmiliaTokenizer::TablePaths::from_model_dir(model_dir), vocab,
-        EmiliaTokenizer::EspeakConfig{});
+    ZipVoiceTokenizer tokenizer(model_dir / "tokens.txt");
+    tokenizer.set_mandarin_tables(ZipVoiceTokenizer::TablePaths::from_model_dir(model_dir));
 
     const auto cases = parse_cases(slurp(argv[1]));
     int failures = 0;
     for (const auto & c : cases) {
-        const auto got = tokenizer.encode(c.text);
+        const auto got = tokenizer.encode(c.text, "emilia", {});
         bool ok = got.size() == c.ids.size();
         for (size_t i = 0; ok && i < got.size(); ++i) ok = got[i] == c.ids[i];
         if (!ok) {

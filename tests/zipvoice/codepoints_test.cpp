@@ -1,4 +1,4 @@
-#include "engine/community_models/zipvoice/emilia_tokenizer.h"
+#include "engine/community_models/zipvoice/tokenizer.h"
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/espeak_phonemizer.h"
@@ -6,7 +6,6 @@
 #include "../unittests/test_assert.h"
 #include "engine/framework/text/pronunciation/jieba_segmenter.h"
 
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -16,19 +15,12 @@ int main(int argc, char ** argv) {
             "usage: zipvoice_codepoints_test MODEL_GGUF --log");
         auto resources = engine::model_spec::load_resource_bundle_for_family(argv[1], "zipvoice");
         using namespace engine::models::zipvoice;
-        const EmiliaTokenizer::TablePaths tables{
+        const ZipVoiceTokenizer::TablePaths tables{
             resources.require_file("zh_chars"), resources.require_file("zh_phrases"),
             resources.require_file("zh_jieba_dict"),
             resources.require_file("zh_hmm_model")};
-        std::unordered_map<std::string, int32_t> vocab;
-        std::ifstream in(resources.require_file("tokens"));
-        engine::test::require(static_cast<bool>(in), "tokens file must open");
-        std::string line;
-        while (std::getline(in, line)) {
-            const auto tab = line.find('\t');
-            if (tab != std::string::npos) vocab.emplace(line.substr(0, tab), std::stoi(line.substr(tab + 1)));
-        }
-        EmiliaTokenizer tokenizer(tables, vocab, {});
+        ZipVoiceTokenizer tokenizer(resources.require_file("tokens"));
+        tokenizer.set_mandarin_tables(tables);
         engine::audio::EspeakPhonemizer english({}, {}, {"en-us"});
         engine::audio::EspeakOptions options;
         options.punctuation_mode = engine::audio::EspeakPunctuation::RestoreClauseTerminators;
@@ -50,8 +42,10 @@ int main(int argc, char ** argv) {
                 english.phonemize(input, options), engine::text::normalization::UnicodeForm::NFD);
             engine::test::require(phones == ipa, "Clause punctuation IPA mismatch for " + input);
             std::vector<int32_t> expected;
-            for (const auto & phone : engine::text::split_codepoints(ipa)) expected.push_back(vocab.at(phone));
-            engine::test::require(tokenizer.encode(input) == expected, "ZipVoice clause mismatch for " + input);
+            for (const auto & phone : engine::text::split_codepoints(ipa)) expected.push_back(tokenizer.token_id(phone).value());
+            engine::test::require(tokenizer.encode(ipa, "simple", {}) == expected, "Simple token mismatch for " + input);
+            engine::test::require(tokenizer.encode(input, "espeak", {}) == expected, "eSpeak token mismatch for " + input);
+            engine::test::require(tokenizer.encode(input, "emilia", {}) == expected, "ZipVoice clause mismatch for " + input);
         }
         // Upstream ZipVoice 2f7326f, pypinyin 0.55.0, Distill tokens.txt.
         for (const auto & [input, expected] : std::vector<std::pair<std::string, std::vector<int32_t>>>{
@@ -67,7 +61,7 @@ int main(int argc, char ** argv) {
                  {276,347,208,218,189,271,159,271,159,298,306,270,347,352,255,8,270,240,268,246,353,219,352,227,355,172,270,350,10}},
                 {"不对，不要，不是，不行，一天，一起，一定。",
                  {184,306,187,334,8,184,304,353,182,8,184,304,301,222,8,184,306,352,255,8,353,222,302,229,8,353,222,298,221,8,353,220,187,257,10}}}) {
-            engine::test::require(tokenizer.encode(input) == expected, "Emilia token mismatch for " + input);
+            engine::test::require(tokenizer.encode(input, "emilia", {}) == expected, "Emilia token mismatch for " + input);
         }
         engine::text::JiebaSegmenter segmenter(tables.jieba_dict, tables.hmm_model);
         engine::test::require(segmenter.contains_word("长江") && segmenter.contains_word("大桥") &&
@@ -89,8 +83,8 @@ int main(int argc, char ** argv) {
             std::cout << "case=" << i << " words=";
             for (const auto & word : words) { joined += word; std::cout << '[' << word << ']'; }
             engine::test::require(joined == cases[i], "segmentation must preserve all input bytes");
-            const auto ids = tokenizer.encode(cases[i]);
-            engine::test::require(ids == tokenizer.encode(cases[i]), "reused tokenizer must return identical IDs");
+            const auto ids = tokenizer.encode(cases[i], "emilia", {});
+            engine::test::require(ids == tokenizer.encode(cases[i], "emilia", {}), "reused tokenizer must return identical IDs");
             std::cout << " ids=";
             for (const auto id : ids) std::cout << id << ',';
             std::cout << '\n';
@@ -100,7 +94,7 @@ int main(int argc, char ** argv) {
             int rejected = 0;
             try { (void)segmenter.cut(invalid); }
             catch (const std::invalid_argument &) { ++rejected; }
-            try { (void)tokenizer.encode(invalid); }
+            try { (void)tokenizer.encode(invalid, "emilia", {}); }
             catch (const std::invalid_argument &) { ++rejected; }
             engine::test::require(rejected == 2, "Jieba and Emilia must reject malformed UTF-8 explicitly");
         }
