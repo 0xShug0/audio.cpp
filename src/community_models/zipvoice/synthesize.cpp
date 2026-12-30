@@ -885,9 +885,9 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
         } else if (request.tokenizer != "simple") {
             throw std::invalid_argument("zipvoice: tokenizer must be espeak, emilia, or simple");
         }
-        const auto encode = [&](const std::string & text) {
+        const auto encode = [&](const std::string & text, bool text_normalization) {
             if (emilia) {
-                return emilia->encode(text);
+                return emilia->encode(text, text_normalization);
             }
             audio::EspeakOptions options;
             options.punctuation_mode = audio::EspeakPunctuation::RestoreClauseTerminators;
@@ -901,8 +901,8 @@ ZipVoiceSynthesisResult zipvoice_synthesize(
             }
             return ids;
         };
-        if (tokens.empty()) tokens = encode(request.text);
-        if (prompt_tokens.empty()) prompt_tokens = encode(request.ref_text);
+        if (tokens.empty()) tokens = encode(request.text, request.text_normalization);
+        if (prompt_tokens.empty()) prompt_tokens = encode(request.ref_text, false);
     }
 
     // prompt audio -> 24k mono

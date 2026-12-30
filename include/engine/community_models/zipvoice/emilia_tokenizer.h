@@ -58,7 +58,7 @@ public:
                     const EspeakConfig & espeak);
     ~EmiliaTokenizer();  // out-of-line: owns an incomplete-type unique_ptr
 
-    std::vector<int32_t> encode(const std::string & text) const;
+    std::vector<int32_t> encode(const std::string & text, bool text_normalization = false) const;
 
 private:
     std::unordered_map<std::string, int32_t> vocab_;

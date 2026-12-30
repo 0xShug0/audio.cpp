@@ -1,7 +1,7 @@
 #include "engine/models/supertonic/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/TN/frontend.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
@@ -66,10 +66,22 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     static constexpr std::pair<const char *, const char *> replacements[] = {
         {"–", "-"}, {"—", "-"}, {"_", " "}, {"`", "'"},
         {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "}, {"←", " "},
-        {"©", ""}, {"\\", ""}, {"@", " at "}, {"e.g.,", "for example, "}, {"i.e.,", "that is, "},
-        {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"}, {" '", "'"},
+        {"©", ""}, {"\\", ""},
     };
     for (const auto & [from, to] : replacements)
+        result = engine::text::replace_all(std::move(result), from, to);
+    // The multilingual checkpoint reads digits directly. Only these expressions
+    // are verbalized by the original frontend, independent of the language tag.
+    static const prep::Frontend expressions(prep::Language{"und", {
+        {prep::Regex, 1, "@", " at "},
+        {prep::Regex, 1, R"(e\.g\.,)", "for example, "},
+        {prep::Regex, 1, R"(i\.e\.,)", "that is, "},
+    }});
+    if (result.find_first_of("@,") != std::string::npos) result = expressions.normalize(result);
+    static constexpr std::pair<const char *, const char *> spacing[] = {
+        {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"}, {" '", "'"},
+    };
+    for (const auto & [from, to] : spacing)
         result = engine::text::replace_all(std::move(result), from, to);
     result.erase(std::unique(result.begin(), result.end(), [](char a, char b) {
         return a == b && (a == '"' || a == '\'');

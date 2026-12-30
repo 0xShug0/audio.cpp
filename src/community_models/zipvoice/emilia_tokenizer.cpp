@@ -1,7 +1,7 @@
 #include "engine/community_models/zipvoice/emilia_tokenizer.h"
 
 #include "engine/framework/text/espeak_phonemizer.h"
-#include "engine/framework/text/preparation.h"
+#include "engine/framework/text/TN/languages.h"
 #include "engine/framework/text/codepoints.h"
 #include "engine/framework/text/chinese_normalization.h"
 #include "engine/framework/text/pronunciation/mandarin_pinyin.h"
@@ -14,6 +14,21 @@
 
 namespace engine::models::zipvoice {
 namespace {
+
+std::string normalize_english(const std::string & text) {
+    namespace tn = text::normalization;
+    static const tn::Frontend english([] {
+        tn::EnglishOptions options;
+        options.numbers.fractions = tn::FractionReading::CommonDenominator;
+        options.abbreviations.emplace_back("btw", "by the way");
+        options.abbreviations.emplace_back("etc", "et cetera");
+        options.units = {{"%", "percent", "percent"}};
+        options.compounds = tn::NumericCompounds::SplitPunctuation;
+        options.case_sensitive_abbreviations.clear();
+        return tn::english(std::move(options));
+    }());
+    return english.normalize(text);
+}
 
 // Reference EmiliaTokenizer checks U+4E00..U+9FA5, not the full Han script.
 constexpr text::CodepointRange kHan{0x4E00, 0x9FA5};
@@ -74,7 +89,7 @@ EmiliaTokenizer::EmiliaTokenizer(
 
 EmiliaTokenizer::~EmiliaTokenizer() = default;
 
-std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const {
+std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text, bool text_normalization) const {
     std::vector<int32_t> ids;
     const auto emit = [&](const std::string & phone) {
         if (const auto it = vocab_.find(phone); it != vocab_.end()) ids.push_back(it->second);
@@ -124,7 +139,7 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
     }
     if (start < raw_text.size()) parts.push_back({raw_text.substr(start), lang});
 
-    for (const auto & part : parts) {
+    for (auto & part : parts) {
         if (part.lang == 'b') {
             if (part.text.front() == '[') emit(part.text);
             else {
@@ -143,6 +158,7 @@ std::vector<int32_t> EmiliaTokenizer::encode(const std::string & raw_text) const
                     std::filesystem::path{espeak_.data_path},
                     std::vector<std::string>{espeak_.lang.empty() ? "en-us" : espeak_.lang});
             }
+            if (text_normalization) part.text = normalize_english(part.text);
             audio::EspeakOptions options;
             options.punctuation_mode = audio::EspeakPunctuation::RestoreClauseTerminators;
             const auto phones = text::normalization::normalize_unicode(

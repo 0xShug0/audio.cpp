@@ -46,6 +46,14 @@ int main() try {
         InflectV2Frontend::normalize("  “Hello”\u00a0\tworld ! "),
         std::string("\"Hello\" world!"), "quotes and Unicode whitespace");
 
+    for (const std::string input : {"I saved the songs as MP3s.", "I have a B2B meeting.", "Book seats 12A and 12B."}) {
+        engine::test::require_eq(InflectV2Frontend::normalize(input), input, "alphanumeric identifiers");
+    }
+    engine::test::require_eq(
+        InflectV2Frontend::normalize("USD99, 10kg, 2 A and 2 B."),
+        std::string("USD99, 10kg, two A and two B."),
+        "units and identifiers remain literal");
+
     const std::string phoneme_golden =
         std::string("h") + "\xC9\x99" + "l" + "\xCB\x88" + "o" +
         "\xCA\x8A" + ".";
