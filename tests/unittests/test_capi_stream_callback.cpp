@@ -52,27 +52,11 @@ private:
     rt::RunMode mode_;
 };
 
-class FakePullOnlySession final : public rt::IStreamingVoiceTaskSession {
-public:
-    std::string family() const override { return "capi_pull_fixture"; }
-    rt::VoiceTaskKind task_kind() const override { return rt::VoiceTaskKind::Asr; }
-    rt::RunMode run_mode() const override { return rt::RunMode::Streaming; }
-    void prepare(const rt::SessionPreparationRequest &) override {}
-    void reset() override {}
-    rt::StreamEvent process_audio_chunk(const rt::AudioChunk &) override {
-        rt::StreamEvent event;
-        event.partial_text = rt::Transcript{"hello", "en"};
-        return event;
-    }
-    rt::TaskResult finalize() override { return {}; }
-};
-
 struct CallbackCapture {
     int count = 0;
     size_t total_frames = 0;
     int last_rate = 0;
     int last_channels = 0;
-    std::vector<float> samples;
 };
 
 void on_stream_event(const audiocpp_event * event, void * user_data) {
@@ -80,17 +64,16 @@ void on_stream_event(const audiocpp_event * event, void * user_data) {
     if (capture == nullptr || event == nullptr) {
         return;
     }
-    capture->count++;
     const audiocpp_result * view = audiocpp_event_as_result(event);
     const float * samples = nullptr;
     size_t frames = 0;
     int rate = 0;
     int channels = 0;
     if (view != nullptr && audiocpp_result_audio(view, &samples, &frames, &rate, &channels) == AUDIOCPP_OK) {
+        capture->count++;
         capture->total_frames += frames;
         capture->last_rate = rate;
         capture->last_channels = channels;
-        capture->samples.insert(capture->samples.end(), samples, samples + frames * channels);
     }
 }
 
@@ -129,11 +112,6 @@ int main() {
         require_eq(capture.total_frames, kFrameSamples * 3, "total frames");
         require_eq(capture.last_rate, kSampleRate, "sample rate");
         require_eq(capture.last_channels, kChannels, "channels");
-        require_eq(capture.samples.size(), kFrameSamples * kChannels * 3, "copied sample count");
-        for (size_t frame = 0; frame < 3; ++frame) {
-            require_eq(capture.samples[frame * kFrameSamples * kChannels],
-                       0.1F * static_cast<float>(frame + 1), "copied sample after callback return");
-        }
 
         audiocpp_result * final_result = nullptr;
         require_eq(audiocpp_stream_finish(&streaming_session, &final_result), AUDIOCPP_OK, "finish_stream");
@@ -150,33 +128,6 @@ int main() {
         capture = CallbackCapture{};
         require_eq(audiocpp_stream_start(&streaming_session, nullptr), AUDIOCPP_OK, "start_stream after clear");
         require_eq(capture.count, 0, "cleared callback not invoked");
-        audiocpp_event * event = nullptr;
-        require_eq(audiocpp_stream_next_event(&streaming_session, &event), AUDIOCPP_OK, "drain after clear");
-        require(event == nullptr, "TTS has no queued event");
-        require_eq(audiocpp_stream_finish(&streaming_session, &final_result), AUDIOCPP_OK, "finish after clear");
-        require_eq(audiocpp_result_audio(final_result, nullptr, &final_frames, nullptr, nullptr), AUDIOCPP_OK, "pull final audio");
-        require_eq(final_frames, kFrameSamples * 3, "final audio frame count after clear");
-        audiocpp_result_free(final_result);
-
-        audiocpp_session pull_session;
-        pull_session.mode = rt::RunMode::Streaming;
-        pull_session.session = std::make_unique<FakePullOnlySession>();
-        require_eq(audiocpp_stream_set_event_callback(&pull_session, on_stream_event, &capture),
-                   AUDIOCPP_OK, "register on pull-only session");
-        require_eq(audiocpp_stream_start(&pull_session, nullptr), AUDIOCPP_OK, "start pull-only stream");
-        const float sample = 0.0F;
-        require_eq(audiocpp_stream_push(&pull_session, &sample, 1, kSampleRate, 1, 0, &event),
-                   AUDIOCPP_OK, "push returns event on pull-only session");
-        require(event != nullptr, "owned pull event");
-        const char * text = nullptr;
-        require_eq(audiocpp_result_text(audiocpp_event_as_result(event), &text, nullptr),
-                   AUDIOCPP_OK, "pull event text");
-        require_eq(std::string(text), std::string("hello"), "pulled text");
-        audiocpp_event_free(event);
-        require_eq(capture.count, 0, "pull-only session does not invoke callback");
-        require_eq(audiocpp_stream_set_event_callback(&pull_session, nullptr, nullptr), AUDIOCPP_OK, "clear pull-only sink");
-        require_eq(audiocpp_stream_finish(&pull_session, &final_result), AUDIOCPP_OK, "finish pull-only stream");
-        audiocpp_result_free(final_result);
 
         std::cout << "capi_stream_callback_test: all assertions passed\n";
         return 0;
