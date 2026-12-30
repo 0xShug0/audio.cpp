@@ -657,7 +657,10 @@ runtime::TaskResult VibeVoiceASRSession::run(const runtime::TaskRequest & reques
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("VibeVoice-ASR offline run called on non-offline session");
     }
-    return (this->*assets_->impl->run)(request);
+    const auto wall_start = Clock::now();
+    auto result = (this->*assets_->impl->run)(request);
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+    return result;
 }
 
 runtime::TaskResult VibeVoiceASRSession::run_offline_request(const runtime::TaskRequest & request) {
@@ -1236,7 +1239,6 @@ runtime::StreamEvent VibeVoiceASRSession::process_streaming_model_normalized_chu
 
 runtime::TaskResult VibeVoiceASRSession::run_streaming_model(const runtime::TaskRequest & task_request) {
     const auto request = make_request(task_request);
-    const auto wall_start = Clock::now();
     const auto frontend_start = Clock::now();
     const auto audio = frontend_.normalize(request.audio);
     const auto chunks = streaming_audio_chunk_plan(audio);
@@ -1274,7 +1276,6 @@ runtime::TaskResult VibeVoiceASRSession::run_streaming_model(const runtime::Task
     streaming_audio_buffer_ = runtime::AudioBuffer{};
     debug::timing_log_scalar("vibevoice_asr_streaming.frontend_ms", engine::debug::elapsed_ms(frontend_start, frontend_end));
     debug::timing_log_scalar("vibevoice_asr_streaming.decode_ms", engine::debug::elapsed_ms(decoder_start, decoder_end));
-    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
     debug::trace_log_scalar("vibevoice_asr_streaming.chunks", chunks.size());
     return result;
 }
@@ -1345,7 +1346,9 @@ runtime::TaskResult VibeVoiceASRSession::run_single(const VibeVoiceASRRequest & 
     debug::timing_log_scalar("vibevoice_asr.prompt_ms", engine::debug::elapsed_ms(prompt_start, prompt_end));
     debug::timing_log_scalar("vibevoice_asr.text_decoder_ms", engine::debug::elapsed_ms(decoder_start, decoder_end));
     debug::timing_log_scalar("vibevoice_asr.postprocess_ms", engine::debug::elapsed_ms(post_start, post_end));
-    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    if (task_.mode == runtime::RunMode::Streaming) {
+        debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    }
     debug::trace_log_scalar("vibevoice_asr.prompt_tokens", prompt.input_ids.size());
     debug::trace_log_scalar("vibevoice_asr.speech_tokens", speech.frames);
     return result;

@@ -53,6 +53,7 @@ private:
 
     HiggsAudioSTTRequest make_request(const runtime::TaskRequest & request) const;
     std::vector<AudioChunkPlan> audio_chunk_plan(const runtime::TaskRequest & request) const;
+    runtime::TaskResult run_offline_request(const runtime::TaskRequest & request);
     runtime::TaskResult run_single(const HiggsAudioSTTRequest & request);
 
     runtime::TaskSpec task_;

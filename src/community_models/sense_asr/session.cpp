@@ -308,6 +308,13 @@ void SenseAsrSession::prepare(
 }
 
 runtime::TaskResult SenseAsrSession::run(const runtime::TaskRequest &request) {
+  const auto wall_start = Clock::now();
+  auto result = run_offline_request(request);
+  debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+  return result;
+}
+
+runtime::TaskResult SenseAsrSession::run_offline_request(const runtime::TaskRequest &request) {
   require_prepared("SenseVoice run()");
   if (task_.mode != runtime::RunMode::Offline) {
     throw std::runtime_error("SenseVoice run() requires an offline session");
@@ -602,7 +609,9 @@ runtime::TaskResult SenseAsrSession::run_single(const AsrRequest &request) {
                            debug::elapsed_ms(encoder_start, encoder_end));
   debug::timing_log_scalar("sense_asr.decode_ms",
                            debug::elapsed_ms(decode_start, decode_end));
-  debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+  if (task_.mode == runtime::RunMode::Streaming) {
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+  }
   debug::trace_log_scalar("sense_asr.audio_input_frames",
                           audio_frame_count(request.audio));
   debug::trace_log_scalar("sense_asr.frontend_frames", features.frames);
