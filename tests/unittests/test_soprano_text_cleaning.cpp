@@ -36,6 +36,12 @@ const std::vector<Case> & reference_cases() {
         {"This is a state-of-the-art model.",
          "this is a state-of-the-art model.", "hyphenated words"},
         // Numbers.
+        {"1,200th", "twelve hundredth.", "grouped ordinal"},
+        {"12/2/2", "twelve over two over two.", "successive divisions"},
+        {"1,200K subscribers", "twelve hundred thousand subscribers.", "grouped thousands"},
+        {"1,200M dollars", "twelve hundred million dollars.", "grouped millions"},
+        {"1,200B", "twelve hundred billion.", "grouped billions"},
+        {"1,200t", "twelve hundred trillion.", "lowercase grouped scale"},
         {"1.5 million dollars.", "one point five million dollars.", "decimal"},
         {"I have 3 apples, 12 oranges, and 1990 memories.",
          "i have three apples, twelve oranges, and nineteen ninety memories.",

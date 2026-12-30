@@ -1,7 +1,7 @@
 #include "engine/models/supertonic/tokenizer_text.h"
 #include "engine/framework/text/codepoints.h"
 
-#include "engine/framework/text/TN/frontend.h"
+#include "engine/framework/text/TN/rules.h"
 #include "engine/framework/text/text_normalization.h"
 
 #include <algorithm>
@@ -62,26 +62,15 @@ std::string SupertonicTextTokenizer::preprocess(const std::string & text, const 
     const auto prepared = prep::prepare_text(text, {prep::UnicodeForm::NFKD, prep::Whitespace::Preserve,
                                                      prep::LetterCase::Preserve, prep::Quotes::Ascii});
     auto result = text::utf32_to_utf8(text::filter_codepoints(prepared, kExcludedRanges, text::CodepointFilter::Exclude));
-    // The tokenizer's symbol and expression substitutions can introduce spaces.
-    static constexpr std::pair<const char *, const char *> replacements[] = {
+    // Apply literal substitutions in order. Expressions can occur inside words,
+    // and the spacing rules consume spaces introduced by earlier replacements.
+    static const prep::Lexicon replacements = {
         {"–", "-"}, {"—", "-"}, {"_", " "}, {"`", "'"},
         {"[", " "}, {"]", " "}, {"|", " "}, {"/", " "}, {"#", " "}, {"→", " "}, {"←", " "},
-        {"©", ""}, {"\\", ""},
-    };
-    for (const auto & [from, to] : replacements)
-        result = engine::text::replace_all(std::move(result), from, to);
-    // The multilingual checkpoint reads digits directly. Only these expressions
-    // are verbalized by the original frontend, independent of the language tag.
-    static const prep::Frontend expressions(prep::Language{"und", {
-        {prep::Regex, 1, "@", " at "},
-        {prep::Regex, 1, R"(e\.g\.,)", "for example, "},
-        {prep::Regex, 1, R"(i\.e\.,)", "that is, "},
-    }});
-    if (result.find_first_of("@,") != std::string::npos) result = expressions.normalize(result);
-    static constexpr std::pair<const char *, const char *> spacing[] = {
+        {"©", ""}, {"\\", ""}, {"@", " at "}, {"e.g.,", "for example, "}, {"i.e.,", "that is, "},
         {" ,", ","}, {" .", "."}, {" !", "!"}, {" ?", "?"}, {" ;", ";"}, {" :", ":"}, {" '", "'"},
     };
-    for (const auto & [from, to] : spacing)
+    for (const auto & [from, to] : replacements)
         result = engine::text::replace_all(std::move(result), from, to);
     result.erase(std::unique(result.begin(), result.end(), [](char a, char b) {
         return a == b && (a == '"' || a == '\'');

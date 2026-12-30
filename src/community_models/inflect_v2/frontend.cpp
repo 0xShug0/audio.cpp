@@ -7,7 +7,6 @@
 #include "engine/framework/text/text_normalization.h"
 
 #include "engine/framework/text/TN/languages.h"
-#include "engine/framework/text/TN/text_rules.h"
 
 #include <algorithm>
 #include <cctype>
@@ -68,6 +67,7 @@ prep::Language english_rules() {
     options.numeric_classes = std::vector<prep::NumericClass>{};
     options.years = prep::EnglishYearReading::Cardinal;
     options.time_patterns = {
+        {{{"notation", "clock"}, {"second", ""}, {"minute", "0"}, {"meridiem", ""}}, "{hour_words} o clock"},
         {{{"notation", "clock"}, {"second", ""}, {"minute", "0"}}, "{hour_words} o clock {meridiem_words}"},
         {{}, "{default}"},
     };
@@ -75,12 +75,8 @@ prep::Language english_rules() {
         {{{"year", "[1-9][0-9]*"}}, "{month_name} {day_words} {year_words}"},
         {{}, "{default}"},
     };
-    options.abbreviations = {
-        {"Dr.", "doctor"}, {"Mr.", "mister"}, {"Mrs.", "missus"}, {"Ms.", "miss"},
-        {"Prof.", "professor"}, {"St.", "saint"}, {"vs.", "versus"}, {"etc.", "et cetera"},
-        {"e.g.", "for example"}, {"i.e.", "that is"}, {"PyTorch", "pie torch"},
-    };
-    options.case_sensitive_abbreviations = {"PyTorch"};
+    options.abbreviations.clear();
+    options.case_sensitive_abbreviations.clear();
     auto language = prep::english(std::move(options));
     // Inflect recognizes complete words. Attached letters are part of the
     // identifier except for ordinals and explicit model vocabulary.
@@ -97,7 +93,7 @@ prep::Language english_rules() {
                 if (!prep::valid_date(date.year, date.month, date.day)) return std::nullopt;
                 return date;
             }},
-        {prep::Regex, 70, R"(\b([0-9]{1,2})(?::([0-9]{2})\s*(?:([AaPp])\.?\s*[Mm]\.?)?|\s*([AaPp])\.?\s*[Mm]\.?)\b)",
+        {prep::Regex, 70, R"(\b([0-9]{1,2})(?::([0-9]{2})(?:\s*([AaPp])\.?\s*[Mm]\.?)?|\s*([AaPp])\.?\s*[Mm]\.?)\b)",
             [](const std::cmatch & m, const prep::Context &) -> prep::Value {
                 auto period = io::lowercase_ascii(m[3].str() + m[4].str());
                 if (!period.empty()) period += 'm';
@@ -108,21 +104,13 @@ prep::Language english_rules() {
             [](const std::cmatch & m, const prep::Context &) -> prep::Value {
                 return prep::Telephone{{m[1].str(), m[2].str()}};
             }},
-        {prep::Literal, 110, "RTX 3060", "ar tee ex thirty sixty"},
-        {prep::Literal, 110, "RTX 3090", "ar tee ex thirty ninety"},
-        {prep::Literal, 110, "RTX 4090", "ar tee ex forty ninety"},
-        {prep::Literal, 110, "RTX 5080", "ar tee ex fifty eighty"},
-        {prep::Literal, 110, "RTX 5090", "ar tee ex fifty ninety"},
-        {prep::Literal, 110, "SQLite", "ess cue lite"},
-        {prep::Literal, 110, "USB-C", "you ess bee see"},
-        {prep::Literal, 110, "Qwen3", "Qwen three"},
     });
     return language;
 }
 
 prep::Language number_rules(prep::Verbalizer verbalize) {
     // Match only the original standalone number forms, including inside URLs.
-    prep::Language language{"en", {
+    return prep::Language{"en", {
         {prep::Regex, 40, R"(\b[0-9]+(?:\.[0-9]+){2,}\b)",
             [](const std::cmatch & m, const prep::Context &) -> prep::Value {
                 prep::Version version;
@@ -155,10 +143,6 @@ prep::Language number_rules(prep::Verbalizer verbalize) {
                 return prep::Number{digits, "", false, identifier ? prep::NumberReading::Digits : prep::NumberReading::Cardinal};
             }},
     }, std::move(verbalize)};
-    prep::Lexicon alphabet;
-    for (const auto & [letter, name] : letter_names()) alphabet.emplace_back(std::string(1, letter), name);
-    language.add_rules({prep::uppercase_spelling_rule("acronyms", 50, std::move(alphabet))});
-    return language;
 }
 
 const std::unordered_map<uint32_t, int32_t> & symbol_ids() {
@@ -211,19 +195,40 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
     text = prep::prepare_text(text, {prep::UnicodeForm::Preserve, prep::Whitespace::Collapse,
                                      prep::LetterCase::Preserve, prep::Quotes::Ascii});
 
-    static const std::regex initials("\\b(?:[A-Z]\\.){2,}");
-    text = regex_transform(text, initials, [](const std::smatch & match) {
-        std::string out;
-        for (const char ch : match.str()) {
-            if (text::ascii_upper.contains(ch)) {
-                if (!out.empty()) {
-                    out.push_back(' ');
-                }
-                out.push_back(ch);
-            }
-        }
-        return out;
-    });
+    static const prep::Frontend vocabulary(prep::Language{"en", {
+        {prep::Literal, 110, "PyTorch", "pie torch"},
+        {prep::Literal, 110, "RTX 3060", "ar tee ex thirty sixty"},
+        {prep::Literal, 110, "RTX 3090", "ar tee ex thirty ninety"},
+        {prep::Literal, 110, "RTX 4090", "ar tee ex forty ninety"},
+        {prep::Literal, 110, "RTX 5080", "ar tee ex fifty eighty"},
+        {prep::Literal, 110, "RTX 5090", "ar tee ex fifty ninety"},
+        {prep::Literal, 110, "SQLite", "ess cue lite"},
+        {prep::Literal, 110, "USB-C", "you ess bee see"},
+        {prep::Literal, 110, "Qwen3", "Qwen three"},
+    }});
+    text = vocabulary.normalize(text);
+
+    // Inflect requires only a leading word boundary, even before an attached name.
+    if (text.find('.') != text.npos) {
+        static const std::regex abbreviation(
+            R"(\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e)\.)", std::regex::icase);
+        static const std::unordered_map<std::string, std::string> readings = {
+            {"dr.", "doctor"}, {"mr.", "mister"}, {"mrs.", "missus"}, {"ms.", "miss"},
+            {"prof.", "professor"}, {"st.", "saint"}, {"vs.", "versus"}, {"etc.", "et cetera"},
+            {"e.g.", "for example"}, {"i.e.", "that is"},
+        };
+        text = regex_transform(text, abbreviation, [](const std::smatch & match) {
+            return readings.at(io::lowercase_ascii(match.str()));
+        });
+        static const std::regex initials(R"(\b(?:[A-Z]\.){2,})");
+        text = regex_transform(text, initials, [](const std::smatch & match) {
+            auto letters = match.str();
+            letters.pop_back();
+            std::replace(letters.begin(), letters.end(), '.', ' ');
+            return letters;
+        });
+    }
+
     static const std::regex labeled(
         R"(\b(apartment|apt\.?|suite|unit|room|flight|extension|order|invoice|locker|aisle|gate)\s+([A-Za-z]?)([0-9]{1,4})([A-Za-z]?)\b)",
         std::regex::icase);
@@ -243,9 +248,20 @@ std::string InflectV2Frontend::normalize(const std::string & input) {
     });
     static const auto english = english_rules();
     static const prep::Frontend frontend(english);
-    static const prep::Frontend numbers(number_rules(english.verbalize), {prep::RuleSelection::IncludeHeuristics, {}});
+    static const prep::Frontend numbers(number_rules(english.verbalize));
     text = frontend.normalize(text);
     text = numbers.normalize(text);
+
+    // Original ASCII boundaries also separate acronyms adjacent to non-Latin text.
+    static const std::regex acronym(R"(\b[A-Z]{2,}\b)");
+    text = regex_transform(text, acronym, [](const std::smatch & match) {
+        std::string out;
+        for (char letter : match.str()) {
+            if (!out.empty()) out += ' ';
+            out += letter_names().at(letter);
+        }
+        return out;
+    });
     static const std::regex repeated_commas(",(?:\\s*,)+");
     text = std::regex_replace(text, repeated_commas, ",");
     static const std::regex comma_before_end(",\\s*([.!?])");

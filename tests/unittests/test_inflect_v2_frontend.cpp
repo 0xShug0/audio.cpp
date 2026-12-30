@@ -16,6 +16,18 @@ int main() try {
     using engine::modules::apply_vits_edge_fade;
 
     engine::test::require_eq(
+        InflectV2Frontend::normalize("10:00-11:00 and 12:30 E.G., today."),
+        std::string("ten o clock-eleven o clock and twelve thirty for example, today."),
+        "clock separators and following abbreviation");
+    engine::test::require_eq(
+        InflectV2Frontend::normalize("Bring fruit, E.G., apples. I.E., we can leave."),
+        std::string("Bring fruit, for example, apples. that is, we can leave."),
+        "dotted abbreviations before initialisms");
+    engine::test::require_eq(
+        InflectV2Frontend::normalize("The U.S. team meets at 5 P.M. today."),
+        std::string("The U S team meets at five p m today."),
+        "initialisms before time normalization");
+    engine::test::require_eq(
         InflectV2Frontend::normalize("When the train arrived... everyone on the platform began to cheer."),
         std::string("When the train arrived. . . everyone on the platform began to cheer."),
         "Inflect inserts a space after each adjacent punctuation mark");

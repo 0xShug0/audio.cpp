@@ -114,6 +114,9 @@ std::string normalize_numbers(const std::string & input) {
         {tn::Regex, 20, R"(\b([0-9]+)[mM]\b)", "$1 million"},
         {tn::Regex, 20, R"(\b([0-9]+)[bB]\b)", "$1 billion"},
         {tn::Regex, 20, R"(\b([0-9]+)[tT]\b)", "$1 trillion"},
+    }});
+    // Scale suffixes must see the original word boundaries before comma removal.
+    static const tn::Frontend grouping(tn::Language{"en", {
         {tn::Regex, 10, R"([0-9][0-9,]*,[0-9]+)",
             [](const std::cmatch & m, const tn::Context &) -> tn::Value {
                 auto digits = m.str();
@@ -121,8 +124,10 @@ std::string normalize_numbers(const std::string & input) {
                 return tn::Expansion{digits};
             }},
     }});
-    static const tn::Frontend structured(tn::Language{"en", {
+    static const tn::Frontend dates(tn::Language{"en", {
         {tn::Regex, 50, R"((^|[^/])(\d\d?)[/-](\d\d?)[/-](\d\d(?:\d\d)?)($|[^/]))", "$1$2 dash $3 dash $4$5"},
+    }});
+    static const tn::Frontend phones(tn::Language{"en", {
         {tn::Regex, 40, R"(\(?(\d{3})\)?[-.\s](\d{3})[-.\s]?(\d{4}))",
             [](const std::cmatch & m, const tn::Context &) -> tn::Value {
                 std::string grouped;
@@ -135,10 +140,14 @@ std::string normalize_numbers(const std::string & input) {
                 }
                 return tn::Expansion{grouped};
             }},
+    }});
+    static const tn::Frontend times(tn::Language{"en", {
         {tn::Regex, 30, R"(\d\d?:\d\d(?::\d\d)?)",
             [](const std::cmatch & m, const tn::Context &) -> tn::Value {
                 return tn::Expansion{expand_time(m.str())};
             }},
+    }});
+    static const tn::Frontend money(tn::Language{"en", {
         {tn::Regex, 20, R"(\$([0-9]*)(?:\.([0-9]+))?)",
             [](const std::cmatch & m, const tn::Context &) -> std::optional<tn::Value> {
                 if (!m[1].length() && !m[2].length()) return std::nullopt;
@@ -154,6 +163,8 @@ std::string normalize_numbers(const std::string & input) {
                 }
                 return tn::Expansion{spoken};
             }},
+    }});
+    static const tn::Frontend decimals(tn::Language{"en", {
         {tn::Regex, 10, R"(\d+(?:\.\d+)+)",
             [](const std::cmatch & m, const tn::Context &) -> tn::Value {
                 const auto digits = m.str();
@@ -166,13 +177,19 @@ std::string normalize_numbers(const std::string & input) {
                 return tn::Expansion{expanded};
             }},
     }});
-    auto out = structured.normalize(quantities.normalize(input));
+    auto out = quantities.normalize(input);
+    if (out.find(',') != out.npos) out = grouping.normalize(out);
+    if (out.find_first_of("/-") != out.npos) out = dates.normalize(out);
+    out = phones.normalize(out);
+    if (out.find(':') != out.npos) out = times.normalize(out);
+    if (out.find('$') != out.npos) out = money.normalize(out);
+    if (out.find('.') != out.npos) out = decimals.normalize(out);
     static const std::regex multiply(R"((\d)\s?\*\s?(\d))");
-    static const std::regex divide(R"((\d)\s?/\s?(\d))");
+    static const std::regex divide(R"((\d)\s?/\s?(?=\d))");
     static const std::regex add(R"((\d)\s?\+\s?(\d))");
     static const std::regex subtract(R"((\d)-(?=-\d)|-\s?(?=\d))");
     out = std::regex_replace(out, multiply, "$1 times $2");
-    out = std::regex_replace(out, divide, "$1 over $2");
+    out = std::regex_replace(out, divide, "$1 over ");
     out = std::regex_replace(out, add, "$1 plus $2");
     out = std::regex_replace(out, subtract, "$1 minus ");
 
@@ -181,7 +198,11 @@ std::string normalize_numbers(const std::string & input) {
     static const tn::Frontend ordinals(tn::Language{"en", {
         {tn::Regex, 1, R"((\d+)(?:st|nd|rd|th))",
             [](const std::cmatch & m, const tn::Context &) -> tn::Value {
-                return tn::Expansion{words.ordinal(m[1].str())};
+                const auto digits = m[1].str();
+                const auto value = tn::parse_integer_digits(digits);
+                if (value && *value >= 100 && *value % 100 == 0 && *value % 1000 != 0)
+                    return tn::Expansion{words.integer(std::to_string(*value / 100)) + " hundredth"};
+                return tn::Expansion{words.ordinal(digits)};
             }},
     }});
     out = ordinals.normalize(out);
