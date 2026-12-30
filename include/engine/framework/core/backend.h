@@ -120,6 +120,12 @@ bool cpu_backend_has_feature(ggml_backend_t backend, const char * feature);
 bool buffer_type_supports_matmul_weight(
     ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type, int64_t ne0, int64_t ne1);
 
+// Probe MUL_MAT_ID with a [ne0, ne1, experts] bank in GGML order and
+// one F32 input vector per token, broadcast across the selected experts.
+bool buffer_type_supports_matmul_id_weight(
+    ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type,
+    int64_t ne0, int64_t ne1, int64_t experts, int64_t selected, int64_t tokens);
+
 enum class EmbeddingUsage { Lookup, TiedOutput };
 
 struct EmbeddingProbeConfig {

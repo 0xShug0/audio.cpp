@@ -10,6 +10,28 @@
 #include <tuple>
 
 namespace engine::moe {
+
+ggml_backend_buffer_type_t expert_buffer_type(ggml_backend_t backend,
+    const std::vector<ggml_backend_buffer_type_t> & candidates, const std::vector<ExpertBank> & banks,
+    int64_t prefill_rows) {
+    // A 2-D MUL_MAT probe cannot establish support for MUL_MAT_ID.
+    for (auto * type : candidates) {
+        const auto supports = [&](const ExpertBank & expert) {
+            const auto & meta = expert.metadata;
+            const auto dtype = assets::ggml_type_for_tensor_dtype(meta.dtype);
+            for (const auto rows : {int64_t{1}, prefill_rows}) {
+                if (!core::buffer_type_supports_matmul_id_weight(backend, type, dtype,
+                        meta.shape.at(2), meta.shape.at(1), meta.shape.at(0), expert.selected, rows)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (std::all_of(banks.begin(), banks.end(), supports)) return type;
+    }
+    return nullptr;
+}
+
 class MoeEngine::Impl {
 public:
     struct Layer {

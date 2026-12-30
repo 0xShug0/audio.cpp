@@ -2,7 +2,7 @@
 #include "engine/community_models/zonos3/backbone.h"
 
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/core/graph_workspace.h"
 #include "engine/framework/moe_engine/moe_prepared_graph.h"
 #include "engine/framework/debug/trace.h"
@@ -235,16 +235,6 @@ private:
         return modules::RMSNormModule({weight.shape.dims[0], eps, true, false}).build(ctx, matrix(x), {weight, std::nullopt}).tensor;
     }
 
-    core::BackendWeightStore & extra_store(ggml_backend_buffer_type_t buffer_type) {
-        for (auto & entry : extra_stores_) {
-            if (entry.first == buffer_type) return *entry.second;
-        }
-        extra_stores_.emplace_back(buffer_type, std::make_unique<core::BackendWeightStore>(
-            execution_.backend(), execution_.backend_type(),
-            std::string("zonos3.backbone.") + ggml_backend_buft_name(buffer_type), 16 * 1024 * 1024, buffer_type));
-        return *extra_stores_.back().second;
-    }
-
     void load_weights() {
         const auto & source = *assets_->backbone;
         const int D = hp_.n_embd;
@@ -272,72 +262,38 @@ private:
                                          std::to_string(min_experts));
             }
         }
-        store_ = std::make_unique<core::BackendWeightStore>(execution_.backend(), execution_.backend_type(),
-                                                            "zonos3.backbone.weights", 16 * 1024 * 1024);
-        extra_buffer_types_ = core::cpu_extra_buffer_types(execution_.backend());
-        core::BackendWeightStore * expert_weights = store_.get();
-        if (options_.moe.residency == moe::Residency::Resident && options_.repack_experts) {
-            for (auto * buffer_type : extra_buffer_types_) {
-                bool supported = true;
-                for (int layer = 1; layer < hp_.n_layer && supported; ++layer) {
-                    for (const auto * projection : {"ffn_up_exps.weight", "ffn_gate_exps.weight", "ffn_down_exps.weight"}) {
-                        const auto & metadata = source.require_metadata("blk." + std::to_string(layer) + "." + projection);
-                        const auto type = assets::ggml_type_for_tensor_storage(assets::tensor_storage_type_for_dtype(metadata.dtype));
-                        // Expert banks need MUL_MAT_ID support; the framework's 2-D
-                        // matmul probe does not establish that for every CPU buffer type.
-                        std::unique_ptr<ggml_context, decltype(&ggml_free)> probe(
-                            ggml_init({7 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
-                        if (!probe) throw std::runtime_error("zonos3: cannot allocate expert buffer probe metadata");
-                        auto * bank = ggml_new_tensor_3d(probe.get(), type, metadata.shape.at(2),
-                                                        metadata.shape.at(1), metadata.shape.at(0));
-                        std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
-                            ggml_backend_buft_alloc_buffer(buffer_type, 0), ggml_backend_buffer_free);
-                        bank->buffer = buffer.get();
-                        for (const int rows : {1, kPrefillChunk}) {
-                            auto * input = ggml_new_tensor_3d(probe.get(), GGML_TYPE_F32, bank->ne[0], 1, rows);
-                            auto * ids = ggml_new_tensor_2d(probe.get(), GGML_TYPE_I32,
-                                                           hp_.expert_used[static_cast<size_t>(layer)], rows);
-                            if (!ggml_backend_dev_supports_op(ggml_backend_get_device(execution_.backend()),
-                                                               ggml_mul_mat_id(probe.get(), bank, input, ids))) {
-                                supported = false;
-                                break;
-                            }
-                        }
-                        if (!supported) break;
-                    }
-                }
-                if (supported) {
-                    expert_weights = &extra_store(buffer_type);
-                    break;
+        stores_ = std::make_unique<core::MatmulWeightStore>(execution_, "zonos3.backbone.weights",
+            16 * 1024 * 1024, core::MatmulWeightStore::Repack::Quantized);
+        auto & plain = stores_->plain();
+        auto * expert_weights = &plain;
+        if (options_.moe.residency == moe::Residency::Resident && options_.repack_experts &&
+            !stores_->buffer_types().empty()) {
+            std::vector<moe::ExpertBank> banks;
+            for (int layer = 1; layer < hp_.n_layer; ++layer) {
+                for (const auto * projection : {"ffn_up_exps.weight", "ffn_gate_exps.weight", "ffn_down_exps.weight"}) {
+                    const auto name = "blk." + std::to_string(layer) + "." + projection;
+                    banks.push_back({source.require_metadata(name), hp_.expert_used[static_cast<size_t>(layer)]});
                 }
             }
+            expert_weights = &stores_->store_for(moe::expert_buffer_type(
+                execution_.backend(), stores_->buffer_types(), banks, kPrefillChunk));
         }
         resources_ = std::make_unique<moe::MoeEngine>(execution_, *expert_weights, source, options_.moe,
                                                         "zonos3.backbone.experts", 16 * 1024 * 1024);
         auto native = [&](const std::string & name, std::vector<int64_t> shape) {
             consumed_.insert(name);
-            return store_->load_tensor(source, name, assets::TensorStorageType::Native, shape);
+            return plain.load_tensor(source, name, assets::TensorStorageType::Native, shape);
         };
         auto f32 = [&](const std::string & name, std::vector<int64_t> shape) {
             consumed_.insert(name);
-            return store_->load_f32_tensor(source, name, shape);
+            return plain.load_f32_tensor(source, name, shape);
         };
         // Quantized projection weights live in the CPU backend's repacked buffers when it has kernels for them, as
         // in ZONOS3's runtime: the repacked GEMMs round differently from the plain ones.
         auto matmul = [&](const std::string & name, std::vector<int64_t> shape,
                           assets::TensorStorageType storage = assets::TensorStorageType::Native) {
             consumed_.insert(name);
-            const auto resolved = storage == assets::TensorStorageType::Native
-                ? assets::tensor_storage_type_for_dtype(source.require_metadata(name).dtype) : storage;
-            const ggml_type type = assets::ggml_type_for_tensor_storage(resolved);
-            if (ggml_is_quantized(type)) {
-                for (auto * buffer_type : extra_buffer_types_) {
-                    if (!core::buffer_type_supports_matmul_weight(
-                            execution_.backend(), buffer_type, type, shape[1], shape[0])) continue;
-                    return extra_store(buffer_type).load_tensor(source, name, storage, shape);
-                }
-            }
-            return store_->load_tensor(source, name, storage, shape);
+            return stores_->load_matmul(source, name, shape, storage);
         };
         for (int c = 0; c < hp_.n_codebooks; ++c) {
             audio_embd_.push_back(native("audio_embd." + std::to_string(c) + ".weight", {hp_.audio_vocab, D}));
@@ -411,7 +367,7 @@ private:
                 consumed_.insert(p + "router_bias");
                 auto bias = source.require_f32(p + "router_bias", {experts});
                 for (auto & value : bias) value = -value;  // routing ranks logits - router_bias
-                bindings.selection_bias = store_->make_f32(core::TensorShape::from_dims({experts}), std::move(bias));
+                bindings.selection_bias = plain.make_f32(core::TensorShape::from_dims({experts}), std::move(bias));
                 moe::LayerMath math;
                 math.routing.experts = experts;
                 math.routing.selected = w.top_k;
@@ -431,8 +387,7 @@ private:
                 throw std::runtime_error("zonos3: backbone GGUF: unmapped tensor '" + tensor.name + "'");
             }
         }
-        store_->upload();
-        for (auto & extra : extra_stores_) extra.second->upload();
+        stores_->upload();
         resources_->finalize_weights();
         assets_->backbone->release_storage();
         if (resources_->staged()) {
@@ -827,9 +782,7 @@ private:
     const Zonos3Hparams & hp_;
     core::ExecutionContext & execution_;
     Zonos3BackboneOptions options_;
-    std::unique_ptr<core::BackendWeightStore> store_;
-    std::vector<ggml_backend_buffer_type_t> extra_buffer_types_;
-    std::vector<std::pair<ggml_backend_buffer_type_t, std::unique_ptr<core::BackendWeightStore>>> extra_stores_;
+    std::unique_ptr<core::MatmulWeightStore> stores_;
     std::unique_ptr<moe::MoeEngine> resources_;
     std::set<std::string> consumed_;
     std::vector<TensorValue> audio_embd_, cond_embd_;

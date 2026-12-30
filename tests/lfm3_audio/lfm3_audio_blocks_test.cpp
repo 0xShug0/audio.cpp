@@ -130,7 +130,7 @@ Model make_model(core::ExecutionContext & execution, const std::string & name, c
     model.source = write_source(name, entries);
     model.stores = std::make_unique<Lfm3Weights>(execution, "lfm3_audio_blocks_test", 1024 * ggml_tensor_overhead(), options);
     model.weights = load_lfm3_stack_weights(*model.stores, *model.source, kPrefix, config);
-    model.stores->upload();
+    model.stores->placement.upload();
     model.reference = ref::read_ref_stack(*model.source, kPrefix, config);
     return model;
 }
