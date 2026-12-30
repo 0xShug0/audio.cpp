@@ -49,14 +49,6 @@ def _wn(state, base_key):
     norm = torch.linalg.norm(v, dim=tuple(range(1, v.dim())), keepdim=True)
     return (g * v / norm).numpy()
 
-def _t(state, pt_name, transpose=False, dtype=None, reshape=None, permute=None):
-    t = state[pt_name].detach().cpu().float()
-    if permute is not None: t = t.permute(*permute)
-    if transpose: t = t.T
-    if reshape is not None: t = t.reshape(reshape)
-    if dtype is not None: t = t.to(dtype)
-    return t.numpy()
-
 
 def write_gpt_gguf(model, cfg, vocab_path, output_path, original_path=None):
     state = model.state_dict()

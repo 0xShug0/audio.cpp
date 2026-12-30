@@ -234,20 +234,6 @@ def load_tensor(path: Path, key: str) -> torch.Tensor:
         return handle.get_tensor(key)
 
 
-def load_u8(path: Path, key: str) -> np.ndarray:
-    tensor = load_tensor(path, key)
-    if tensor.dtype != torch.uint8:
-        raise ValueError(f"expected uint8 tensor for {key}, got {tensor.dtype}")
-    return tensor.detach().cpu().contiguous().numpy()
-
-
-def load_f32(path: Path, key: str) -> np.ndarray:
-    tensor = load_tensor(path, key)
-    if tensor.dtype != torch.float32:
-        raise ValueError(f"expected float32 tensor for {key}, got {tensor.dtype}")
-    return tensor.detach().cpu().contiguous().numpy()
-
-
 def handle_u8(handle, key: str) -> np.ndarray:
     tensor = handle.get_tensor(key)
     if tensor.dtype != torch.uint8:
