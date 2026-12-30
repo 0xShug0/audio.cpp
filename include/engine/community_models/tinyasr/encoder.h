@@ -2,14 +2,13 @@
 
 #include "engine/community_models/tinyasr/assets.h"
 #include "engine/community_models/tinyasr/encoder_kernels.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/core/execution_context.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace engine::community_models::tinyasr {
@@ -49,12 +48,8 @@ public:
 private:
     class Graph;
 
-    core::BackendWeightStore & matrix_store(const core::ExecutionContext & execution,
-                                            const assets::TensorMetadata & info);
-
     const Config & config_;
-    core::BackendWeightStore store_;
-    std::vector<std::pair<ggml_backend_buffer_type_t, std::unique_ptr<core::BackendWeightStore>>> extra_stores_;
+    core::MatmulWeightStore store_;
     size_t repacked_matrices_ = 0;
     Params params_;
     std::vector<std::vector<float>> language_embeddings_;

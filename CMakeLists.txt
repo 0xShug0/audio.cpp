@@ -557,6 +557,7 @@ add_library(engine_core OBJECT
     src/framework/assets/bundled_assets.cpp
     src/framework/core/module.cpp
     src/framework/core/backend.cpp
+    src/framework/core/matmul_weight_store.cpp
     src/framework/core/cancel.cpp
     src/framework/core/attention_fallback.cpp
     src/framework/core/deferred_tensor_writer.cpp
@@ -636,6 +637,7 @@ add_library(engine_core OBJECT
     src/framework/text/subtitle.cpp
     src/framework/text/text_normalization.cpp
     src/framework/text/preparation.cpp
+    src/framework/text/language_normalizer.cpp
     src/framework/text/TN/frontend.cpp
     src/framework/text/TN/rules.cpp
     src/framework/text/TN/lexicon.cpp
@@ -1578,6 +1580,19 @@ if (MSVC)
     target_compile_options(engine_model_gigaedge_tts PRIVATE /utf-8)
 endif()
 
+audiocpp_add_model(gigaedge_enhance
+    SOURCES
+        src/community_models/gigaedge_enhance/assets.cpp
+        src/community_models/gigaedge_enhance/network.cpp
+        src/community_models/gigaedge_enhance/rknn_quality48.cpp
+        src/community_models/gigaedge_enhance/session.cpp
+        src/community_models/gigaedge_enhance/weights.cpp
+    INCLUDES
+        engine/community_models/gigaedge_enhance/session.h
+    LOADERS
+        engine::community_models::gigaedge_enhance::make_gigaedge_enhance_loader
+)
+
 audiocpp_add_model(kitten_tts2
     SOURCES
         src/community_models/kitten_tts2/session.cpp
@@ -1688,7 +1703,7 @@ audiocpp_add_model(zipvoice
     SOURCES
         src/community_models/zipvoice/session.cpp
         src/community_models/zipvoice/synthesize.cpp
-        src/community_models/zipvoice/emilia_tokenizer.cpp
+        src/community_models/zipvoice/tokenizer.cpp
         src/community_models/zipvoice/weights.cpp
         src/community_models/zipvoice/zipformer.cpp
     INCLUDES
@@ -3413,6 +3428,21 @@ audiocpp_add_model(musicgen
         engine::community_models::musicgen::make_musicgen_loader
 )
 
+audiocpp_add_model(pokka_tts
+    SOURCES
+        src/community_models/pokka_tts/assets.cpp
+        src/community_models/pokka_tts/chunking.cpp
+        src/community_models/pokka_tts/flow_lm.cpp
+        src/community_models/pokka_tts/frontend.cpp
+        src/community_models/pokka_tts/pipeline.cpp
+        src/community_models/pokka_tts/session.cpp
+        src/community_models/pokka_tts/vocoder.cpp
+    INCLUDES
+        engine/community_models/pokka_tts/session.h
+    LOADERS
+        engine::community_models::pokka_tts::make_pokka_tts_loader
+)
+
 audiocpp_add_model(soprano_tts
     SOURCES
         src/community_models/soprano_tts/assets.cpp
@@ -3705,7 +3735,6 @@ audiocpp_add_model(lfm2_audio
         src/community_models/lfm2_audio/tts.cpp
         src/community_models/lfm2_audio/interleaved.cpp
         src/community_models/lfm2_audio/session.cpp
-        src/community_models/lfm2_audio/weight_stores.cpp
     INCLUDES
         engine/community_models/lfm2_audio/session.h
     LOADERS

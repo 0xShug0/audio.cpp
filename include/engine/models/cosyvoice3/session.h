@@ -3,6 +3,7 @@
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/session_base.h"
+#include "engine/framework/text/language_normalizer.h"
 #include "engine/models/cosyvoice3/assets.h"
 #include "engine/models/cosyvoice3/tokenizer_text.h"
 
@@ -44,6 +45,7 @@ private:
     std::unique_ptr<CosyVoice3Qwen2ARRuntime> ar_;
     std::unique_ptr<CosyVoice3DiTFlowRuntime> flow_;
     std::unique_ptr<CosyVoice3HiftRuntime> hift_;
+    engine::text::LanguageNormalizer text_normalizer_;
     bool mem_saver_ = false;
 };
 

@@ -34,7 +34,7 @@
       {
         "name": "max_frames",
         "type": "int",
-        "description": "Maximum generated audio frames; zero estimates the cap from text length. Captured during session preparation.",
+        "description": "Maximum generated audio frames; zero estimates the cap from text length. Can be overridden per request.",
         "required": false,
         "min": 0,
         "default": 0
@@ -50,13 +50,13 @@
       {
         "name": "temperature",
         "type": "float",
-        "description": "Positive flow noise temperature; defaults to the model configuration. Captured during session preparation.",
+        "description": "Positive flow noise temperature; defaults to the model configuration. Can be overridden per request.",
         "required": false
       },
       {
         "name": "seed",
         "type": "int",
-        "description": "Noise seed; omitted chooses a random seed. Captured during session preparation.",
+        "description": "Noise seed; omitted chooses a random seed. Can be overridden per request.",
         "required": false,
         "min": 0,
         "max": 4294967295
@@ -64,33 +64,33 @@
       {
         "name": "noise_clamp",
         "type": "float",
-        "description": "Noise clamp; a negative value disables clamping. Captured during session preparation.",
+        "description": "Noise clamp; a negative value disables clamping. Can be overridden per request.",
         "required": false,
         "default": -1
       },
       {
         "name": "eos_threshold",
         "type": "float",
-        "description": "EOS detection threshold. Captured during session preparation.",
+        "description": "EOS detection threshold. Can be overridden per request.",
         "required": false,
         "default": -4
       },
       {
         "name": "noise_file",
         "type": "path",
-        "description": "Precomputed noise schedule file. Captured during session preparation.",
+        "description": "Precomputed noise schedule file. Can be overridden per request.",
         "required": false
       },
       {
         "name": "voice_embedding_file",
         "type": "path",
-        "description": "Precomputed voice-state embedding path. Captured during session preparation.",
+        "description": "Precomputed voice-state embedding path. Can be overridden per request.",
         "required": false
       },
       {
         "name": "truncate_clone_audio",
         "type": "bool",
-        "description": "Truncate voice clone audio. Captured during session preparation.",
+        "description": "Truncate voice clone audio. Can be overridden per request.",
         "required": false,
         "default": false
       },

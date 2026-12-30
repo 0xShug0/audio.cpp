@@ -1,0 +1,227 @@
+{
+    "schema_version": 1,
+    "family": "pokka_tts",
+    "display_name": "Pokka TTS",
+    "description": "Pokka TTS (bgub/pokka): a prefix-LM flow transformer over 32-dim latents with a one-step LSD flow head and a causal Vocos vocoder at 24 kHz. Pokka Mini (110M) and Pokka (421M) share the family. This port covers English text with the built-in voices. See docs/models/pokka_tts.md.",
+    "category": "tts",
+    "status": "experimental",
+    "tasks": [
+        "tts"
+    ],
+    "modes": [
+        "offline"
+    ],
+    "languages": [
+        "en"
+    ],
+    "runtime": {
+        "tags": [
+            "gguf"
+        ]
+    },
+    "capabilities": {
+        "tts": [
+            "built_in_voices",
+            "long_form"
+        ]
+    },
+    "options": {
+        "request": [
+            {
+                "name": "voice_id",
+                "type": "enum",
+                "description": "Built-in voice preset. Defaults to en-gb-m for en-GB, en-au-m for en-AU and en-us-f otherwise.",
+                "values": [
+                    "en-us-f",
+                    "en-us-f2",
+                    "en-us-m",
+                    "en-us-m2",
+                    "en-gb-m",
+                    "en-gb-f",
+                    "en-gb-m2",
+                    "en-gb-m3",
+                    "en-au-m",
+                    "en-intl-f",
+                    "en-intl-m"
+                ],
+                "required": false
+            },
+            {
+                "name": "language",
+                "type": "string",
+                "description": "en, en-US, en-GB or en-AU. en and en-US use the US lexicon, en-GB and en-AU the UK lexicon. A variety adds its variety token. Defaults to the transcript language (CLI --language), then en.",
+                "required": false
+            },
+            {
+                "name": "temperature",
+                "type": "float",
+                "description": "Flow noise temperature; the noise standard deviation is its square root.",
+                "required": false,
+                "min": 0,
+                "default": 0.25
+            },
+            {
+                "name": "seed",
+                "type": "int",
+                "description": "Noise seed. Long-form chunk i uses seed + i, as upstream does.",
+                "required": false,
+                "min": 0,
+                "max": 4294967295,
+                "default": 470
+            },
+            {
+                "name": "max_frames",
+                "type": "int",
+                "description": "Maximum latent frames (80 ms each) per text chunk; zero uses clamp(4 * tokens + 20, 32, 300) as upstream does.",
+                "required": false,
+                "min": 0,
+                "default": 0
+            },
+            {
+                "name": "eos_threshold",
+                "type": "float",
+                "description": "EOS logit threshold.",
+                "required": false,
+                "default": -4
+            },
+            {
+                "name": "frames_after_eos",
+                "type": "int",
+                "description": "Frames generated after the EOS trigger.",
+                "required": false,
+                "min": 0,
+                "default": 2
+            },
+            {
+                "name": "text_chunk_mode",
+                "type": "enum",
+                "description": "Long-form text chunking mode.",
+                "values": [
+                    "default",
+                    "endline"
+                ],
+                "required": false,
+                "default": "default"
+            },
+            {
+                "name": "text_chunk_size",
+                "type": "int",
+                "description": "Maximum Unicode code points per long-form chunk. A chunk that still encodes to more than 280 model tokens is split again.",
+                "required": false,
+                "min": 1,
+                "default": 240
+            }
+        ],
+        "session": [
+            {
+                "name": "weight_type",
+                "type": "enum",
+                "preset": "weight_type_full",
+                "description": "Backbone and flow-head matmul weight storage. Norms, biases and Vocos convolutions stay at their stored precision.",
+                "default": "native",
+                "required": false
+            }
+        ],
+        "load": []
+    },
+    "package_defaults": {
+        "download": {
+            "kind": "huggingface_snapshot",
+            "repo": "audio-cpp/audio.cpp-gguf",
+            "revision": "main",
+            "gated": false
+        }
+    },
+    "packages": [
+        {
+            "id": "pokka_mini_q8_0",
+            "display_name": "Pokka Mini Q8_0",
+            "format": "gguf",
+            "precision": "q8_0",
+            "default": true,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-q8_0.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        },
+        {
+            "id": "pokka_mini_f16",
+            "display_name": "Pokka Mini F16",
+            "format": "gguf",
+            "precision": "f16",
+            "default": false,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-f16.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        },
+        {
+            "id": "pokka_mini_f32",
+            "display_name": "Pokka Mini F32",
+            "format": "gguf",
+            "precision": "f32",
+            "default": false,
+            "target_directory": "Pokka-TTS-GGUF",
+            "files": [
+                "Pokka-TTS-GGUF/pokka-mini-f32.gguf"
+            ],
+            "strip_prefix": "Pokka-TTS-GGUF"
+        }
+    ],
+    "dependencies": [],
+    "sources": [
+        {
+            "format": "gguf",
+            "roots": {
+                "model": ".",
+                "weights": "$gguf"
+            },
+            "files": {
+                "config": "model:config.json",
+                "tokenizer": "model:tokenizer-v5.json",
+                "lexicon_en_us": "model:assets/en_us.json",
+                "lexicon_en_gb": "model:assets/en_gb.json",
+                "voices": "model:voices/voices.json"
+            },
+            "tensors": {
+                "backbone_weights": {
+                    "source": "weights:",
+                    "prefix": "backbone"
+                },
+                "vocos_weights": {
+                    "source": "weights:",
+                    "prefix": "vocos"
+                },
+                "voice_weights": {
+                    "source": "weights:",
+                    "prefix": "voices"
+                }
+            }
+        }
+    ],
+    "ui": {
+        "tags": [
+            "TTS",
+            "GGUF"
+        ],
+        "docs": [
+            "docs/models/pokka_tts.md"
+        ],
+        "recommended_package": "pokka_mini_q8_0",
+        "builtin_voices": [
+            "en-us-f",
+            "en-us-f2",
+            "en-us-m",
+            "en-us-m2",
+            "en-gb-m",
+            "en-gb-f",
+            "en-gb-m2",
+            "en-gb-m3",
+            "en-au-m",
+            "en-intl-f",
+            "en-intl-m"
+        ]
+    }
+}

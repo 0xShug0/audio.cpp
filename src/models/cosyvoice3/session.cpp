@@ -5,6 +5,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/rknn/engine_resources.h"
@@ -182,13 +183,12 @@ CosyVoice3Session::CosyVoice3Session(
     : runtime::RuntimeSessionBase(options),
       task_(task),
       assets_(require_assets(std::move(assets), options)),
-      contract_(require_contract(std::move(contract))) {
-    // Released GGUFs predate this request option.
-    if (!contract_->request_option_keys.count("speed")) {
-        auto extended = std::make_shared<model_spec::ModelContract>(*contract_);
-        extended->request_option_keys.insert("speed");
-        contract_ = std::move(extended);
-    }
+      contract_(require_contract(std::move(contract))),
+      text_normalizer_(cosyvoice3_control_tokens()) {
+    // Released GGUFs predate these request options.
+    auto extended = std::make_shared<model_spec::ModelContract>(*contract_);
+    extended->request_option_keys.insert({"speed", "text_normalization", "language"});
+    contract_ = std::move(extended);
     auto validation_options = options;
     // This previously advertised option never selected convolution storage.
     validation_options.options.erase("cosyvoice3.conv_weight_type");
@@ -341,7 +341,21 @@ runtime::TaskResult CosyVoice3Session::run(const runtime::TaskRequest & request)
     }
 
     runtime::AudioBuffer merged_audio;
-    auto chunks = split_request(request);
+    std::vector<runtime::TaskRequest> chunks;
+    if (const auto enabled = runtime::find_option(request.options, {"text_normalization"});
+        enabled && runtime::parse_bool_option(*enabled, "text_normalization")) {
+        auto spoken_request = request;
+        const auto start = std::chrono::steady_clock::now();
+        auto & text = spoken_request.text_input->text;
+        const auto begin = cosyvoice3_spoken_text_begin(text);
+        const auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
+        text = text.substr(0, begin) + text_normalizer_.normalize(text.substr(begin), language);
+        engine::debug::timing_log_scalar("cosyvoice3.text_normalization_ms", engine::debug::elapsed_ms(start));
+        engine::debug::trace_log_scalar("cosyvoice3.text_normalization.text", text);
+        chunks = split_request(spoken_request);
+    } else {
+        chunks = split_request(request);
+    }
     for (size_t index = 0; index < chunks.size(); ++index) {
         const auto & chunk = chunks[index];
         const auto mode = template_name(chunk);

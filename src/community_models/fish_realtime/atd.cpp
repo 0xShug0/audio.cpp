@@ -1,5 +1,6 @@
 #include "engine/community_models/fish_realtime/session.h"
 
+#include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/framework/runtime/spec_backed_model.h"
@@ -105,12 +106,15 @@ public:
     }
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        const auto wall_start = std::chrono::steady_clock::now();
         if (!request.audio_input) throw runtime::InvalidRequestError("Fish ATD requires audio");
         const auto & audio = *request.audio_input;
         validate_format(audio.sample_rate, audio.channels);
         auto sequence = begin(request);
         consume(*sequence, audio.samples);
-        return result(*sequence);
+        auto output = result(*sequence);
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+        return output;
     }
 
     runtime::StreamingPolicy streaming_policy() const override {

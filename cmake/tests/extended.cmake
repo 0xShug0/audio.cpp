@@ -143,6 +143,13 @@ if (AUDIOCPP_BUILD_NATIVE_MODEL_MANAGER)
     target_link_libraries(package_manager_http_test PRIVATE
         Threads::Threads audiocpp_package_manager audiocpp_cpp_httplib)
     add_test(NAME package_manager_http_test COMMAND package_manager_http_test)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        add_test(NAME package_manager_shared_files_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/unittests/test_package_manager_shared_files.py"
+                $<TARGET_FILE:audiocpp_model_manager>)
+    endif()
     add_executable(package_manager_modelscope_test
         tests/unittests/test_package_manager_modelscope.cpp
     )

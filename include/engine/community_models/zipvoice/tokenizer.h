@@ -1,6 +1,6 @@
 #pragma once
 
-// Chinese/English mixed text frontend for ZipVoice, mirroring the upstream
+// ZipVoice supports direct codepoints, eSpeak and the mixed-language
 // EmiliaTokenizer (zipvoice/tokenizer/tokenizer.py). Chinese segments are
 // converted with baked pypinyin tables (tone3 syllables split into
 // initial+"0" / final+tone tokens, e.g. "w0 o3") plus run-time tone sandhi;
@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
-#include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,7 +27,7 @@ class MandarinPinyinReader;
 
 namespace engine::models::zipvoice {
 
-class EmiliaTokenizer {
+class ZipVoiceTokenizer {
 public:
     struct EspeakConfig {
         std::string library_path;  // optional: libespeak-ng path
@@ -52,24 +52,25 @@ public:
         }
     };
 
-    // `vocab` is the tokens.txt token -> id map; OOV phones are skipped.
-    EmiliaTokenizer(const TablePaths & tables,
-                    const std::unordered_map<std::string, int32_t> & vocab,
-                    const EspeakConfig & espeak);
-    ~EmiliaTokenizer();  // out-of-line: owns an incomplete-type unique_ptr
+    explicit ZipVoiceTokenizer(const std::filesystem::path & tokens_path);
+    ~ZipVoiceTokenizer();
 
-    std::vector<int32_t> encode(const std::string & text) const;
+    void set_mandarin_tables(TablePaths tables);
+    std::optional<int32_t> token_id(const std::string & token) const;
+    // The owning session serializes access to lazy pronunciation resources.
+    std::vector<int32_t> encode(const std::string & text, const std::string & mode,
+                                const EspeakConfig & espeak, bool text_normalization = false);
 
 private:
+    std::vector<std::string> mandarin_readings(const std::string & text);
+    std::string phonemize(const std::string & text, const EspeakConfig & config);
+
     std::unordered_map<std::string, int32_t> vocab_;
     TablePaths tables_;
     EspeakConfig espeak_;
-    // Lazily created so a pure-Chinese workload never touches eSpeak.
-    mutable std::unique_ptr<audio::EspeakPhonemizer> phonemizer_;
-    // Load both dictionaries once on the first Chinese segment.
-    mutable std::unique_ptr<text::MandarinPinyinReader> pinyin_;
-    mutable std::unique_ptr<text::JiebaSegmenter> segmenter_;
-    mutable std::mutex segmenter_mutex_;
+    std::unique_ptr<audio::EspeakPhonemizer> phonemizer_;
+    std::unique_ptr<text::MandarinPinyinReader> pinyin_;
+    std::unique_ptr<text::JiebaSegmenter> segmenter_;
 };
 
 }  // namespace engine::models::zipvoice

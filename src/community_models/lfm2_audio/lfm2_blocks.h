@@ -6,10 +6,8 @@
 // Reference: Lfm2DecoderLayer / Lfm2ShortConv in transformers 4.56
 // models/lfm2/modeling_lfm2.py.
 
-#include "weight_stores.h"
-
 #include "engine/community_models/lfm2_audio/assets.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/modules/transformers/decoder.h"
 
@@ -52,7 +50,7 @@ struct LayerWeights {
 
 // The projections go through stores.load_matmul, being only ever src0 of
 // LinearModule's ggml_mul_mat.
-std::vector<LayerWeights> load_layers(WeightStores & stores, const assets::TensorSource & source, const Lfm2BackboneConfig & config);
+std::vector<LayerWeights> load_layers(core::MatmulWeightStore & stores, const assets::TensorSource & source, const Lfm2BackboneConfig & config);
 
 modules::DecoderLayerConfig attention_layer_config(const Lfm2BackboneConfig & config, int64_t layer);
 

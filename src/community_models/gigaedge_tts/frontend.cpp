@@ -8,6 +8,7 @@
 #include "engine/community_models/gigaedge_tts/sdk/text/sentence_splitter.h"
 #include "engine/community_models/gigaedge_tts/sdk/text/stress.h"
 #include "engine/community_models/gigaedge_tts/sdk/utf8.h"
+#include "engine/framework/text/preparation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@
 namespace engine::models::gigaedge_tts {
 namespace {
 
+namespace tn = engine::text::normalization;
 namespace vits = sdk::vits;
 
 constexpr const char * kTextPath = "text";
@@ -107,7 +109,8 @@ GigaEdgeFrontend::GigaEdgeFrontend(const GigaEdgeTtsAssets & assets, const Front
 GigaEdgeFrontend::~GigaEdgeFrontend() = default;
 
 std::vector<vits::NormalizedSentence> GigaEdgeFrontend::normalize(const std::string & text) const {
-    return state_->normalizer->Normalize(text);
+    // The SDK leaves out a combining mark after a Cyrillic letter: "и\u0306" (й in NFD) would be read as "и".
+    return state_->normalizer->Normalize(tn::normalize_unicode(text, tn::UnicodeForm::NFC));
 }
 
 GigaEdgeFrontend::Prepared GigaEdgeFrontend::prepare(const std::string & normalized) const {

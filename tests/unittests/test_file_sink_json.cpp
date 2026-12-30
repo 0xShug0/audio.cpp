@@ -131,6 +131,26 @@ void test_emit_task_result_serializes_all_file_outputs() {
             "batch request text round-trip");
     require(manifest_json.find("chapter\\\"1") != std::string::npos, "chapter id quote escape");
 
+    const auto require_manifest_failure = [&](const std::filesystem::path & path) {
+        policy.batch_manifest_out = path;
+        std::ostringstream status;
+        try {
+            minitts::app::emit_batch_summary(batch, policy, &status);
+        } catch (const std::runtime_error & error) {
+            require(std::string(error.what()).find(path.string()) != std::string::npos,
+                    "manifest error must identify the destination");
+            require(status.str().find("batch_manifest_out=") == std::string::npos,
+                    "failed manifest must not report success");
+            return;
+        }
+        throw std::runtime_error("manifest output should fail for " + path.string());
+    };
+    require_manifest_failure(root);
+#ifdef __linux__
+    if (std::filesystem::exists("/dev/full")) {
+        require_manifest_failure("/dev/full");
+    }
+#endif
 }
 
 void test_stdout_and_special_output_targets() {

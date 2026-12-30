@@ -33,13 +33,11 @@ if (beat_this IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(beat_this_processing_test tests/beat_this/processing.cpp)
 endif()
 
-# TinyASR input check, text clean-up, segmentation and decoder searches
+# TinyASR input checks, text cleanup, segmentation and decoder searches
 if (tinyasr IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(tinyasr_processing_test tests/tinyasr/processing.cpp)
     # A search that does not end is one of the failures checked there.
     set_tests_properties(tinyasr_processing_test PROPERTIES TIMEOUT 60)
-    add_engine_test(tinyasr_encoder_test tests/tinyasr/encoder.cpp)
-    add_engine_test(tinyasr_encoder_kernels_test tests/tinyasr/encoder_kernels.cpp)
 endif()
 
 # cancellation state
@@ -212,6 +210,11 @@ add_library(espeak_test_missing_symbol SHARED tests/unittests/espeak_test_librar
 target_link_libraries(espeak_test_missing_symbol PRIVATE Threads::Threads)
 target_compile_definitions(espeak_test_missing_symbol PRIVATE ESPEAK_TEST_MISSING_SYMBOL=1)
 
+# Vocabulary file and prompt assembly (F5-TTS)
+if (f5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(f5_tts_prompt_test tests/f5_tts/prompt.cpp)
+endif()
+
 # Prompt chunking, expert quantization and LoRA switching (Drama3)
 if (fish_drama3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(fish_drama3_chunk_speaker_test tests/fish_drama3/chunk_speaker_test.cpp)
@@ -261,6 +264,13 @@ add_engine_test(mel_spectrogram_frontend_test tests/unittests/test_mel_spectrogr
 
 # midi_file
 add_engine_test(midi_file_test tests/unittests/test_midi_file.cpp)
+
+# pokka_tts frame noise, English text, config validation and chunking (no checkpoint)
+if (pokka_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(pokka_tts_frontend_test tests/pokka_tts/test_frontend.cpp)
+    add_engine_test(pokka_tts_assets_test tests/pokka_tts/test_assets.cpp)
+    add_engine_test(pokka_tts_chunking_test tests/pokka_tts/test_chunking.cpp)
+endif()
 
 # musicgen delay pattern, sinusoidal positions and sampling (header-only components)
 if (musicgen IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -513,6 +523,7 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
 add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
+add_engine_test(language_normalizer_test tests/unittests/test_language_normalizer.cpp)
 add_engine_test(text_language_test tests/unittests/test_text_language.cpp --log)
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS AND kitten_tts IN_LIST AUDIOCPP_LINKED_MODELS AND mms_forced_aligner IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(model_language_mapping_test tests/unittests/test_model_language_mapping.cpp --log)

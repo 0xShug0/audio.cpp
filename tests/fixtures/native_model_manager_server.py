@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 FILES = {
     "/org/repo/resolve/main/Demo/model-q8.gguf": b"q8-model-payload",
@@ -80,6 +81,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("ETag", '"fixture-etag-' + str(len(payload)) + '"')
         self.send_header("X-Repo-Commit", "fixture-commit")
         self.end_headers()
+        if body and args.pause_dir and (args.pause_dir / "pause").exists():
+            paused = args.pause_dir / "paused"
+            (args.pause_dir / "pause").rename(paused)
+            deadline = time.monotonic() + 10
+            while paused.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
         self.write_payload(payload, body)
 
     def check_ms_auth(self):
@@ -160,6 +167,7 @@ parser.add_argument("--requests", type=int, default=14)
 parser.add_argument("--port", type=int, default=18991)
 parser.add_argument("--hf-token", default="")
 parser.add_argument("--ms-token", default="")
+parser.add_argument("--pause-dir", type=Path)
 args = parser.parse_args()
 server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 server.remaining = args.requests

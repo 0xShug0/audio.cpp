@@ -2,6 +2,7 @@
 
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/debug/trace.h"
 #include "engine/framework/rknn/engine.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
@@ -154,6 +155,17 @@ bool mem_saver_from_options(const runtime::SessionOptions & options) {
         return runtime::parse_bool_option(*value, "qwen3_tts.mem_saver");
     }
     return false;
+}
+
+// Off by default: the direct kernels change the audio by float rounding.
+modules::conv1d_direct::Policy conv1d_direct_from_options(const runtime::SessionOptions & options) {
+    const auto value = runtime::find_option(options.options, {"qwen3_tts.conv1d_direct"});
+    if (!value || value->empty()) return modules::conv1d_direct::Policy::Off;
+    try {
+        return modules::conv1d_direct::parse_policy(*value);
+    } catch (const std::invalid_argument &) {
+        throw std::runtime_error("qwen3_tts.conv1d_direct must be auto, off, scalar, avx2 or avx512 (got '" + *value + "')");
+    }
 }
 
 bool stitch_decode_from_options(const runtime::SessionOptions & options) {
@@ -431,6 +443,7 @@ Qwen3TTSSession::Qwen3TTSSession(
             key != "qwen3_tts.lora" &&
             key != "qwen3_tts.lora_scale" &&
             key != "qwen3_tts.conv_weight_type" &&
+            key != "qwen3_tts.conv1d_direct" &&
             key != "qwen3_tts.talker_weight_type" &&
             key != "qwen3_tts.speech_encoder_weight_type" &&
             key != "qwen3_tts.speech_decoder_weight_type" &&
@@ -470,9 +483,13 @@ Qwen3TTSSession::Qwen3TTSSession(
     const auto tokenizer_config = assets_->resources.parse_json("speech_tokenizer_config");
     const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(tokenizer_config);
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
+    const auto conv1d_direct = conv1d_direct_from_options(options);
     if (decoder_plan.impl == "rknn") {
         if (perf.stateful_decoder) {
             throw std::runtime_error("qwen3_tts.stream_decoder=stateful requires the GGML speech decoder");
+        }
+        if (conv1d_direct != modules::conv1d_direct::Policy::Off && conv1d_direct != modules::conv1d_direct::Policy::Auto) {
+            throw std::runtime_error("a qwen3_tts.conv1d_direct kernel requires the GGML speech decoder");
         }
         rknn_decoder_ = std::make_unique<RknnSpeechDecoder>(
             rknn_model_path, rknn_first_path, rknn_window_path,
@@ -483,7 +500,7 @@ Qwen3TTSSession::Qwen3TTSSession(
             assets_->speech_tokenizer_weights, decoder_config, execution_context(),
             speech_decoder_graph_arena_bytes_, speech_decoder_constant_context_bytes_,
             speech_decoder_weight_storage_type_, conv_weight_storage_type_,
-            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder);
+            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder, conv1d_direct);
     }
     if (assets_->config.variant == Qwen3TTSVariant::Base &&
         task_.task != runtime::VoiceTaskKind::Tts &&
@@ -691,7 +708,19 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
     TalkerCachedStepReleaseGuard release_talker_cached_step_graph(talker_step_.get(), mem_saver_);
     const int64_t text_chunk_size =
         engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize);
-    const auto chunk_requests = runtime::chunk_text_request(request, text_chunk_size);
+    std::vector<runtime::TaskRequest> chunk_requests;
+    if (const auto enabled = runtime::find_option(request.options, {"text_normalization"});
+        request.text_input && enabled && runtime::parse_bool_option(*enabled, "text_normalization")) {
+        const auto language = runtime::find_option(request.options, {"language"}).value_or(request.text_input->language);
+        auto spoken = request;
+        const auto start = Clock::now();
+        spoken.text_input->text = text_normalizer_.normalize(request.text_input->text, language);
+        debug::timing_log_scalar("qwen3_tts.text_normalization_ms", engine::debug::elapsed_ms(start));
+        debug::trace_log_scalar("qwen3_tts.text_normalization.text", spoken.text_input->text);
+        chunk_requests = runtime::chunk_text_request(spoken, text_chunk_size);
+    } else {
+        chunk_requests = runtime::chunk_text_request(request, text_chunk_size);
+    }
     if (assets_->config.variant == Qwen3TTSVariant::VoiceDesign) {
         Qwen3TTSVoiceDesignPromptBuilder prompt_builder(
             text_tokenizer_,

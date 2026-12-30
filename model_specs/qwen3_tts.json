@@ -196,6 +196,13 @@
         "required": false
       },
       {
+        "name": "text_normalization",
+        "type": "bool",
+        "description": "Rewrite numbers, dates, money and units of the synthesis text as words with the shared text normalization of the request language. Needs a language with a pack; the text is unchanged when the language is auto or has none (Portuguese). The reference transcript is not touched. Default false.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "text_chunk_size",
         "type": "int",
         "description": "Maximum UTF-8 codepoints per long-form text chunk; default 8192.",
@@ -330,6 +337,14 @@
         "required": false,
         "default": "native",
         "preset": "weight_type_full"
+      },
+      {
+        "name": "conv1d_direct",
+        "type": "enum",
+        "description": "Speech decoder convolutions through the direct CPU kernels (conv1d_direct) instead of the ggml graphs; default off. auto uses them on a CPU session when the CPU has AVX-512F or AVX2+FMA and keeps the ggml graphs otherwise (other backends, other CPUs); scalar, avx2 and avx512 force one kernel and are rejected on a non-CPU session or a CPU without it. Audio differs from off by float rounding. These convolutions keep F32 weights whatever conv_weight_type says.",
+        "values": ["auto", "off", "scalar", "avx2", "avx512"],
+        "required": false,
+        "default": "off"
       },
       {
         "name": "conv_weight_type",

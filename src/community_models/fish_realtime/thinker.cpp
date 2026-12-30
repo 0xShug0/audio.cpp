@@ -1,6 +1,7 @@
 #include "engine/community_models/fish_realtime/session.h"
 
 #include "engine/community_models/fish_drama3/backbone.h"
+#include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/moe_options.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/session_base.h"
@@ -84,10 +85,13 @@ public:
     }
 
     runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        const auto wall_start = std::chrono::steady_clock::now();
         if (!request.audio_input) throw runtime::InvalidRequestError("Fish Thinker requires input audio");
         const auto & input = *request.audio_input;
         validate_audio(input.sample_rate, input.channels, input.samples.size());
-        return generate(parse_request(request), input.samples, {});
+        auto output = generate(parse_request(request), input.samples, {});
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+        return output;
     }
 
     runtime::StreamingPolicy streaming_policy() const override {

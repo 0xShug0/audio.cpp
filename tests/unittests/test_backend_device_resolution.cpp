@@ -414,6 +414,58 @@ void test_embedding_support() {
             "unaligned quantized embedding");
 }
 
+void test_metal_q8_0_pair_support() {
+    using engine::core::supports_metal_q8_0_pair;
+    ensure_backends_loaded();
+    BackendHandle cpu(engine::core::init_backend({BackendType::Cpu, 0, 1}));
+
+    require(!supports_metal_q8_0_pair(nullptr, 64, 128),
+            "null backend must reject Metal Q8_0 pair probe");
+    require(!supports_metal_q8_0_pair(cpu.handle, 64, 128),
+            "CPU must reject Metal Q8_0 pair probe");
+    require(!supports_metal_q8_0_pair(cpu.handle, 48, 128),
+            "unaligned in_features must reject Metal Q8_0 pair probe");
+    require(!supports_metal_q8_0_pair(cpu.handle, 0, 128),
+            "non-positive in_features must reject Metal Q8_0 pair probe");
+    require(!supports_metal_q8_0_pair(cpu.handle, 64, 0),
+            "non-positive out_features must reject Metal Q8_0 pair probe");
+
+    bool checked_metal = false;
+    for (const auto & device : engine::core::list_backend_devices()) {
+        if (device.backend_option.empty()) {
+            continue;
+        }
+        const auto type = backend_type_for_option(device.backend_option);
+        if (!type.has_value() || *type == BackendType::Cpu) {
+            continue;
+        }
+        BackendHandle handle(engine::core::init_backend({*type, device.index, 1}));
+        if (*type != BackendType::Metal) {
+            require(!supports_metal_q8_0_pair(handle.handle, 64, 128),
+                    device.backend + " must reject Metal Q8_0 pair probe");
+            continue;
+        }
+        checked_metal = true;
+        require(supports_metal_q8_0_pair(handle.handle, 64, 128),
+                "Metal supports valid Q8_0 two-row pair lowering");
+        require(!supports_metal_q8_0_pair(handle.handle, 64, 127),
+                "Metal pair lowering requires an even output size");
+        require(!supports_metal_q8_0_pair(handle.handle, 48, 128),
+                "Metal pair lowering requires block-aligned input features");
+        require(!supports_metal_q8_0_pair(handle.handle, 0, 128),
+                "Metal pair lowering rejects non-positive input features");
+        require(!supports_metal_q8_0_pair(handle.handle, 64, 0),
+                "Metal pair lowering rejects non-positive output features");
+        require(!supports_metal_q8_0_pair(handle.handle, -32, 128),
+                "Metal pair lowering rejects negative input features");
+        require(!supports_metal_q8_0_pair(handle.handle, 64, -2),
+                "Metal pair lowering rejects negative output features");
+    }
+    if (!checked_metal) {
+        std::cout << "  skipping Metal Q8_0 pair probe checks (Metal backend unavailable)\n";
+    }
+}
+
 void test_host_and_best_backends_still_resolve() {
     BackendConfig cpu;
     cpu.type = BackendType::Cpu;
@@ -803,6 +855,7 @@ int main() {
         test_unregistered_backends_are_rejected();
         test_host_and_best_backends_still_resolve();
         test_embedding_support();
+        test_metal_q8_0_pair_support();
         test_device_name_resolution_synthetic_cases();
         test_best_and_effective_backend_resolution_synthetic_cases();
         test_device_name_resolution_live_round_trip();

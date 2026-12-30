@@ -51,7 +51,54 @@ import {
   assert.equal(joinSubtitleText('你好', '世界'), '你好世界');
   assert.equal(joinSubtitleText('Hello', ','), 'Hello,');
   assert.equal(joinSubtitleText('Hello', 'world'), 'Hello world');
+  assert.equal(joinSubtitleText('안녕하세요', '여러분'), '안녕하세요 여러분');
   console.log('PASS CJK and punctuation text joining');
+}
+
+// 2b. Cues built from words keep the spacing and punctuation of the transcript.
+{
+  const cueText = (text, words, maxChars = 42) => buildCuesFromTranscript({
+    text,
+    sample_rate: 10,
+    words: words.map((word, i) => ({ word, start_sample: i, end_sample: i + 1 }))
+  }, { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text).join('|');
+  for (const [transcript, words] of [
+    ['오늘은 서울의 역사와', ['오늘은', '서울의', '역사와']],
+    ['สวัสดี ครับ', ['สวัส', 'ดี', 'ครับ']],
+    ['2024年，用GPU。', ['20', '24', '年', '用', 'G', 'PU']],
+    ['他说「你好」，走了。', ['他', '说', '你好', '走', '了']],
+    ['Well, well-known.', ['Well,', 'well', 'known']],
+    // Quotation marks and brackets missing from the words, on the words, and split off.
+    ['"Hello" world.', ['Hello', 'world.']],
+    ['He said "Hello world" twice.', ['He', 'said', 'Hello', 'world', 'twice.']],
+    ['He said "Hello world" twice.', ['He', 'said', '"Hello', 'world"', 'twice.']],
+    ['(note) next', ['note', 'next']],
+    ['«Привет» мир', ['Привет', 'мир']],
+    ['“Hello” world', ['Hello', 'world']],
+    ["rock 'n' roll", ['rock', 'n', 'roll']],
+    ["rock 'n' roll", ['rock', "'n'", 'roll']],
+    ["don't", ['don', 't']],
+    ['5" pipe', ['5', 'pipe']],
+    ['"A" "B"', ['A', 'B']],
+    ['"A" "B"', ['"A"', '"B"']],
+    ['¿Qué tal? ¡Bien!', ['Qué', 'tal', 'Bien']],
+    ['- Yes. - No!', ['Yes', 'No']],
+    ['Bonjour ! Oui.', ['Bonjour', 'Oui']]
+  ]) {
+    assert.equal(cueText(transcript, words), transcript);
+  }
+  // A mark put back after the period does not hide the end of the sentence.
+  assert.equal(cueText('"Hello world." Then', ['Hello', 'world.', 'Then'], 20), '"Hello world."|Then');
+  // Marks stay with their word when the cue ends between two words.
+  assert.equal(cueText('He said (loudly) no', ['He', 'said', 'loudly', 'no'], 8), 'He said|(loudly)|no');
+  assert.equal(cueText('他说「你好」', ['他', '说', '你好'], 5), '他说|「你好」');
+  // A line break in the transcript is a space.
+  assert.equal(cueText('Hello.\n-\nHi', ['Hello', 'Hi']), 'Hello. - Hi');
+  // Words that are not in the transcript are joined as if there were none.
+  assert.equal(cueText('Three cats', ['3', 'cats', 'sat']), '3 cats sat');
+  // Long Whisper transcripts have a space after every Chinese character.
+  assert.equal(cueText('你 好 世 界', ['你', '好', '世', '界']), '你好世界');
+  console.log('PASS word cues keep transcript spacing and punctuation');
 }
 
 // 3. Segment-level fallback splits overlong segments proportionally.
@@ -95,6 +142,48 @@ import {
   console.log('PASS plain-text fallback timing distribution');
 }
 
+// 4b. Long lines are not split inside a number.
+{
+  const lines = (text, maxChars) => buildCuesFromTranscript({ text, timing: { audio_duration_ms: 8000 } },
+    { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text);
+  assert.deepEqual(lines('The new factory cost the company 1,250,000 dollars.', 42),
+    ['The new factory cost the company 1,250,000', 'dollars.']);
+  assert.deepEqual(lines('We now recommend version 3.14 to everyone.', 28), ['We now recommend version', '3.14 to everyone.']);
+  assert.deepEqual(lines('Die neue Halle kostet insgesamt 10.000,50 Euro netto.', 42),
+    ['Die neue Halle kostet insgesamt 10.000,50', 'Euro netto.']);
+  // Text without spaces is cut before the number.
+  assert.deepEqual(lines('新工厂的建设总共花费了大约1,250,000元比计划多了很多', 18), ['新工厂的建设总共花费了大约', '1,250,000元比计划多了很多']);
+  assert.deepEqual(lines('今天下午的会议12:30开始请大家准时', 10), ['今天下午的会议', '12:30开始请大家', '准时']);
+  // A number longer than the line is still cut, and a comma after a number is still a boundary.
+  assert.deepEqual(lines('1234567890123', 5), ['12345', '67890', '123']);
+  assert.deepEqual(lines('In the year 2024, prices went up again.', 28), ['In the year 2024,', 'prices went up again.']);
+  console.log('PASS long lines are not split inside a number');
+}
+
+// 4c. Text without spaces is not cut between a sign and its number, nor inside a character.
+{
+  const lines = (text, maxChars) => buildCuesFromTranscript({ text, timing: { audio_duration_ms: 8000 } },
+    { maxChars, maxGapSec: 0.7 }).cues.map((c) => c.text);
+  assert.deepEqual(lines('Low:-12°C', 6), ['Low:', '-12°C']);
+  assert.deepEqual(lines('今天最低气温−12°C左右', 7), ['今天最低气温', '−12°C左右']);
+  assert.deepEqual(lines('这件衣服价格$19.99元', 7), ['这件衣服价格', '$19.99元']);
+  assert.deepEqual(lines('亏损大约是-$500万元', 7), ['亏损大约是', '-$500万元']);
+  // A sign and number that do not fit in one line are cut between them, as the number still fits.
+  assert.deepEqual(lines('$19.99', 5), ['$', '19.99']);
+  // A hyphen or a range is not a sign.
+  assert.deepEqual(lines('感染了COVID-19病毒的人', 9), ['感染了COVID-', '19病毒的人']);
+  assert.deepEqual(lines('从2020-2024年一共五年', 7), ['从2020-', '2024年一共', '五年']);
+
+  assert.deepEqual(lines('Hello🌞World', 6), ['Hello', '🌞Worl', 'd']);
+  assert.deepEqual(lines('大家点赞👍🏽一下吧', 5), ['大家点赞', '👍🏽一', '下吧']);
+  assert.deepEqual(lines('我们来自🇻🇳🇺🇦两国', 6), ['我们来自', '🇻🇳', '🇺🇦两国']);
+  assert.deepEqual(lines('นี่คือน้ำดื่ม', 5), ['นี่คื', 'อน้ำ', 'ดื่ม']);
+  // An emoji longer than the line is cut into whole parts.
+  assert.deepEqual(lines('👨‍👩‍👧‍👦', 11), ['👨‍👩‍👧‍👦']);
+  assert.deepEqual(lines('👨‍👩‍👧‍👦', 5), ['👨‍👩', '👧‍👦']);
+  console.log('PASS signs stay with their number and characters stay whole');
+}
+
 // 5. Split at cursor (Enter) and no-op at boundaries.
 {
   const cues = [{ id: 'c1', start: 1, end: 5, text: 'Hello world' }];
@@ -114,6 +203,10 @@ import {
   assert.equal(split.cues[1].end, 5);
   assert.equal(split.focusIndex, 1);
   assert.equal(split.focusCursor, 0);
+
+  // The split button cuts in the middle, which can be inside an emoji.
+  const emoji = splitCueAtCursor([{ id: 'c1', start: 0, end: 4, text: 'Hello🌞World' }], 0, 6);
+  assert.deepEqual(emoji.cues.map((c) => c.text), ['Hello', '🌞World']);
   console.log('PASS splitCueAtCursor');
 }
 
@@ -180,4 +273,23 @@ import {
     'WEBVTT\n\n00:00:00.500 --> 00:00:02.250\nLine one\n\n00:00:03.000 --> 00:00:04.500\nArrow —> safe\n'
   );
   console.log('PASS active cue lookup, timestamp formatting/parsing, video detection, and SRT/VTT export');
+}
+
+// A blank line inside the editor must not end the exported cue.
+{
+  for (const text of ['First\n\nSecond', 'First\r\n \t\r\nSecond', 'First\r\rSecond']) {
+    const cues = [
+      { id: 'a', start: 1, end: 2, text },
+      { id: 'b', start: 3, end: 4, text: 'Next' }
+    ];
+    assert.equal(
+      serializeVtt(cues),
+      'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFirst\nSecond\n\n00:00:03.000 --> 00:00:04.000\nNext\n'
+    );
+    assert.equal(
+      serializeSrt(cues),
+      '1\n00:00:01,000 --> 00:00:02,000\nFirst\nSecond\n\n2\n00:00:03,000 --> 00:00:04,000\nNext\n'
+    );
+  }
+  console.log('PASS multiline cue export preserves text after blank lines');
 }

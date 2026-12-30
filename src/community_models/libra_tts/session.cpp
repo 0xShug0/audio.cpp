@@ -1,4 +1,5 @@
 #include "engine/community_models/libra_tts/loader.h"
+#include "engine/framework/debug/profiler.h"
 #include "engine/framework/runtime/language.h"
 #include "engine/framework/text/language.h"
 
@@ -299,7 +300,10 @@ public:
         if (mode_ != runtime::RunMode::Offline) {
             throw runtime::InvalidRequestError("Libra-TTS run requires an offline session");
         }
-        return synthesize(request, false);
+        const auto wall_start = std::chrono::steady_clock::now();
+        auto result = synthesize(request, false);
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+        return result;
     }
 
 private:

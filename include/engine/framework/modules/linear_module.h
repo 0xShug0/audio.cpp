@@ -19,6 +19,7 @@ struct LinearConfig {
     bool vulkan_q4_0_f32_activation_lowering = false;
     // Project each matrix in a rank-3/4 input with the same weights instead of flattening its rows.
     bool preserve_batch_dims = false;
+    bool metal_q8_0_pair_lowering = false;
 };
 
 struct LinearWeights {

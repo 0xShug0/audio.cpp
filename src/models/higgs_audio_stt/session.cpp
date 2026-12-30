@@ -181,6 +181,13 @@ void HiggsAudioSTTSession::prepare(const runtime::SessionPreparationRequest & re
 }
 
 runtime::TaskResult HiggsAudioSTTSession::run(const runtime::TaskRequest & request) {
+    const auto wall_start = Clock::now();
+    auto result = run_offline_request(request);
+    debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(wall_start));
+    return result;
+}
+
+runtime::TaskResult HiggsAudioSTTSession::run_offline_request(const runtime::TaskRequest & request) {
     require_prepared("Higgs Audio STT run()");
     auto normalized_request = request;
     normalized_request.options = normalize_request_options(request.options);
@@ -308,7 +315,9 @@ runtime::TaskResult HiggsAudioSTTSession::run_single(const HiggsAudioSTTRequest 
     debug::timing_log_scalar("higgs_audio_stt.audio_encoder_ms", engine::debug::elapsed_ms(encoder_start, encoder_end));
     debug::timing_log_scalar("higgs_audio_stt.text_decoder_ms", engine::debug::elapsed_ms(text_decoder_start, text_decoder_end));
     debug::timing_log_scalar("higgs_audio_stt.postprocess_ms", engine::debug::elapsed_ms(postprocess_start, postprocess_end));
-    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    if (task_.mode == runtime::RunMode::Streaming) {
+        debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+    }
     debug::trace_log_scalar("higgs_audio_stt.prompt_tokens", prompt.input_ids.size());
     debug::trace_log_scalar("higgs_audio_stt.audio_chunks", features.chunks);
     debug::trace_log_scalar("higgs_audio_stt.audio_frames", features.frames);

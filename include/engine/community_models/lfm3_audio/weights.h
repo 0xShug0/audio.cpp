@@ -5,7 +5,7 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/execution_context.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/modules/transformers/lfm_decoder_runtime.h"
 
 #include <ggml-backend.h>
@@ -13,7 +13,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,25 +30,14 @@ struct Lfm3WeightOptions {
 class Lfm3Weights {
 public:
     Lfm3Weights(core::ExecutionContext & execution, std::string name, size_t context_bytes, Lfm3WeightOptions options);
-    core::BackendWeightStore & plain() noexcept { return plain_; }
+    core::MatmulWeightStore placement;
     core::TensorValue load_tensor(const assets::TensorSource & source, const std::string & name,
                                  assets::TensorStorageType storage, const std::vector<int64_t> & shape);
     core::TensorValue load_f32_tensor(const assets::TensorSource & source, const std::string & name,
                                      const std::vector<int64_t> & shape);
-    ggml_backend_buffer_type_t matmul_buffer_type(ggml_type type, int64_t rows, int64_t cols) const;
-    void upload();
 private:
-    struct Extra {
-        ggml_backend_buffer_type_t type;
-        std::unique_ptr<core::BackendWeightStore> store;
-    };
     Lfm3WeightOptions options_;
-    core::ExecutionContext & execution_;
-    std::string name_;
-    size_t context_bytes_;
-    core::BackendWeightStore plain_;
-    std::vector<ggml_backend_buffer_type_t> extra_buffer_types_;
-    std::vector<Extra> extra_;
+    ggml_backend_t backend_;
 };
 
 // Storage type for matmul/lookup weights on `backend`: Native keeps the stored type unless it is BF16 and the

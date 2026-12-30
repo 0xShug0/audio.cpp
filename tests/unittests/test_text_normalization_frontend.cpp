@@ -458,6 +458,16 @@ void test_languages() {
     require_eq(n::Frontend(n::chinese()).normalize("H3 DS4 H264 R2D2 GPT-5 iPhone15"),
         std::string("H3 DS4 H264 R2D2 GPT-5 iPhone15"), "explicit Chinese identifier splitting leaves defaults unchanged");
     const n::Frontend chinese(n::chinese());
+    require_eq(chinese.normalize("共￥86.40，另付¥5。"), std::string("共八十六点四零元，另付五元。"),
+               "Chinese yuan signs preserve decimal precision and attach to surrounding prose");
+    const std::vector<std::pair<std::string, std::string>> yuan_amounts = {
+        {"100元", "一百元"}, {"100万元", "一百万元"}, {"3.5亿", "三点五亿"}, {"1000日元", "一千日元"},
+        {"100 萬元", "一百 萬元"}, {"3.5億", "三点五億"}, {"86.40", "八十六点四零元"}
+    };
+    for (const auto sign : {"¥", "￥"}) {
+        for (const auto & entry : yuan_amounts)
+            require_eq(chinese.normalize(sign + entry.first), entry.second, "Chinese currency suffix " + (sign + entry.first));
+    }
     const std::vector<std::pair<std::string, std::string>> chinese_cardinals = {
         {"10000", "一万"}, {"1000000", "一百万"}, {"10001", "一万零一"},
         {"10010", "一万零一十"}, {"1010", "一千零一十"}, {"100000001", "一亿零一"},
@@ -470,11 +480,21 @@ void test_languages() {
         {"糖和水按3:20配", "糖和水按三比二十配"}, {"糖和水的比例是3:20。", "糖和水的比例是三比二十。"},
         {"配比为 1:10", "配比为 一比十"}, {"比例：2:15", "比例：二比十五"}, {"比分3:20落后", "比分三比二十落后"},
         {"以3:20的比例混合", "以三比二十的比例混合"}, {"按照1:10稀释", "按照一比十稀释"},
+        {"糖和水按4:25配成糖水", "糖和水按四比二十五配成糖水"}, {"可以按3:20配制", "可以按三比二十配制"},
+        {"可以以3:20的比例混合", "可以以三比二十的比例混合"}, {"可以以3:20混合", "可以以三比二十混合"},
+        {"请将浓缩液和水以1:10稀释。", "请将浓缩液和水以一比十稀释。"},
+        {"树脂和固化剂以3:20混合均匀。", "树脂和固化剂以三比二十混合均匀。"},
+        {"甲液和乙液以3:20配比。", "甲液和乙液以三比二十配比。"},
         // Other ratio spellings are not clocks and stay written.
         {"比例是16:9", "比例是16:9"},
         // Clocks without an adjacent ratio word keep their reading.
         {"比赛20:45才结束", "比赛二十点四十五分才结束"}, {"闹钟改成6:50吧", "闹钟改成六点五十分吧"},
         {"按20:45配送", "按二十点四十五分配送"}, {"按3:20的时间出发", "按三点二十分的时间出发"},
+        // 以 inside 可以 and 所以 is not a ratio marker.
+        {"明早可以8:15配制第一批药吗？", "明早可以八点十五分配制第一批药吗？"},
+        {"明早可以8:15混合材料吗？", "明早可以八点十五分混合材料吗？"},
+        {"可以8:15配比材料吗？", "可以八点十五分配比材料吗？"}, {"所以8:15稀释", "所以八点十五分稀释"},
+        {"按8:15配送", "按八点十五分配送"},
         {"比分在20:45更新", "比分在二十点四十五分更新"}, {"比例会议3:20开始", "比例会议三点二十分开始"},
         // Leading zeros, seconds and meridiems are clock notation.
         {"比分：09:30", "比分：九点三十分"}, {"比例是1:05", "比例是一点五分"},
@@ -715,7 +735,7 @@ void test_cjk_class_selection() {
         if (rule.name == "pronunciation.pinyin") pinyin_heuristic = rule.basis == n::RuleBasis::ContextHeuristic;
     require_eq(pinyin_heuristic, true, "pinyin inference declares its contextual basis");
     chinese.numeric_classes = std::vector<n::NumericClass>{n::NumericClass::Money};
-    require_eq(n::Frontend(n::chinese(chinese)).normalize("价值$50，编号12"), std::string("价值五十美元，编号12"), "Chinese money-only grammar shares semantic selection");
+    require_eq(n::Frontend(n::chinese(chinese)).normalize("价值$50，合¥360，编号12"), std::string("价值五十美元，合三百六十元，编号12"), "Chinese money-only grammar shares semantic selection");
 }
 
 void test_english_class_selection() {

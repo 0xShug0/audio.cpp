@@ -51,6 +51,8 @@ To say “Bonjour”, replace the language and text arguments in the example abo
 
 | Option | Default | Meaning |
 |---|---|---|
+| `language` | `en` | Select the [text language](#languages-and-phonemes) with `--language`. |
+| `seed` | Random | Set the semantic sampler seed with `--seed`. |
 | `temperature` | `0.9` | Sampling temperature. Set to `0` for greedy decoding. |
 | `top_k` | `50` | Audio-token candidate limit. |
 | `top_p` | `0.9` | State-sampling probability mass, in `(0, 1]`. |
@@ -87,7 +89,7 @@ Call `reset()` to discard an unfinished utterance.
 - Built-in pronunciation is best effort. Mandarin tones, number readings, Japanese counters and word boundaries, can differ from upstream.
 - Slow text delivery can delay audible speech. Send an opening phrase when available.
 
-## Convert to GGUF
+## Conversion
 
 Download `model.safetensors`, `config.json` and `phoneme_vocab.json` from
 [herimor/voxtream3](https://huggingface.co/herimor/voxtream3). Also obtain the

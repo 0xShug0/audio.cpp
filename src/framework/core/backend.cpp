@@ -728,6 +728,25 @@ bool buffer_type_supports_matmul_weight(
     return supported;
 }
 
+bool buffer_type_supports_matmul_id_weight(
+    ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type,
+    int64_t ne0, int64_t ne1, int64_t experts, int64_t selected, int64_t tokens) {
+    auto * device = backend ? ggml_backend_get_device(backend) : nullptr;
+    if (!device || !buffer_type || ne0 <= 0 || ne1 <= 0 || ne0 % ggml_blck_size(type) != 0 ||
+        selected <= 0 || selected > experts || tokens <= 0) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the expert weight buffer probe context");
+
+    auto * bank = ggml_new_tensor_3d(ctx.get(), type, ne0, ne1, experts);
+    auto * input = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, ne0, 1, tokens);
+    auto * ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, selected, tokens);
+    ggml_backend_buffer_ptr buffer(ggml_backend_buft_alloc_buffer(buffer_type, 0));
+    bank->buffer = buffer.get();
+    return ggml_backend_dev_supports_op(device, ggml_mul_mat_id(ctx.get(), bank, input, ids));
+}
+
 bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config) {
     const auto block = ggml_blck_size(type);
     const auto width = config.width == 0 ? block : config.width;
@@ -744,6 +763,23 @@ bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeCo
     }
     auto * ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, config.tokens);
     return ggml_backend_supports_op(backend, ggml_get_rows(ctx.get(), table, ids));
+}
+
+bool supports_metal_q8_0_pair(ggml_backend_t backend, int64_t in_features, int64_t out_features) {
+    const auto block = ggml_blck_size(GGML_TYPE_Q8_0);
+    if (!backend || backend_type(backend) != BackendType::Metal ||
+        in_features <= 0 || out_features <= 0 || in_features % block != 0) {
+        return false;
+    }
+    ggml_context_ptr ctx(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
+    if (!ctx) throw std::runtime_error("failed to initialize the Metal Q8_0 pair probe context");
+
+    auto * weight = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q8_0, in_features, out_features);
+    auto * input = ggml_new_tensor_2d(
+        ctx.get(), GGML_TYPE_F32, in_features, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR_ROWS);
+    auto * op = ggml_mul_mat(ctx.get(), weight, input);
+    ggml_mul_mat_set_lowering(op, GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR);
+    return ggml_backend_supports_op(backend, op);
 }
 
 bool is_hip_buffer(ggml_backend_buffer_t buffer) {

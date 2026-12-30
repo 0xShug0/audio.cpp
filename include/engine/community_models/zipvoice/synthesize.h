@@ -52,6 +52,7 @@ struct ZipVoiceSynthesisRequest {
     float target_rms = 0.1F;
     uint32_t seed = 666;
     bool fixed_seed = true;
+    bool text_normalization = false;
 };
 
 struct ZipVoiceSynthesisResult {

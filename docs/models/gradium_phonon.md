@@ -100,16 +100,20 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | Option | Type / values | Default | Description |
 |---|---|---|---|
 | `frames_after_eos` | `int` | `-1` | Frames kept after EOS, counting the EOS frame; -1 keeps 4 for texts of up to four words and 2 otherwise, as the reference does. Declared range: minimum -1. |
-| `max_frames` | `int` | `0` | Maximum generated audio frames; zero estimates the cap from text length. Captured during session preparation. Declared range: minimum 0. |
+| `max_frames` | `int` | `0` | Maximum generated audio frames; zero estimates the cap from text length. Declared range: minimum 0. |
 | `text_chunk_tokens` | `int` | `50` | Tokenizer tokens per text chunk; must be positive, default 50. Set during preparation and overridable per request. Declared range: minimum 1. |
-| `temperature` | `float` | `0.3` | Positive flow noise temperature. Captured during session preparation. |
-| `seed` | `int` | random | Noise seed; omitted chooses a random seed. Captured during session preparation. Declared range: minimum 0, maximum 4294967295. |
-| `noise_clamp` | `float` | `-1` | Noise clamp; a negative value disables clamping. Captured during session preparation. |
-| `eos_threshold` | `float` | `4` | EOS detection threshold on the EOS logit. Captured during session preparation. |
-| `noise_file` | `path` | Model/session default | Precomputed noise schedule, raw float32 [frames, 32], used as given. Captured during session preparation. |
-| `voice_embedding_file` | `path` | unset | Voice file: a speaker_wavs latent file such as those of gradium/phonon-voices, or an exported voice state. Captured during session preparation. |
+| `temperature` | `float` | `0.3` | Positive flow noise temperature. |
+| `seed` | `int` | random | Noise seed; omitted chooses a random seed. Declared range: minimum 0, maximum 4294967295. |
+| `noise_clamp` | `float` | `-1` | Noise clamp; a negative value disables clamping. |
+| `eos_threshold` | `float` | `4` | EOS detection threshold on the EOS logit. |
+| `noise_file` | `path` | Model/session default | Precomputed noise schedule, raw float32 [frames, 32], used as given. |
+| `voice_embedding_file` | `path` | unset | Voice file: a speaker_wavs latent file such as those of gradium/phonon-voices, or an exported voice state. |
 | `text_chunk_size` | `int` | unset | Optional per-request character chunk size; otherwise use sentence/token budgeting. |
 | `export_voice_state_file` | `path` | unset | Export the prepared voice state during session preparation. |
+
+Each request can override the prepared voice and generation settings for one
+clip. Omitted options inherit the prepared values. Voice state export still
+runs only during preparation.
 
 ## Session Options (use with `--session-option`)
 

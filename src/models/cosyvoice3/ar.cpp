@@ -487,10 +487,15 @@ public:
         std::vector<float> logits = std::move(prefill.logits);
         timing_start = Clock::now();
         for (int64_t step = 0; step < max_len; ++step) {
-            auto log_probs = log_softmax(logits);
             if (step < min_len) {
-                log_probs[static_cast<size_t>(sos)] = -std::numeric_limits<float>::infinity();
+                // Every token from speech_token_size on ends the loop below, so none of them may be
+                // sampled before min_len. The softmax comes after the mask, as in the Python reference.
+                std::fill(
+                    logits.begin() + static_cast<std::ptrdiff_t>(config.speech_token_size),
+                    logits.end(),
+                    -std::numeric_limits<float>::infinity());
             }
+            auto log_probs = log_softmax(logits);
             const int32_t token = ras_sample(
                 std::move(log_probs),
                 decoded_tokens,

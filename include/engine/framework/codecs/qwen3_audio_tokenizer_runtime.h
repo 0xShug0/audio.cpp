@@ -3,6 +3,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/modules/conv1d_direct.h"
 #include "engine/framework/runtime/session.h"
 
 #include <array>
@@ -118,7 +119,10 @@ public:
         engine::assets::TensorStorageType linear_weight_storage_type,
         engine::assets::TensorStorageType conv_weight_storage_type,
         bool flash_attention,
-        bool stateful_stream = false);
+        bool stateful_stream = false,
+        // Direct CPU convolutions with F32 weights instead of the ggml graphs (audio equal up to rounding), resolved
+        // against execution_context's backend. A family that sets it declares a session option.
+        modules::conv1d_direct::Policy conv1d_direct = modules::conv1d_direct::Policy::Off);
     ~Qwen3SpeechTokenizerDecoderRuntime();
 
     runtime::AudioBuffer decode(const Qwen3SpeechCodes & codec_codes) const;

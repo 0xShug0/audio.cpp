@@ -53,7 +53,7 @@
       {
         "name": "max_frames",
         "type": "int",
-        "description": "Maximum generated audio frames; zero estimates the cap from text length. Captured during session preparation.",
+        "description": "Maximum generated audio frames; zero estimates the cap from text length. Can be overridden per request.",
         "required": false,
         "min": 0,
         "default": 0
@@ -69,14 +69,14 @@
       {
         "name": "temperature",
         "type": "float",
-        "description": "Positive flow noise temperature. Captured during session preparation.",
+        "description": "Positive flow noise temperature. Can be overridden per request.",
         "required": false,
         "default": 0.3
       },
       {
         "name": "seed",
         "type": "int",
-        "description": "Noise seed; omitted chooses a random seed. Captured during session preparation.",
+        "description": "Noise seed; omitted chooses a random seed. Can be overridden per request.",
         "required": false,
         "min": 0,
         "max": 4294967295
@@ -84,27 +84,27 @@
       {
         "name": "noise_clamp",
         "type": "float",
-        "description": "Noise clamp; a negative value disables clamping. Captured during session preparation.",
+        "description": "Noise clamp; a negative value disables clamping. Can be overridden per request.",
         "required": false,
         "default": -1
       },
       {
         "name": "eos_threshold",
         "type": "float",
-        "description": "EOS detection threshold on the EOS logit. Captured during session preparation.",
+        "description": "EOS detection threshold on the EOS logit. Can be overridden per request.",
         "required": false,
         "default": 4
       },
       {
         "name": "noise_file",
         "type": "path",
-        "description": "Precomputed noise schedule, raw float32 [frames, 32], used as given. Captured during session preparation.",
+        "description": "Precomputed noise schedule, raw float32 [frames, 32], used as given. Can be overridden per request.",
         "required": false
       },
       {
         "name": "voice_embedding_file",
         "type": "path",
-        "description": "Voice file: a speaker_wavs latent file such as those of gradium/phonon-voices, or an exported voice state. Captured during session preparation.",
+        "description": "Voice file: a speaker_wavs latent file such as those of gradium/phonon-voices, or an exported voice state. Can be overridden per request.",
         "required": false
       },
       {

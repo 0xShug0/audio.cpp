@@ -120,6 +120,12 @@ bool cpu_backend_has_feature(ggml_backend_t backend, const char * feature);
 bool buffer_type_supports_matmul_weight(
     ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type, int64_t ne0, int64_t ne1);
 
+// Probe MUL_MAT_ID with a [ne0, ne1, experts] bank in GGML order and
+// one F32 input vector per token, broadcast across the selected experts.
+bool buffer_type_supports_matmul_id_weight(
+    ggml_backend_t backend, ggml_backend_buffer_type_t buffer_type, ggml_type type,
+    int64_t ne0, int64_t ne1, int64_t experts, int64_t selected, int64_t tokens);
+
 enum class EmbeddingUsage { Lookup, TiedOutput };
 
 struct EmbeddingProbeConfig {
@@ -132,6 +138,10 @@ struct EmbeddingProbeConfig {
 // Metadata-only GET_ROWS check. TiedOutput also checks an F32-input projection
 // with the same weight. Supply the actual shape to check backend size limits.
 bool supports_embedding(ggml_backend_t backend, ggml_type type, EmbeddingProbeConfig config = {});
+
+// Metadata-only check for GGML_MUL_MAT_LOWERING_METAL_Q8_0_PAIR on Metal with a
+// Q8_0 [in_features, out_features] weight and two F32 activation rows.
+bool supports_metal_q8_0_pair(ggml_backend_t backend, int64_t in_features, int64_t out_features);
 
 BackendType backend_type(ggml_backend_t backend);
 // Whether `buffer` lives on a device owned by the HIP (ROCm) registry.

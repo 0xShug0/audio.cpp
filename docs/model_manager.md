@@ -156,8 +156,10 @@ It records the source revision and per-file metadata used for freshness checks.
 File presence alone is not an integrity check. Manually copied or older packages
 can remain usable while showing **Version unknown**. Reinstall with `--overwrite`
 to refresh the manifest; installing without it can simply report **Already installed**.
-Update status compares available per-file identifiers, not just the repository's
-latest commit.
+Update status reports an update if any per-file identifier differs, and reports
+**Up to date** only when all identifiers match. Reused shared files retain their
+installed identifiers when known; overwrite refreshes their metadata for installed
+sibling packages as well.
 
 Both managers download into staging directories before publishing files. An
 interrupted process can leave staging data; use `clean` (native) or

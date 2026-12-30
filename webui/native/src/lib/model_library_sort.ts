@@ -167,7 +167,14 @@ export function sortModelGroups<T extends SortableModelGroup>(
   });
 }
 
-export function formatModelAddedBadge(entry: { added_date?: string; first_tag?: string | null }): string {
+export function modelReleaseTag(entry: SortableModelEntry, serverVersion?: string): string {
+  if (entry.first_tag) return entry.first_tag;
+  // The embedded UI is built before the release tag exists.
+  if (!serverVersion || !/^v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(serverVersion)) return 'Unreleased';
+  return serverVersion.startsWith('v') ? serverVersion : `v${serverVersion}`;
+}
+
+export function formatModelAddedBadge(entry: SortableModelEntry, serverVersion?: string): string {
   if (!entry.added_date) return '';
-  return `Added ${entry.added_date} · ${entry.first_tag || 'Unreleased'}`;
+  return `Added ${entry.added_date} · ${modelReleaseTag(entry, serverVersion)}`;
 }

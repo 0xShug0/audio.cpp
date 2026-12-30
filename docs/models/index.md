@@ -4,7 +4,7 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (74)
+- [Text-to-speech](#text-to-speech) (75)
 - [Voice cloning](#voice-cloning) (49)
 - [Singing voice conversion](#singing-voice-conversion) (3)
 - [Speech recognition (ASR)](#speech-recognition-asr) (46)
@@ -13,7 +13,7 @@ Auto-generated from `model_specs/*.json`.
 - [Voice activity detection (VAD)](#voice-activity-detection-vad) (3)
 - [Wake word](#wake-word) (3)
 - [Turn detection](#turn-detection) (2)
-- [Speech-to-speech](#speech-to-speech) (18)
+- [Speech-to-speech](#speech-to-speech) (19)
 - [Voice conversion](#voice-conversion) (8)
 - [Music generation](#music-generation) (16)
 - [Sound effects](#sound-effects) (9)
@@ -1000,6 +1000,19 @@ English PocketTTS Small 18m, 7m, and 2m models, with regular and ReFL variants, 
 - **PocketTTS Small English 7m F32 GGUF**: [`PocketTTS-Small-GGUF/english-7m/english-7m-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-7m/english-7m-f32.gguf), [`PocketTTS-Small-GGUF/english-7m/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-7m/embeddings/alba.safetensors)
 - **PocketTTS Small English 2m ReFL F32 GGUF**: [`PocketTTS-Small-GGUF/english-2m-refl/english-2m-refl-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m-refl/english-2m-refl-f32.gguf), [`PocketTTS-Small-GGUF/english-2m-refl/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m-refl/embeddings/alba.safetensors)
 - **PocketTTS Small English 2m F32 GGUF**: [`PocketTTS-Small-GGUF/english-2m/english-2m-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m/english-2m-f32.gguf), [`PocketTTS-Small-GGUF/english-2m/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m/embeddings/alba.safetensors)
+
+</details>
+
+### Pokka TTS (`pokka_tts`) - experimental
+
+Pokka TTS (bgub/pokka): a prefix-LM flow transformer over 32-dim latents with a one-step LSD flow head and a causal Vocos vocoder at 24 kHz. Pokka Mini (110M) and Pokka (421M) share the family. This port covers English text with the built-in voices. See docs/models/pokka_tts.md.
+
+<details>
+<summary>3 packages</summary>
+
+- **Pokka Mini Q8_0** **(default)**: [`Pokka-TTS-GGUF/pokka-mini-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-q8_0.gguf)
+- **Pokka Mini F16**: [`Pokka-TTS-GGUF/pokka-mini-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-f16.gguf)
+- **Pokka Mini F32**: [`Pokka-TTS-GGUF/pokka-mini-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-f32.gguf)
 
 </details>
 
@@ -2326,7 +2339,26 @@ Experimental community port of the Nemotron-H speech language model for offline 
 
 Offline speech recognition with punctuation for 23 languages in 12 packs of 1 to 4 languages each: a 63M-parameter Zipformer2 encoder with a transducer and Silero VAD segmentation.
 
-No downloadable packages in the spec.
+<details>
+<summary>15 packages</summary>
+
+- **TinyASR AR Q4_0**: [`tinyasr-ar-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-ar-q4_0.gguf)
+- **TinyASR EN-ES-IT-PT Q4_0**: [`tinyasr-en-es-it-pt-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-es-it-pt-q4_0.gguf)
+- **TinyASR EN-FA Q4_0**: [`tinyasr-en-fa-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-fa-q4_0.gguf)
+- **TinyASR EN-KM Q4_0**: [`tinyasr-en-km-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-km-q4_0.gguf)
+- **TinyASR EN-RU-UK F16**: [`tinyasr-en-ru-uk-f16.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-f16.gguf)
+- **TinyASR EN-RU-UK F32**: [`tinyasr-en-ru-uk-f32.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-f32.gguf)
+- **TinyASR EN-RU-UK Q4_0** **(default)**: [`tinyasr-en-ru-uk-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q4_0.gguf)
+- **TinyASR EN-RU-UK Q8_0**: [`tinyasr-en-ru-uk-q8_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-en-ru-uk-q8_0.gguf)
+- **TinyASR FR-DE Q4_0**: [`tinyasr-fr-de-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-fr-de-q4_0.gguf)
+- **TinyASR HI-MR-UR Q4_0**: [`tinyasr-hi-mr-ur-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-hi-mr-ur-q4_0.gguf)
+- **TinyASR ID-MS Q4_0**: [`tinyasr-id-ms-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-id-ms-q4_0.gguf)
+- **TinyASR PL-CS-SK Q4_0**: [`tinyasr-pl-cs-sk-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-pl-cs-sk-q4_0.gguf)
+- **TinyASR TR-AZ Q4_0**: [`tinyasr-tr-az-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-tr-az-q4_0.gguf)
+- **TinyASR UZ Q4_0**: [`tinyasr-uz-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-uz-q4_0.gguf)
+- **TinyASR ZH Q4_0**: [`tinyasr-zh-q4_0.gguf`](https://huggingface.co/amx-community/TinyASR-GGUF/resolve/56a6230b4e486b5cd00caff028644a8051bc3992/tinyasr-zh-q4_0.gguf)
+
+</details>
 
 ### Whistle ASR (`whistle_asr`) - experimental
 
@@ -2709,6 +2741,20 @@ AudioSR performs latent-diffusion audio super-resolution from an input waveform.
 Built-in denoise, enhancement, and audio super-resolution utilities with separately downloaded weights.
 
 No downloadable packages in the spec.
+
+### GigaEdge Enhance (`gigaedge_enhance`) - experimental
+
+GigaEdge Enhance speech denoising: 48 kHz discriminator quality48 and hybrid48 checkpoints, plus the 8 kHz fast8 narrowband checkpoint.
+
+<details>
+<summary>4 packages</summary>
+
+- **GigaEdge Enhance quality48 F32 GGUF** **(default)**: [`gigaedge-enhance-quality48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-quality48-f32.gguf)
+- **GigaEdge Enhance quality48 NPU Engine RKNN (RK3588) (f16)**: [`rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/rk3588/gigaedge-enhance-quality48-rk3588-f16.rknn)
+- **GigaEdge Enhance hybrid48 F32 GGUF**: [`gigaedge-enhance-hybrid48-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-hybrid48-f32.gguf)
+- **GigaEdge Enhance fast8 F32 GGUF**: [`gigaedge-enhance-fast8-f32.gguf`](https://huggingface.co/wOvANAI/GigaEdge-Enhance-GGUF/resolve/main/gigaedge-enhance-fast8-f32.gguf)
+
+</details>
 
 ### Haru (`haru`) - experimental
 

@@ -25,7 +25,7 @@ namespace engine::models::moonshine_asr {
 namespace {
 
 constexpr const char * kFamily = "moonshine_asr";
-constexpr float kDefaultAudioChunkSeconds = 60.0F;
+constexpr float kDefaultAudioChunkSeconds = 30.0F;
 
 std::filesystem::path default_vad_model_path() {
     return engine::assets::resolve_bundled_asset(std::filesystem::path("assets") / "framework" / "models" / "silero_vad");

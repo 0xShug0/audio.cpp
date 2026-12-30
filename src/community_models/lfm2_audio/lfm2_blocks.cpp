@@ -13,7 +13,7 @@ namespace engine::community_models::lfm2_audio::lfm2_blocks {
 using core::TensorShape;
 using core::TensorValue;
 
-std::vector<LayerWeights> load_layers(WeightStores & stores, const assets::TensorSource & source, const Lfm2BackboneConfig & config) {
+std::vector<LayerWeights> load_layers(core::MatmulWeightStore & stores, const assets::TensorSource & source, const Lfm2BackboneConfig & config) {
     auto & store = stores.plain();
     const int64_t d = config.hidden_size;
     const int64_t ff = config.intermediate_size;

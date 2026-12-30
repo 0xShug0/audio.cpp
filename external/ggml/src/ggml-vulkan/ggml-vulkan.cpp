@@ -14192,7 +14192,11 @@ static void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
     // discard any unsubmitted command buffers
     ctx->compute_ctx.reset();
     // wait for any pending command buffers to finish
-    ggml_vk_synchronize(ctx);
+    try {
+        ggml_vk_synchronize(ctx);
+    } catch (const vk::DeviceLostError & e) {
+        GGML_LOG_WARN("ggml_vulkan: device lost during backend cleanup: %s\n", e.what());
+    }
 
     ggml_vk_graph_cleanup(ctx);
 
@@ -14729,7 +14733,15 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
     return false;
 }
 
-static void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+// After device loss, graph teardown must not resubmit pending work.
+static void ggml_vk_discard_pending_work(ggml_backend_vk_context * ctx) {
+    ctx->submit_pending = false;
+    ctx->almost_ready_fence_pending = false;
+    ctx->compute_ctx.reset();
+    ctx->transfer_ctx.reset();
+}
+
+static void ggml_vk_synchronize(ggml_backend_vk_context * ctx) try {
     VK_LOG_DEBUG("ggml_vk_synchronize()");
 
     bool do_transfer = !ctx->compute_ctx.expired();
@@ -14790,6 +14802,9 @@ static void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
         }
         ctx->compute_ctx.reset();
     }
+} catch (const vk::DeviceLostError &) {
+    ggml_vk_discard_pending_work(ctx);
+    throw;
 }
 
 static void ggml_backend_vk_synchronize(ggml_backend_t backend) {
@@ -15286,7 +15301,7 @@ static int32_t find_first_set(uint32_t x) {
     return ret;
 }
 
-static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) try {
     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
     ctx->pointwise_fusion = 0;
@@ -15677,6 +15692,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     return GGML_STATUS_SUCCESS;
 
     UNUSED(backend);
+} catch (const vk::DeviceLostError &) {
+    ggml_vk_discard_pending_work(static_cast<ggml_backend_vk_context *>(backend->context));
+    throw;
 }
 
 // Sort the graph for improved parallelism.

@@ -5,10 +5,10 @@ Opt-in, per-stage acceleration of one model stage on Rockchip RK3588/RK3576/RK35
 different project. Here a single model stage that already computes through its own graph and
 `ExecutionContext` is routed to a pre-compiled RKNN network instead of ggml.
 
-Currently implemented for three families: the `qwen3_tts` speech tokenizer decoder (the vocoder,
-codes to PCM), the `piper_tts` VITS decoder (latent to PCM) and the `kokoro_tts` iSTFTNet
-generator (latent to spectrogram). Everything below is measured on an
-Orange Pi 5 Plus (RK3588, 4x A76 + 4x A55).
+Currently implemented for `qwen3_tts`, `piper_tts`, `kokoro_tts`, `inflect_v2`,
+`cosyvoice3`, `omnivoice`, and the partial `gigaedge_enhance` quality48 suffix: only
+its `fb_model` and `blender` run on the NPU, while the mel/SNR/film prefix stays on CPU.
+Everything below is measured on an Orange Pi 5 Plus (RK3588, 4x A76 + 4x A55).
 
 **Conditions on the board numbers.** Every RTF, ms and RSS figure here was taken with the vendor
 `rknpu_ondemand` governor, which ramps the NPU to its 1000 MHz OPP: check
@@ -67,14 +67,15 @@ reaches the NPU through the driver's own device nodes — see `docs/docker.md`.
 
 ## Model preparation
 
-Prebuilt engines for RK3588 ship as `rknn` packages in the model specs, for the three families
-whose engines are validated on that board — install them like any other package and name the
+Prebuilt engines for RK3588 ship as `rknn` packages in the model specs, for the families
+whose engines are validated on that board: install them like any other package and name the
 files by bare file name in the plan:
 
 ```bash
 python3 tools/model_manager_v2.py install piper_lessac_medium_decoder_rk3588
 python3 tools/model_manager_v2.py install kokoro_82m_generator_rk3588
 python3 tools/model_manager_v2.py install qwen3_tts_0_6b_base_speech_decoder_rk3588
+python3 tools/model_manager_v2.py install gigaedge_enhance_quality48_rk3588
 ```
 
 Each installs into the family's GGUF weight directory, so an `exec_plan` artifact can name it by
@@ -489,6 +490,55 @@ to a cold repack), and cache I/O failures are logged as a warning, never fatal -
 repacks. The cache grows ~812 MB per weight fingerprint inside the model dir and is never
 pruned; swapping checkpoints strands the old set.
 
+### GigaEdge Enhance quality48 suffix
+
+`gigaedge_enhance.exec_plan` exposes component `network` with implementations `ggml`
+(default) and `rknn`; RKNN is valid only for `quality48` and requires `artifacts.main`.
+The engine contains only the `fb_model` two-layer GRU and the `blender` convolution
+stack. The mel projection, SNR recurrence, Fourier embeddings, and fb/sb films stay on
+the CPU in FP32: sending the whole ONNX graph to RKNN hits unsupported Loop/sequence/If/
+ReduceL2 operators, and FP16 phase rounding near magnitude 42 (spacing ~0.031) gives
+~0.03 cosine/sine error and ~0.02 mask error. The host seam passes four 160-element
+tensors (`gee_mel_fb_in`, `gee_mel_mod`, `gee_sb_scale`, `gee_sb_bias`) plus hidden,
+conv1 and conv3 state; the engine returns the updated states and compressed mask.
+Explicit RKNN selection needs `ENGINE_ENABLE_RKNN` and fails without fallback when
+disabled; `hybrid48` and `fast8` reject the RKNN plan. The runtime enforces
+`fb_hidden_size=256` and the exact 7-input/4-output shapes, layouts and floating types;
+mismatched checkpoint weights are not a supported configuration. If an inference error
+occurs during a stream, the stream is marked failed and its processor states are reset,
+so reset/restart it before reuse.
+
+Compile the engine with the RKNN Toolkit venv and the training source checkout:
+
+```bash
+<rknn-venv>/bin/python tools/rknn/prepare_gigaedge_enhance_rknn.py \
+  --onnx <GigaEdge-Enhance>/quality48/onnx/model.onnx \
+  --train-src <giga-edge-enhance>/train \
+  --output gigaedge-enhance-quality48-rk3588-f16.rknn
+```
+
+The tool validates the quality48 topology, maps ONNX weights into the streaming model,
+checks full/trimmed PyTorch and ONNX outputs within `1e-4`, rejects unsupported ops and
+custom domains, and compiles non-quantized FP16 (`do_quantization=False`) for RK3588. It
+requires Python >= 3.10 because it imports the training streaming modules.
+
+Measured on this board (librknnrt 2.3.2, RKNPU driver 0.9.8, 1000 MHz OPP): offline and
+streaming output are identical and finite. Against the FP32 ONNX reference, the
+4800-sample fixture gives max |Δ| 7.93e-4, RMSE 1.90e-4, correlation 0.999894856; a 5 s
+48 kHz fixture gives max |Δ| 6.91e-4, RMSE 8.09e-5, correlation 0.996307740; stress
+fixtures (quiet/loud/noise 5 s and 30 s tones) give max |Δ| up to 7.37e-3, all finite. With
+`--threads 4`, medians of three complete CLI runs on the 5 s fixture:
+
+| Path | Wall | CPU user + sys |
+|---|---|---|
+| CPU offline | 1.008 s | 3.207 s |
+| RKNN offline | 0.834 s | 1.409 s |
+| CPU streaming | 1.035 s | 3.324 s |
+| RKNN streaming | 0.907 s | 1.424 s |
+
+The NPU suffix lowers CPU time ~2.3x while reducing wall time; parity uses a `1e-2`
+gate because recurrent states cross the NPU in FP16. Only quality48 has an RKNN path.
+
 ## Verified
 
 - Export stage: stepwise-vs-full-decode self-check 111.4 dB at B=64 and 103.7 dB at B=16,
@@ -577,6 +627,7 @@ the configurable components:
 | Inflect v2 `decoder` | `inflect_v2.exec_plan` | `ggml`, `rknn` | RKNN: required `main` |
 | CosyVoice3 `flow` | `cosyvoice3.exec_plan` | `ggml`, `rknn` | RKNN: required `main` (comma-separated ladder of per-length engines) |
 | OmniVoice `generator` | `omnivoice.exec_plan` | `ggml`, `rknn` | RKNN: required `main` (comma-separated ladder of per-length engines) |
+| GigaEdge Enhance `network` | `gigaedge_enhance.exec_plan` | `ggml`, `rknn` | RKNN: required `main` (quality48 only; host mel/SNR/film prefix stays on CPU) |
 
 These options also work with older GGUFs whose embedded specs do not declare
 `exec_plan`; the model validates the plan without requiring a spec override.

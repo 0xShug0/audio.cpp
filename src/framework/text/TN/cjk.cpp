@@ -199,6 +199,16 @@ protected:
         }
         return read_scalar(number);
     }
+    std::string read_money(const Money & value, const Context & context) const override {
+        if (value.currency == "CNY" && value.scale.empty()) {
+            // The following text already supplies the unit or scale (¥100万元, ¥1000日元).
+            auto suffix = context.text.substr(context.offset + context.length);
+            while (!suffix.empty() && suffix.front() == ' ') suffix.remove_prefix(1);
+            for (const std::string_view unit : {"元", "圆", "圓", "日元", "日圆", "日圓", "人民币", "人民幣", "万", "萬", "亿", "億"})
+                if (suffix.substr(0, unit.size()) == unit) return read_scalar(value.amount);
+        }
+        return LanguagePack::read_money(value, context);
+    }
     std::string read_time(const Time & value, const Context & context) const override {
         // H:MM is also ratio notation. Read it as a ratio only when written exactly
         // that way (no seconds, meridiem or leading zero) next to a ratio word.
@@ -211,7 +221,10 @@ protected:
     std::optional<TimeVocabulary> times() const override { return TimeVocabulary{"点", "分", "秒", options_.time_patterns}; }
     std::optional<TelephoneVocabulary> telephones() const override { return TelephoneVocabulary{"", "加"}; }
     std::map<std::string, UnitAffixes> units() const override { return options_.units; }
-    std::map<std::string, CurrencyVocabulary> currencies() const override { return {{"USD", {"", "美元", {"$", "US$"}}}}; }
+    std::map<std::string, CurrencyVocabulary> currencies() const override {
+        return {{"USD", {"", "美元", {"$", "US$"}}},
+                {"CNY", {"", "元", {"¥", "￥"}}}};
+    }
     NumericSyntax numeric_syntax() const override {
         NumericSyntax syntax;
         syntax.compounds = options_.compounds;
@@ -265,9 +278,11 @@ private:
         };
         trim();
         while (!after.empty() && after.front() == ' ') after.remove_prefix(1);
+        // 可以8:15混合, 所以8:15混合: 以 is part of another word here, not a ratio marker.
+        if (ends_with("可以") || ends_with("所以")) return false;
         // 按3:20配, 以3:20的比例: both sides are required, since 按20:45配送 is a clock.
         if (ends_with("按") || ends_with("按照") || ends_with("以")) {
-            for (const std::string_view word : {"的比例", "的配比", "比例", "配比", "配制", "调配", "混合", "稀释"})
+            for (const std::string_view word : {"的比例", "的配比", "比例", "配比", "配制", "配成", "调配", "混合", "稀释"})
                 if (after.substr(0, word.size()) == word) return true;
             constexpr std::string_view mix = "配";
             return after.substr(0, mix.size()) == mix && word_boundary_after(after, mix.size());
