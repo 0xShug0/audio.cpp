@@ -654,12 +654,15 @@ void test_vad_session_planner_runs_vad_internally() {
         speech(700, 760),
     };
 
-    const auto chunks = engine::audio::plan_vad_audio_chunks(audio, vad, {250, 50, 10});
+    std::vector<engine::runtime::SpeechSegment> found;
+    const auto chunks = engine::audio::plan_vad_audio_chunks(audio, vad, {250, 50, 10}, &found);
     engine::test::require(vad.prepared, "mock VAD was prepared");
     engine::test::require_eq(vad.runs, 1, "mock VAD run count");
     engine::test::require_eq(chunks.size(), static_cast<size_t>(2), "mock VAD planned chunk count");
     require_span(chunks[0], 90, 310, "mock VAD first chunk");
     require_span(chunks[1], 690, 770, "mock VAD second chunk");
+    engine::test::require_eq(found.size(), static_cast<size_t>(3), "speech segments handed to the caller");
+    require_span(found[1].span, 230, 300, "speech segment without merging or padding");
 }
 
 void test_audio_chunk_mode_parser() {

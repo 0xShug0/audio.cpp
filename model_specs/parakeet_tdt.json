@@ -95,6 +95,13 @@
         "required": false,
         "min": 0.001,
         "default": 30
+      },
+      {
+        "name": "vad_speech_recovery",
+        "type": "bool",
+        "description": "With audio_chunk_mode=vad, decode speech the VAD found once more where the decoder wrote no word for two seconds or longer; default false.",
+        "required": false,
+        "default": false
       }
     ],
     "session": [
