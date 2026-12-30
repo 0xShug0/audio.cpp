@@ -470,6 +470,39 @@ void test_missed_speech() {
                               silent[0].speech.front().span.start_sample == 100,
                           "a span without any word");
 
+    // At 10 samples a second: pauses over 0.5 s, padding 0.1 s, parts from 1 s to 0.9 of a 30 s chunk.
+    const auto retries = [&](std::vector<engine::runtime::SpeechSegment> speech, engine::runtime::TimeSpan gap,
+                             int64_t max_samples) {
+        return plan_missed_speech_retries({0, gap, std::move(speech)}, 5, 1, 10, max_samples);
+    };
+    const auto parts = retries({heard(100, 120), heard(124, 150), heard(170, 175), heard(190, 230)}, {100, 240}, 270);
+    engine::test::require_eq(parts.size(), size_t(2), "cut at the long pauses, without the short part");
+    engine::test::require(parts[0].start_sample == 100 && parts[0].end_sample == 151, "a short pause is kept");
+    engine::test::require(parts[1].start_sample == 189 && parts[1].end_sample == 231, "padding inside the gap");
+    engine::test::require(retries({heard(0, 300)}, {0, 300}, 270).empty(), "a whole chunk is not decoded again");
+    engine::test::require(retries({heard(300, 320)}, {300, 320}, 18).empty(), "nor is a short whole chunk");
+    const auto nearly_full = retries({heard(100, 399)}, {100, 399}, 300);
+    engine::test::require(nearly_full.size() == 1 && nearly_full[0].start_sample == 100 &&
+                              nearly_full[0].end_sample == 399,
+                          "padding adds no empty part of its own");
+
+    engine::test::require(is_reliable_retry(4, {3, 5, 5, 5, 9, 12}), "ordinary speech");
+    engine::test::require(!is_reliable_retry(4, {3, 5, 5, 5, 5, 12}), "too many tokens on one frame");
+    engine::test::require(!is_reliable_retry(1, {3, 5}), "one word for seconds of speech");
+    engine::test::require(!is_reliable_retry(0, {}), "no words");
+
+    std::vector<engine::runtime::WordTimestamp> crowded = {word(0, 160), word(160, 160), word(160, 200), word(320, 320)};
+    separate_words(crowded, 80, 1000);
+    engine::test::require(crowded[0].span.end_sample == 160 && crowded[1].span.start_sample == 160 &&
+                              crowded[1].span.end_sample == 200 && crowded[2].span.start_sample == 200 &&
+                              crowded[2].span.end_sample == 240 && crowded[3].span.end_sample == 400,
+                          "every word has a length and none overlap");
+    std::vector<engine::runtime::WordTimestamp> last = {word(320, 320), word(320, 320)};
+    separate_words(last, 80, 360);
+    engine::test::require(last[0].span.end_sample == 340 && last[1].span.start_sample == 340 &&
+                              last[1].span.end_sample == 360,
+                          "words on the last frame stay inside the audio");
+
     auto spoken = words;
     spoken[0].word = "Et";
     spoken[1].word = "alors?";

@@ -166,6 +166,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `keep_language_tags` | `bool` | `false` | Keep language tag tokens in decoded text; default false. |
 | `audio_chunk_mode` | `auto`, `fixed`, `vad`, `none` | `auto` | Offline audio chunking mode. fixed selects overlapping long-form windows regardless of offline_mode; vad uses the configured VAD model (Silero by default) to skip silence; auto follows offline_mode. Offline input is downmixed and resampled as needed. |
 | `audio_chunk_duration_sec` | `float` | `30` | VAD maximum chunk duration in seconds; default 30. Fixed/long_form windows use the session setting, not this request override. Declared range: minimum 0.001. |
+| `vad_speech_recovery` | `bool` | `false` | With audio_chunk_mode=vad, decode speech the VAD found once more where the decoder wrote no word for two seconds or longer; default false. |
 
 ## Session Options (use with `--session-option`)
 
@@ -283,9 +284,10 @@ human-readable words. Each completed word ends at the next word's emission
 boundary; the final word ends at the final token's predicted duration boundary,
 clamped to the encoded audio.
 
-With `audio_chunk_mode=vad`, as in the stateless long-form strategy, a word ends
-with the predicted duration of its last token, so a pause after it is not
-counted as part of the word.
+With `vad_speech_recovery=true`, as in the stateless long-form strategy, a word
+ends with the predicted duration of its last token, so a pause after it is not
+counted as part of the word, and punctuation that stands alone joins the word
+before it.
 
 ## Buffered streaming
 
@@ -348,11 +350,15 @@ locates the bundled Silero VAD model. `auto` keeps the existing Parakeet
 `offline_mode` behavior.
 
 The decoder sometimes falls silent inside a chunk and writes nothing for a
-sentence or more. VAD mode compares the words of each chunk with the speech the
-VAD found: a gap between words that holds at least two seconds of speech is cut
-at its pauses and decoded once more, and the words found are put in its place.
-This also applies to the other families that use this session (Phonon-2, Bark 3,
-Fluid Speech and Haas).
+sentence or more. `--request-option vad_speech_recovery=true` compares the words
+of each chunk with the speech the VAD found. A gap between words that holds at
+least two seconds of speech is cut at its pauses and decoded once more, and the
+words found are put in its place. It is off by default: how much it finds depends
+on the recording, and every retry costs time. A retry is skipped when it would be
+shorter than a second or would repeat nearly the whole chunk, and its result is
+dropped when it has a single word or more than three tokens on one encoder frame.
+With `--log`, `parakeet_tdt.vad.recovery_retries`, `recovery_retried_sec`,
+`recovery_rejected` and `recovered_words` show what it did.
 
 ## Performance
 
