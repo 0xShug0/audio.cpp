@@ -348,23 +348,31 @@ the queue is empty — that is `AUDIOCPP_OK`, not an error.
 
 ### Streaming callbacks (ABI 0.5)
 
-Sessions that publish events to a sink (such as streaming TTS) can register a
-synchronous `audiocpp_stream_event_callback`. A NULL session returns
-`AUDIOCPP_ERR_INVALID_ARGUMENT`; an offline session returns
-`AUDIOCPP_ERR_NOT_AVAILABLE`. A pull-only streaming session may accept
-registration without delivering any callbacks.
+Use `audiocpp_stream_set_event_callback()` to receive synchronous events from
+streaming sessions that publish them, such as TTS. A pull-only session may
+accept registration without invoking the callback. Passing a NULL session
+returns `AUDIOCPP_ERR_INVALID_ARGUMENT`, and passing an offline session returns
+`AUDIOCPP_ERR_NOT_AVAILABLE`.
 
-The callback's event, its result view, and any pointers returned by result or
-event accessors are borrowed for that invocation only. Copy any audio samples,
-strings, or other data you need after the callback returns into caller-owned
-storage before returning. Do not free the callback event or its result view.
-Events returned through `audiocpp_stream_push()` or
-`audiocpp_stream_next_event()` are owned by the caller and must be freed with
-`audiocpp_event_free()`; copy any data you need after freeing the event.
+The callback's event, its result view and pointers from their accessors are
+borrowed until the callback returns. Copy any data you need later (such as
+audio samples or strings) into your own storage before returning. Do not free
+either handle. Free caller-owned events from `audiocpp_stream_push()` or
+`audiocpp_stream_next_event()` with `audiocpp_event_free()` after copying any
+data you need to keep.
 
-For a streaming TTS session that accepts a text request, the following C example
-retains the first nonempty audio event that fits in a caller-owned buffer. The
-final result is still retrieved with `audiocpp_stream_finish()`.
+Pass NULL as the callback to clear the sink and return to the family's usual
+pull or final-result behaviour. Keep the callback and its `user_data` context
+alive until the sink is successfully cleared or the session is freed.
+
+Moonshine ASR can deliver an empty, non-final event both to the callback and
+as the event returned by the same push. Check the result accessors for data.
+
+The following example copies the first nonempty audio payload that fits in the
+caller's buffer and retrieves the final result of a streaming TTS request.
+It links against ABI 0.5 or later. Bindings that load symbols dynamically must
+check the ABI version before resolving the callback symbol (see
+[Versioning](#versioning)).
 
 ```c
 #include "audiocpp.h"
@@ -413,19 +421,7 @@ audiocpp_status run_tts(audiocpp_session * session, const audiocpp_request * req
 }
 ```
 
-This example links against ABI 0.5 or later. Bindings that load symbols dynamically
-must check the major and the 0.5 minor threshold before resolving
-`audiocpp_stream_set_event_callback`; use the pull API on older compatible
-libraries. Keep the callback and its `user_data` context alive until the sink
-has been successfully cleared (or the session is freed). The caller also owns
-any final result returned by `run_tts` and must free it with
-`audiocpp_result_free()`.
-
-Passing NULL as the callback clears the sink, leaving subsequent runs to the
-family's usual pull/final-result behavior. Callback delivery does not imply
-that a push returns no event: Moonshine ASR, for example, can both deliver and
-return an empty, non-final event for the same audio chunk. A callback or a
-non-NULL event alone does not guarantee an audio or text payload.
+Free any final result returned by `run_tts()` with `audiocpp_result_free()`.
 
 ## Cancellation
 
