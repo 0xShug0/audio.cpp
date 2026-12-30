@@ -230,6 +230,26 @@ json::Value string_value(const std::string & value) { return json::Value::make_s
 json::Value bool_value(bool value) { return json::Value::make_bool(value); }
 json::Value number_value(uint64_t value) { return json::Value::make_number(static_cast<double>(value)); }
 
+json::Value file_metadata(const RemoteFileInfo & info) {
+    return json::Value::make_object({
+        {"size", info.size ? number_value(*info.size) : json::Value::make_null()},
+        {"etag", string_value(info.etag)},
+    });
+}
+
+json::Value read_manifest(const Package & package, const std::filesystem::path & models_root) {
+    try {
+        auto manifest = json::parse_file(manifest_path(package, models_root));
+        if (json::optional_string(manifest, "repo", "") == package.repo &&
+            json::optional_string(manifest, "requested_revision", "") == package.revision &&
+            manifest.find("files") && manifest.require("files").is_object()) {
+            return manifest;
+        }
+    } catch (const std::exception &) {
+    }
+    return json::Value::make_null();
+}
+
 std::vector<Package> parse_specs(const std::vector<std::pair<std::string, std::string>> & specs) {
     std::vector<Package> packages;
     std::set<std::string> ids;
@@ -683,8 +703,8 @@ struct PackageManager::Impl {
         return *found;
     }
 
-    std::set<std::filesystem::path> shared_outputs(const Package & package) const {
-        std::set<std::filesystem::path> shared;
+    std::map<std::filesystem::path, std::vector<const Package *>> shared_outputs(const Package & package) const {
+        std::map<std::filesystem::path, std::vector<const Package *>> shared;
         const auto root = models_root / package.target_directory;
         for (const auto & other : packages) {
             if (other.id == package.id || other.repo != package.repo || other.revision != package.revision ||
@@ -694,7 +714,7 @@ struct PackageManager::Impl {
                 const auto output = root / stripped_path(package, remote);
                 for (const auto & other_remote : other.files) {
                     if (remote == other_remote && output == other_root / stripped_path(other, other_remote)) {
-                        shared.insert(output);
+                        shared[output].push_back(&other);
                     }
                 }
             }
@@ -806,10 +826,45 @@ std::string PackageManager::install(
         }
         std::filesystem::remove_all(staging);
 
-        // Include reused sidecars in the per-package manifest as well.
+        // Reused bytes retain their installed identity, independent of the remote HEAD.
         for (const auto & [remote, output] : plan) {
-            (void) output;
-            if (remote_files.count(remote) == 0) remote_files.emplace(remote, remote_info(package, remote, &ms_cache));
+            if (remote_files.count(remote) != 0) continue;
+            RemoteFileInfo info;
+            info.size = std::filesystem::file_size(output);
+            for (const auto * owner : shared.at(output)) {
+                if (owner->download_kind != package.download_kind) continue;
+                const auto manifest = read_manifest(*owner, impl_->models_root);
+                if (manifest.is_null()) continue;
+                const auto * stored = manifest.require("files").find(remote);
+                if (!stored || json::optional_i64(*stored, "size", -1) < 0 ||
+                    static_cast<uint64_t>(json::optional_i64(*stored, "size", -1)) != *info.size) continue;
+                const auto etag = trim_quotes(json::optional_string(*stored, "etag", ""));
+                if (etag.empty()) continue;
+                if (!info.etag.empty() && info.etag != etag) {
+                    info.etag.clear();
+                    break;
+                }
+                info.etag = etag;
+            }
+            remote_files.emplace(remote, std::move(info));
+        }
+        // Overwriting a shared file also changes the bytes owned by its siblings.
+        if (overwrite) {
+            for (const auto & [remote, output] : downloads) {
+                const auto owners = shared.find(output);
+                if (owners == shared.end()) continue;
+                for (const auto * owner : owners->second) {
+                    if (owner->download_kind != package.download_kind) continue;
+                    const auto manifest = read_manifest(*owner, impl_->models_root);
+                    if (manifest.is_null()) continue;
+                    auto updated = manifest.as_object();
+                    auto files = manifest.require("files").as_object();
+                    files[remote] = file_metadata(remote_files.at(remote));
+                    updated["files"] = json::Value::make_object(std::move(files));
+                    write_text_atomic(manifest_path(*owner, impl_->models_root),
+                        json::stringify(json::Value::make_object(std::move(updated))) + "\n");
+                }
+            }
         }
         json::Value::Object manifest;
         manifest["schema_version"] = number_value(1);
@@ -825,10 +880,7 @@ std::string PackageManager::install(
         manifest["installed_at_unix"] = number_value(static_cast<uint64_t>(std::time(nullptr)));
         json::Value::Object files;
         for (const auto & [remote, info] : remote_files) {
-            json::Value::Object file;
-            file["size"] = info.size ? number_value(*info.size) : json::Value::make_null();
-            file["etag"] = string_value(info.etag);
-            files[remote] = json::Value::make_object(std::move(file));
+            files[remote] = file_metadata(info);
         }
         manifest["files"] = json::Value::make_object(std::move(files));
         write_text_atomic(manifest_path(package, impl_->models_root),
@@ -973,17 +1025,18 @@ std::string PackageManager::inventory(bool query_remote, const std::string & pac
                         size_t compared = 0;
                         bool changed = false;
                         if (const auto * files = manifest.find("files")) {
-                            for (const auto & [name, stored] : files->as_object()) {
-                                const auto found = remote.find(name);
-                                const auto local_etag = trim_quotes(json::optional_string(stored, "etag", ""));
-                                if (found != remote.end() && !local_etag.empty() && !found->second.etag.empty()) {
+                            for (const auto & [name, info] : remote) {
+                                const auto * stored = files->find(name);
+                                if (!stored) continue;
+                                const auto local_etag = trim_quotes(json::optional_string(*stored, "etag", ""));
+                                if (!local_etag.empty() && !info.etag.empty()) {
                                     ++compared;
-                                    changed = changed || local_etag != found->second.etag;
+                                    changed = changed || local_etag != info.etag;
                                 }
                             }
                         }
                         row["version_state"] = string_value(
-                            changed ? "update_available" : compared ? "up_to_date" : "unknown");
+                            changed ? "update_available" : compared == package.files.size() ? "up_to_date" : "unknown");
                     } catch (...) {
                         row["version_state"] = string_value("unknown");
                     }
