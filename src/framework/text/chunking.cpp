@@ -234,6 +234,14 @@ std::vector<WordRange> fit_cjk_runs(
 }
 
 std::vector<TextUnit> split_tag_aware_units(const std::vector<CodepointSpan> & spans) {
+    const auto is_tag_aware_sentence_break = [&spans](size_t i) {
+        if (spans[i].text == "." && i > 0 && i + 1 < spans.size() &&
+            is_ascii_digit(spans[i - 1].codepoint) && is_ascii_digit(spans[i + 1].codepoint)) {
+            return false;
+        }
+        return is_sentence_break(spans[i].text);
+    };
+
     std::vector<TextUnit> units;
     size_t span_pos = 0;
     while (span_pos < spans.size()) {
@@ -301,7 +309,7 @@ std::vector<TextUnit> split_tag_aware_units(const std::vector<CodepointSpan> & s
             while (span_pos < spans.size() &&
                    !is_ascii_space(spans[span_pos].text) &&
                    !is_tag_open(spans[span_pos].text) &&
-                   !is_sentence_break(spans[span_pos - 1].text)) {
+                   !is_tag_aware_sentence_break(span_pos - 1)) {
                 ++span_pos;
             }
             if (is_sentence_break(spans[span_pos - 1].text)) {
