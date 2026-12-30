@@ -1,5 +1,6 @@
 #include "engine/community_models/zonos3/shared/textnorm.h"
 
+#include "engine/framework/io/text.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/text/preparation.h"
 #include "engine/framework/text/TN/frontend.h"
@@ -10,6 +11,7 @@
 #include "zyphra_textnorm.h"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
@@ -23,7 +25,7 @@ struct Language {
     std::string_view nemo;  // zyphra-textnorm grammar
 };
 
-constexpr std::array<Language, 10> kLanguages{{
+constexpr std::array<Language, 10> kGrammars{{
     {"en_us", "en"}, {"en_gb", "en"}, {"fr_fr", "fr"}, {"de", "de"}, {"es", "es"},
     {"it", "it"}, {"pt_br", "pt"}, {"ja", "ja"}, {"cmn", "zh"}, {"ko", "ko"},
 }};
@@ -51,17 +53,31 @@ std::string take(char * text) {
 
 }  // namespace
 
+std::string zonos3_mini_language(std::string_view language) {
+    // generation.languages entries with a null grammar in Zyphra/ZONOS3-Mini-hf.
+    static constexpr std::string_view passthrough[] = {
+        "ar", "bg", "bn", "cs", "da", "el", "fi", "gu", "he", "hi", "hu", "id",
+        "ka", "kn", "ml", "mr", "ms", "nl", "no", "or", "pa", "pl", "ro", "ru",
+        "sk", "sv", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi",
+    };
+    auto code = io::lowercase_ascii(io::trim_ascii_whitespace(std::string(language)));
+    std::replace(code.begin(), code.end(), '-', '_');
+    for (auto entry : passthrough) {
+        if (code == entry) return code;
+    }
+    return zonos3_language(code);
+}
+
 std::string zonos3_language(std::string_view language) {
     const std::string_view code = language == "en" ? "en_us"
         : language == "fr"                          ? "fr_fr"
         : language == "pt"                          ? "pt_br"
         : language == "zh"                          ? "cmn"
                                                     : language;
-    for (const auto & entry : kLanguages) {
+    for (const auto & entry : kGrammars) {
         if (entry.code == code) return std::string(code);
     }
-    throw runtime::InvalidRequestError(
-        "zonos3 language must be one of en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko (aliases en, fr, pt, zh)");
+    throw runtime::InvalidRequestError("zonos3 unsupported language: " + std::string(language));
 }
 
 std::string zonos3_collapse_line_breaks(const std::string & text) {
@@ -80,7 +96,7 @@ bool zonos3_textnorm_linked() {
 std::string zonos3_normalize_text(const std::string & text, const std::string & language, bool enabled) {
     if (!enabled) return text;
 #if defined(AUDIOCPP_ZONOS3_HAVE_TEXTNORM)
-    for (const auto & entry : kLanguages) {
+    for (const auto & entry : kGrammars) {
         if (entry.code == language) {
             return take(zyphra_textnorm_normalize(
                 &normalizer(), text.data(), text.size(), entry.nemo.data(), entry.nemo.size()));
@@ -94,7 +110,7 @@ std::string zonos3_normalize_text(const std::string & text, const std::string & 
     // Built once and shared across requests.
     static const std::map<std::string_view, tn::Frontend> frontends = [] {
         std::map<std::string_view, tn::Frontend> out;
-        for (const auto & entry : kLanguages) {
+        for (const auto & entry : kGrammars) {
             if (entry.nemo == "pt" || out.find(entry.nemo) != out.end()) continue;
             auto pack = tn::make_language(entry.nemo);
             pack.add_rules({
@@ -104,7 +120,7 @@ std::string zonos3_normalize_text(const std::string & text, const std::string & 
         }
         return out;
     }();
-    for (const auto & entry : kLanguages) {
+    for (const auto & entry : kGrammars) {
         if (entry.code == language) {
             const auto input = tn::normalize_unicode(text, tn::UnicodeForm::NFC);
             return zonos3_collapse_line_breaks(frontends.at(entry.nemo).normalize(input));

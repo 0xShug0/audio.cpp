@@ -74,8 +74,17 @@ int main() {
         expect(zonos3::zonos3_language("en") == "en_us" && zonos3::zonos3_language("zh") == "cmn" &&
                    zonos3::zonos3_language("pt") == "pt_br" && zonos3::zonos3_language("ko") == "ko",
                "language aliases");
-        expect_rejected([] { (void) zonos3::zonos3_language("ru"); },
-                        "zonos3 language must be one of en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko", "language ru");
+        expect(zonos3::zonos3_mini_language(" EN-GB ") == "en_gb", "canonical locale");
+        for (const std::string code : {
+                 "ar", "bg", "bn", "cs", "da", "el", "fi", "gu", "he", "hi", "hu", "id",
+                 "ka", "kn", "ml", "mr", "ms", "nl", "no", "or", "pa", "pl", "ro", "ru",
+                 "sk", "sv", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi"}) {
+            expect(zonos3::zonos3_mini_language(code) == code, "language without grammar: " + code);
+            expect(zonos3::zonos3_normalize_text("Привет!\n12  <laugh/>", code, true) == "Привет! 12  <laugh/>",
+                   "preserve text without grammar: " + code);
+        }
+        expect_rejected([] { (void) zonos3::zonos3_mini_language("xx"); }, "unsupported language", "invalid code");
+        expect_rejected([] { (void) zonos3::zonos3_language("ru"); }, "unsupported language", "Small grammar");
 
         std::vector<float> embedding(192);
         for (size_t i = 0; i < embedding.size(); ++i) embedding[i] = 0.25f * static_cast<float>(i) - 7.0f;

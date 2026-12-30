@@ -40,9 +40,27 @@ On macOS with Apple clang, add `-DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF`
 
 ### Text normalization
 
-Shared [TN](../framework/text_normalization.md) rewrites numbers and other supported
-expressions by default, preserving nonverbal tags. Portuguese currently receives
-line-break cleanup only because shared TN has no Portuguese language pack.
+ZONOS3-Mini supports 43 languages. Set `language` to match your input text.
+It selects preprocessing only and defaults to US English (`en_us`).
+
+With `text_normalization=true` (default), the following languages have rules
+for reading numbers and other supported expressions aloud.
+
+| Language | Request codes | [Shared TN](../framework/text_normalization.md) (default) | Optional zyphra-textnorm |
+|---|---|---|---|
+| English | `en_us` (alias `en`), `en_gb` | Yes | Yes |
+| French | `fr_fr` (alias `fr`) | Yes | Yes |
+| German | `de` | Yes | Yes |
+| Spanish | `es` | Yes | Yes |
+| Italian | `it` | Yes | Yes |
+| Japanese | `ja` | Yes | Yes |
+| Mandarin Chinese | `cmn` (alias `zh`) | Yes | Yes |
+| Korean | `ko` | Yes | Yes |
+| Brazilian Portuguese | `pt_br` (alias `pt`) | Line-break cleanup only | Yes |
+| Other 34 supported languages | [Upstream codes](https://huggingface.co/Zyphra/ZONOS3-Mini-hf#languages) | Line-break cleanup only | Line-break cleanup only |
+
+For languages with only line-break cleanup, write numbers and symbols as words.
+Set `text_normalization=false` to skip this stage entirely, including line-break cleanup.
 
 The upstream [zyphra-textnorm](https://github.com/Zyphra/zyphra-textnorm)
 normalizer remains available as an explicit build option requiring `cargo`:
@@ -52,8 +70,6 @@ git clone --branch v0.1.0 https://github.com/Zyphra/zyphra-textnorm ../zyphra-te
 cmake -S . -B build/zonos3 ... \
   -DAUDIOCPP_ZONOS3_TEXTNORM=ON -DAUDIOCPP_ZONOS3_TEXTNORM_DIR=$PWD/../zyphra-textnorm
 ```
-
-For Portuguese with shared TN, write numbers and symbols as words.
 
 ## Download
 
@@ -165,7 +181,7 @@ Explicit speaker embeddings and reference codes remain the reference for every c
 | Family | `zonos3` |
 | Tasks | `tts`, `clon` |
 | Modes | `offline`, `streaming` |
-| Languages | `en`, `fr`, `de`, `es`, `it`, `pt`, `ja`, `zh`, `ko`. `language` only selects the text-normalization grammar; the model takes no language input. |
+| Languages | 43 languages ([upstream list](https://huggingface.co/Zyphra/ZONOS3-Mini-hf#languages)) |
 | Default package | `zonos3_mini_ptq` |
 | Output | 44.1 kHz mono |
 
@@ -173,8 +189,8 @@ Explicit speaker embeddings and reference codes remain the reference for every c
 
 | Option | Type / values | Default | Description |
 |---|---|---|---|
-| `language` | `en_us`, `en_gb`, `fr_fr`, `de`, `es`, `it`, `pt_br`, `ja`, `cmn`, `ko` (aliases `en`, `fr`, `pt`, `zh`) | `en_us` | Text-normalization grammar. |
-| `text_normalization` | `bool` | `true` | Rewrite supported expressions using shared TN, or zyphra-textnorm when linked. |
+| `language` | Language code | `en_us` | Accepts all 44 upstream codes and aliases `en`, `fr`, `pt`, `zh`. |
+| `text_normalization` | `bool` | `true` | Rewrite supported expressions according to [language coverage](#text-normalization). |
 | `seed` | `int` | random | Sampler seed. Long-form chunk `i` uses `seed + i`. |
 | `max_tokens` | `int` | `2000` | Generated 15 Hz rows per chunk, including the 11-row end-of-speech drain. |
 | `temperature` | `float` | `0.75` | Sampling temperature; `0` decodes greedily. |
