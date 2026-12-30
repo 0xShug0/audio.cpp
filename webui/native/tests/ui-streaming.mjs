@@ -278,9 +278,23 @@ try {
       'Generated chunks use different audio formats and cannot be joined.'));
     assert.equal(speechFixtures.length, 0);
   }
+  console.log('PASS split speech rejects mismatched sample rates and channels');
+
+  const empty = Buffer.from(wav.subarray(0, 44));
+  empty.writeUInt32LE(empty.length - 8, 4);
+  empty.writeUInt32LE(0, 40);
+  speechFixtures.push(wav, empty);
+  await page.locator('button.run').click();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('.runbar .status');
+    return !status?.classList.contains('busy') && (status?.textContent.includes('Complete in') ||
+      status?.textContent.includes('Generated chunks contain no audio samples'));
+  });
+  assert.match(await page.locator('.runbar .status').innerText(), /Generated chunks contain no audio samples/);
+  assert.equal(speechFixtures.length, 0);
+  console.log('PASS split speech rejects zero-frame PCM16 chunks');
   await splitToggle.click();
   assert.equal(await split.isChecked(), false);
-  console.log('PASS split speech rejects mismatched sample rates and channels');
 
   await choose('voxmel-tts-clone');
   await page.locator('#reference').fill('The train arrived on time.');

@@ -54,6 +54,9 @@ export async function concatenateAudioBlobs(blobs: Blob[]): Promise<Blob> {
       return null;
     }
   });
+  if (pcm.some((chunk) => chunk?.frames === 0)) {
+    throw new Error('Generated chunks contain no audio samples and cannot be joined.');
+  }
   const formatError = 'Generated chunks use different audio formats and cannot be joined.';
   // Web Audio decoding resamples to the context rate. Join PCM16 directly.
   if (pcm.every((chunk) => chunk !== null)) {
