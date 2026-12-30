@@ -152,7 +152,7 @@
       {
         "name": "cpu_repack",
         "type": "bool",
-        "description": "Repack eligible offline CPU linear weights for GGML matmul kernels. Can change rounding. Streaming and other backends ignore this option.",
+        "description": "Repack eligible offline CPU linear weights for GGML matmul kernels. Can change rounding. Ignored for AMX buffers, streaming and non-CPU backends.",
         "required": false,
         "default": false
       },

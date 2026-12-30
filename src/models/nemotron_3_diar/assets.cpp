@@ -3,8 +3,10 @@
 
 #include "engine/framework/model_spec/package.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace engine::models::nemotron_3_diar {
 namespace {
@@ -97,7 +99,16 @@ std::shared_ptr<ModelWeights> load_weights(
         execution, "Nemotron 3 Diarization weights", context_bytes,
         cpu_repack ? Repack::Supported : Repack::Disabled);
     auto & store = result->store->plain();
+    // AMX Q8_0 repacking exceeded the encoder parity bound on Xeon.
+    const auto & buffers = result->store->buffer_types();
+    const bool has_amx = std::any_of(buffers.begin(), buffers.end(), [](auto * buffer) {
+        return std::string_view(ggml_backend_buft_name(buffer)) == "AMX";
+    });
     const auto load_linear = [&](const std::string & prefix, int64_t out_features, int64_t in_features, bool use_bias) {
+        if (has_amx) {
+            return modules::binding::linear_from_source(
+                store, source, prefix, storage_type, out_features, in_features, use_bias);
+        }
         modules::LinearWeights weights;
         weights.weight = result->store->load_matmul(source, prefix + ".weight", {out_features, in_features}, storage_type);
         if (use_bias) weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});

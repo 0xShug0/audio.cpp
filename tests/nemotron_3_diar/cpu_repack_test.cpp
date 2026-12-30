@@ -169,6 +169,9 @@ ggml_backend_buffer_type_t expected_buft(
     int64_t in_features,
     int64_t out_features) {
     for (auto * buft : extra) {
+        if (std::string(ggml_backend_buft_name(buft)) == "AMX") return nullptr;
+    }
+    for (auto * buft : extra) {
         if (core::buffer_type_supports_matmul_weight(backend, buft, type, in_features, out_features)) {
             return buft;
         }
