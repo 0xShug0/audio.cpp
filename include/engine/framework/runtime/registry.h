@@ -61,6 +61,7 @@ ModelRegistry make_default_registry(const std::optional<std::filesystem::path> &
  * A path no VAD loader claims is loaded as Silero VAD, as before this helper existed.
  * Silero VAD sessions of the returned model always run on one CPU thread, whatever backend
  * the host asks for: that is faster than a GPU or more threads for its small graphs.
+ * They keep the backend implementation of a host that runs on the CPU.
  */
 std::unique_ptr<ILoadedVoiceModel> load_vad_model(const ModelLoadRequest & request);
 

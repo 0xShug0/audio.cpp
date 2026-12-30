@@ -94,6 +94,18 @@ void test_silero_runs_on_cpu_for_a_host() {
         require(session != nullptr && session->family() == "silero_vad", "Silero session for a GPU host");
     }
 
+    // The implementation of a GPU backend means nothing to the CPU; that of a CPU host is kept.
+    host.backend.impl = "no_such_impl";
+    require(hosted->create_task_session({rt::VoiceTaskKind::Vad, rt::RunMode::Offline}, host) != nullptr,
+            "Silero session for a GPU host with a backend implementation");
+    auto cpu_host = host;
+    cpu_host.backend = {engine::core::BackendType::Cpu, 0, 8, "no_such_impl"};
+    const auto impl_error = error_of([&] {
+        (void)hosted->create_task_session({rt::VoiceTaskKind::Vad, rt::RunMode::Offline}, cpu_host);
+    });
+    require(impl_error.find("no_such_impl") != std::string::npos, "Silero dropped the CPU host's implementation");
+    host.backend.impl.clear();
+
     // Loaded as a model of its own, it runs where the user asks.
     const auto direct = rt::make_default_registry().load(request);
     const auto error = error_of([&] {

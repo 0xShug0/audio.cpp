@@ -376,7 +376,12 @@ public:
     std::unique_ptr<IVoiceTaskSession> create_task_session(
         const TaskSpec & task, const SessionOptions & options) const override {
         auto cpu_options = options;
-        cpu_options.backend = {engine::core::BackendType::Cpu, 0, 1};
+        auto & backend = cpu_options.backend;
+        // An implementation belongs to one backend: a CPU host's is kept, a GPU host's does not exist on the CPU.
+        if (backend.type != engine::core::BackendType::Cpu) backend.impl.clear();
+        backend.type = engine::core::BackendType::Cpu;
+        backend.device = 0;
+        backend.threads = 1;
         return model_->create_task_session(task, cpu_options);
     }
 
