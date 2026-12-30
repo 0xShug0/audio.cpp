@@ -86,6 +86,7 @@ export interface LoadedModel {
 
 export interface ServerHealth {
   status: string;
+  version?: string;
   backend: string;
   models: number;
   ui: boolean;

@@ -7,6 +7,7 @@
   import {
     MODEL_LIBRARY_SORT_OPTIONS,
     formatModelAddedBadge,
+    modelReleaseTag,
     parseModelLibrarySort,
     sortModeLabel,
     sortModelGroups,
@@ -14,6 +15,7 @@
   } from '$lib/model_library_sort';
 
   export let groups: { family: string; label: string; entries: CatalogEntry[] }[];
+  export let serverVersion: string | undefined;
   export let packageSizes: Record<string, ModelPackageSize>;
   export let installJobs: Record<string, ModelInstallJob>;
   export let packageSizeState: string;
@@ -77,7 +79,7 @@
     return new Set(entries.flatMap((e) => (e.install_packages || []).filter((p) => sizes[p.id]?.installed).map((p) => p.id))).size;
   }
   $: filteredGroups = groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => {
-    const tagText = entry.added_date ? `${entry.added_date} ${entry.first_tag || 'unreleased'}` : '';
+    const tagText = entry.added_date ? `${entry.added_date} ${modelReleaseTag(entry, serverVersion)}` : '';
     const matches = `${group.label} ${entry.display_name} ${entry.family} ${tagText}`.toLowerCase().includes(search.trim().toLowerCase());
     if (!matches || (task && workflowForEntry(entry) !== task)) return false;
     if (installation === 'all') return true;
@@ -177,7 +179,7 @@
         {@const job = choice ? installJobs[choice.id] : undefined}
         {@const installed = choice && packageSizes[choice.id]?.installed}
         {@const busy = group.entries.some((e) => e.install_packages?.some((p) => active(installJobs[p.id])))}
-        {@const addedBadge = formatModelAddedBadge(entry)}
+        {@const addedBadge = formatModelAddedBadge(entry, serverVersion)}
         <div class="model-row">
           <div class="identity"><strong>{entry.display_name}</strong><span>{taskLabel(entry)}</span>{#if addedBadge}<span class="added-meta">{addedBadge}</span>{/if}{#if packageCount && entry.install_packages?.every((p) => !!packageSizes[p.id])}<span>{installedCount([entry], packageSizes)} of {packageCount} packages installed</span>{/if}</div>
           {#if choice}
