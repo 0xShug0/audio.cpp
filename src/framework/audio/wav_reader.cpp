@@ -256,20 +256,20 @@ SampleEncoding find_encoding(uint16_t format, uint16_t bits) {
     return {};
 }
 
-bool chunk_is_backed(std::istream & input, std::streampos start, uint32_t size) {
+uint64_t available_bytes(std::istream & input, std::streampos start) {
     if (start == kInvalidPosition) {
-        return false;
+        return 0;
     }
     // Check that we can get back before attempting to move to the end.
     input.seekg(static_cast<std::streamoff>(start), std::ios::beg);
     if (!input) {
         input.clear();
-        return false;
+        return 0;
     }
     input.seekg(0, std::ios::end);
     if (!input) {
         input.clear();
-        return false;
+        return 0;
     }
     const auto end = input.tellg();
     input.clear();
@@ -280,13 +280,13 @@ bool chunk_is_backed(std::istream & input, std::streampos start, uint32_t size) 
         if (!input) {
             throw std::runtime_error("failed to read WAV data chunk");
         }
-        return false;
+        return 0;
     }
     if (end == kInvalidPosition) {
-        return false;
+        return 0;
     }
     const std::streamoff remaining = end - start;
-    return remaining >= 0 && static_cast<uint64_t>(remaining) >= static_cast<uint64_t>(size);
+    return remaining > 0 ? static_cast<uint64_t>(remaining) : 0;
 }
 
 void read_data(std::istream & input, char * destination, size_t bytes) {
@@ -449,9 +449,18 @@ WavData read_wav_f32(std::istream & input) {
             if (encoding.bytes != 0 && channels != 0 && sample_rate != 0) {
                 data_start = input.tellg();
                 input.clear();
-                const bool backed = chunk_is_backed(input, data_start, chunk_size);
+                const auto available = available_bytes(input, data_start);
+                // FFmpeg cannot patch either size when writing WAV to stdout.
+                // In a completed upload the final data chunk extends to EOF.
+                if (chunk_size == UINT32_MAX && load_sample<uint32_t>(header.data() + 4) == UINT32_MAX &&
+                    available > 0 && available < UINT32_MAX) {
+                    if (available % (encoding.bytes * channels) != 0) {
+                        throw std::runtime_error("incomplete WAV audio frame");
+                    }
+                    data_size = static_cast<uint32_t>(available);
+                }
                 std::vector<char>().swap(data);
-                read_decoded_data(input, chunk_size, encoding, backed, wav.samples);
+                read_decoded_data(input, data_size, encoding, available >= data_size, wav.samples);
             } else {
                 std::vector<float>().swap(wav.samples);
                 read_raw_data(input, chunk_size, data);
@@ -514,7 +523,7 @@ WavData read_wav_f32(std::istream & input) {
             }
         }
         wav.samples.clear();
-        const bool backed = chunk_is_backed(input, data_start, data_size);
+        const bool backed = available_bytes(input, data_start) >= data_size;
         read_decoded_data(input, data_size, encoding, backed, wav.samples);
         input.seekg(resume - (data_start + static_cast<std::streamoff>(data_size)), std::ios::cur);
         input.clear(state);
