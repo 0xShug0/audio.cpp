@@ -36,9 +36,10 @@ void put_u16(std::string & out, uint16_t value) {
     }
 }
 
-/// A minimal 16-bit mono PCM WAV whose 'data' chunk declares `declared_size`
+/// A minimal WAV whose 'data' chunk declares `declared_size`
 /// while actually carrying `actual` bytes.
-std::string make_wav(uint32_t declared_size, const std::vector<char> & actual, uint32_t riff_size = 0) {
+std::string make_wav(uint32_t declared_size, const std::vector<char> & actual, uint32_t riff_size = 0,
+                     uint16_t format = 1, uint16_t bits = 16, uint16_t channels = 1) {
     std::string wav;
     wav += "RIFF";
     put_u32(wav, riff_size);
@@ -46,12 +47,13 @@ std::string make_wav(uint32_t declared_size, const std::vector<char> & actual, u
 
     wav += "fmt ";
     put_u32(wav, 16);
-    put_u16(wav, 1);      // PCM
-    put_u16(wav, 1);      // mono
-    put_u32(wav, 16000);  // sample rate
-    put_u32(wav, 32000);  // byte rate
-    put_u16(wav, 2);      // block align
-    put_u16(wav, 16);     // bits per sample
+    const uint16_t block_align = channels * (bits / 8);
+    put_u16(wav, format);
+    put_u16(wav, channels);
+    put_u32(wav, 16000);
+    put_u32(wav, 16000 * block_align);
+    put_u16(wav, block_align);
+    put_u16(wav, bits);
 
     wav += "data";
     put_u32(wav, declared_size);
@@ -94,6 +96,28 @@ void test_ffmpeg_pipe_sizes() {
             "FFmpeg pipe output should decode through the end of the buffer");
 }
 
+void test_incomplete_ffmpeg_frames() {
+    const auto check = [](uint16_t format, uint16_t bits, uint16_t channels, uint32_t size) {
+        const std::vector<char> payload(size, 0);
+        const auto declared = make_wav(size, payload, 36 + size, format, bits, channels);
+        const auto decoded = engine::audio::read_wav_f32(std::string_view(declared));
+        require(decoded.samples.size() == size / (bits / 8), "declared sizes should retain complete samples");
+
+        const auto captured = make_wav(UINT32_MAX, payload, UINT32_MAX, format, bits, channels);
+        try {
+            (void) engine::audio::read_wav_f32(std::string_view(captured));
+        } catch (const std::runtime_error & error) {
+            require(std::string_view(error.what()) == "incomplete WAV audio frame",
+                    "incomplete FFmpeg frames should report a frame error");
+            return;
+        }
+        throw std::runtime_error("incomplete FFmpeg frame was accepted");
+    };
+    check(1, 16, 1, 3);  // PCM16 missing one byte.
+    check(3, 32, 1, 7);  // Float32 missing one byte.
+    check(1, 16, 2, 6);  // Stereo PCM16 missing one channel sample.
+}
+
 void test_valid_wav_still_reads() {
     // 8 samples of 16-bit mono PCM, honestly declared.
     std::vector<char> pcm(16, 0);
@@ -117,6 +141,7 @@ int main() {
         test_truncated_chunk_is_rejected();
         test_valid_wav_still_reads();
         test_ffmpeg_pipe_sizes();
+        test_incomplete_ffmpeg_frames();
     } catch (const std::exception & error) {
         std::cerr << "wav chunk bounds test failed: " << error.what() << "\n";
         return 1;

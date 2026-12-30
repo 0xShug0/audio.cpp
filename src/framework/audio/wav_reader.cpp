@@ -454,6 +454,9 @@ WavData read_wav_f32(std::istream & input) {
                 // In a completed upload the final data chunk extends to EOF.
                 if (chunk_size == UINT32_MAX && load_sample<uint32_t>(header.data() + 4) == UINT32_MAX &&
                     available > 0 && available < UINT32_MAX) {
+                    if (available % (encoding.bytes * channels) != 0) {
+                        throw std::runtime_error("incomplete WAV audio frame");
+                    }
                     data_size = static_cast<uint32_t>(available);
                 }
                 std::vector<char>().swap(data);
