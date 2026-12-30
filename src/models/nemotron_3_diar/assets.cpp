@@ -3,8 +3,10 @@
 
 #include "engine/framework/model_spec/package.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace engine::models::nemotron_3_diar {
 namespace {
@@ -85,42 +87,52 @@ std::shared_ptr<const Assets> load_assets(
 
 std::shared_ptr<ModelWeights> load_weights(
     const Assets & assets,
-    ggml_backend_t backend,
-    core::BackendType backend_type,
+    const core::ExecutionContext & execution,
     assets::TensorStorageType storage_type,
-    size_t context_bytes) {
+    size_t context_bytes,
+    bool cpu_repack) {
     const auto & source = *assets.model_weights;
     const auto & config = assets.model_config;
     auto result = std::make_shared<ModelWeights>();
-    result->store = std::make_shared<core::BackendWeightStore>(
-        backend, backend_type, "Nemotron 3 Diarization weights", context_bytes);
-    auto & store = *result->store;
+    using Repack = core::MatmulWeightStore::Repack;
+    result->store = std::make_shared<core::MatmulWeightStore>(
+        execution, "Nemotron 3 Diarization weights", context_bytes,
+        cpu_repack ? Repack::Supported : Repack::Disabled);
+    auto & store = result->store->plain();
+    // AMX Q8_0 repacking exceeded the encoder parity bound on Xeon.
+    const auto & buffers = result->store->buffer_types();
+    const bool has_amx = std::any_of(buffers.begin(), buffers.end(), [](auto * buffer) {
+        return std::string_view(ggml_backend_buft_name(buffer)) == "AMX";
+    });
+    const auto load_linear = [&](const std::string & prefix, int64_t out_features, int64_t in_features, bool use_bias) {
+        if (has_amx) {
+            return modules::binding::linear_from_source(
+                store, source, prefix, storage_type, out_features, in_features, use_bias);
+        }
+        modules::LinearWeights weights;
+        weights.weight = result->store->load_matmul(source, prefix + ".weight", {out_features, in_features}, storage_type);
+        if (use_bias) weights.bias = store.load_f32_tensor(source, prefix + ".bias", {out_features});
+        return weights;
+    };
     const auto hidden = config.encoder.hidden_size;
     const auto intermediate = config.encoder.intermediate_size;
     const auto stacked = config.encoder.feature_size * config.encoder.subsampling_factor;
-    result->pre_encode = modules::binding::linear_from_source(
-        store, source, "encoder.pre_encode.proj", storage_type, hidden, stacked, false);
+    result->pre_encode = load_linear("encoder.pre_encode.proj", hidden, stacked, false);
     result->encoder.input_norm = modules::binding::norm_from_source(store, source, "encoder.embed_norm", hidden);
     result->encoder.layers.reserve(static_cast<size_t>(config.encoder.layers));
     for (int64_t index = 0; index < config.encoder.layers; ++index) {
         const std::string prefix = "encoder.layers." + std::to_string(index);
         modules::RopeTransformerEncoderLayerWeights layer;
         layer.norm1 = modules::binding::norm_from_source(store, source, prefix + ".norm1", hidden);
-        layer.qkv = modules::binding::linear_from_source(
-            store, source, prefix + ".attn.w_qkv", storage_type, 3 * hidden, hidden, false);
-        layer.attention_output = modules::binding::linear_from_source(
-            store, source, prefix + ".attn.out_proj", storage_type, hidden, hidden, true);
+        layer.qkv = load_linear(prefix + ".attn.w_qkv", 3 * hidden, hidden, false);
+        layer.attention_output = load_linear(prefix + ".attn.out_proj", hidden, hidden, true);
         layer.norm2 = modules::binding::norm_from_source(store, source, prefix + ".norm2", hidden);
-        layer.ffn_in = modules::binding::linear_from_source(
-            store, source, prefix + ".ffn.net.0", storage_type, intermediate, hidden, true);
-        layer.ffn_out = modules::binding::linear_from_source(
-            store, source, prefix + ".ffn.net.3", storage_type, hidden, intermediate, true);
+        layer.ffn_in = load_linear(prefix + ".ffn.net.0", intermediate, hidden, true);
+        layer.ffn_out = load_linear(prefix + ".ffn.net.3", hidden, intermediate, true);
         result->encoder.layers.push_back(std::move(layer));
     }
     result->encoder.final_norm = modules::binding::norm_from_source(store, source, "encoder.final_norm", hidden);
-    result->encoder_projection = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.encoder_proj", storage_type,
-        config.head.hidden_size, hidden, true);
+    result->encoder_projection = load_linear("sortformer_modules.encoder_proj", config.head.hidden_size, hidden, true);
     result->subpixel_upsample.weight = store.load_tensor(
         source, "sortformer_modules.subpixel_upsample.weight", storage_type,
         {config.head.hidden_size * config.head.upsample_factor,
@@ -128,13 +140,11 @@ std::shared_ptr<ModelWeights> load_weights(
     result->subpixel_upsample.bias = store.load_f32_tensor(
         source, "sortformer_modules.subpixel_upsample.bias",
         {config.head.hidden_size * config.head.upsample_factor});
-    result->head_hidden = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.first_hidden_to_hidden", storage_type,
-        config.head.hidden_size, config.head.hidden_size, true);
-    result->speaker_head = modules::binding::linear_from_source(
-        store, source, "sortformer_modules.single_hidden_to_spks", storage_type,
-        config.num_speakers, config.head.hidden_size, true);
-    store.upload();
+    result->head_hidden = load_linear(
+        "sortformer_modules.first_hidden_to_hidden", config.head.hidden_size, config.head.hidden_size, true);
+    result->speaker_head = load_linear(
+        "sortformer_modules.single_hidden_to_spks", config.num_speakers, config.head.hidden_size, true);
+    result->store->upload();
     return result;
 }
 

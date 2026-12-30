@@ -65,8 +65,8 @@ void validate_session_options(
     const runtime::SessionOptions & options,
     const model_spec::ModelContract & contract) {
     auto validation_options = options;
-    // The same published contract predates the model-local attention selector and pre_encode_block_frames.
-    for (const char * key : {"nemotron_3_diar.attention", "nemotron_3_diar.pre_encode_block_frames"}) {
+    // The same published contract predates the model-local attention selector, pre_encode_block_frames, and cpu_repack.
+    for (const char * key : {"nemotron_3_diar.attention", "nemotron_3_diar.pre_encode_block_frames", "nemotron_3_diar.cpu_repack"}) {
         if (contract.session_option_keys.find(key) == contract.session_option_keys.end()) {
             validation_options.options.erase(key);
         }
@@ -171,9 +171,11 @@ Session::Session(
         {assets::TensorStorageType::Native, assets::TensorStorageType::F32,
          assets::TensorStorageType::F16, assets::TensorStorageType::BF16,
          assets::TensorStorageType::Q8_0});
+    const auto repack_opt = runtime::find_option(options.options, {"nemotron_3_diar.cpu_repack"});
+    const bool cpu_repack = repack_opt && runtime::parse_bool_option(*repack_opt, "nemotron_3_diar.cpu_repack");
     weights_ = load_weights(
-        *assets_, execution_context().backend(), execution_context().backend_type(),
-        storage, weight_context_bytes_);
+        *assets_, execution_context(),
+        storage, weight_context_bytes_, cpu_repack && task_.mode == runtime::RunMode::Offline);
     assets_->model_weights->release_storage();
     use_flash_attention_ = core::resolve_flash_attention(
         execution_context().backend(),

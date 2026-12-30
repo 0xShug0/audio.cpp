@@ -140,6 +140,7 @@ Use these with `--session-option nemotron_3_diar.<name>=<value>`.
 | `pre_encode_block_frames` | integer >= 0 | `0` | Offline feature and pre-encode block size in 80 ms encoder frames. Bounds memory on long inputs; `0` processes the whole input at once. |
 | `graph_arena_mb` | integer >= 1 | `64` | GGML graph metadata arena size. |
 | `weight_context_mb` | integer >= 1 | `8` | GGML weight metadata arena size. |
+| `cpu_repack` | `true`, `false` | `false` | Repack supported linear weights for offline CPU inference. Rounding can change. CPUs exposing an AMX buffer, streaming sessions and other backends keep the original layout. |
 | `weight_type` | storage type | `native` | Runtime weight storage type. |
 | `attention` | `auto`, `flash`, `eager` | `auto` | Encoder attention lowering. `auto` uses flash attention on GPUs that support it and eager attention on others, such as Volta and Turing. |
 

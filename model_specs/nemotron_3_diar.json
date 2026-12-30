@@ -150,6 +150,13 @@
         "default": 8
       },
       {
+        "name": "cpu_repack",
+        "type": "bool",
+        "description": "Repack eligible offline CPU linear weights for GGML matmul kernels. Can change rounding. Ignored for AMX buffers, streaming and non-CPU backends.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "weight_type",
         "type": "enum",
         "description": "Default model weight storage type.",
