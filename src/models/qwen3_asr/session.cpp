@@ -66,6 +66,9 @@ Qwen3ASRPerfSettings perf_settings_from_options(const runtime::SessionOptions & 
     if (settings.offline_batch_size > 2) {
         throw std::runtime_error("qwen3_asr.offline_batch_size must be 1 or 2");
     }
+    if (const auto value = runtime::find_option(options.options, {"qwen3_asr.cpu_repack"})) {
+        settings.cpu_repack = runtime::parse_bool_option(*value, "qwen3_asr.cpu_repack");
+    }
     debug::trace_log_scalar("qwen3_asr.perf_mode", name);
     debug::trace_log_scalar("qwen3_asr.attention", std::string_view(!settings.attention ? "mixed" :
         *settings.attention == core::AttentionPreference::Auto ? "auto" :
@@ -75,6 +78,7 @@ Qwen3ASRPerfSettings perf_settings_from_options(const runtime::SessionOptions & 
         std::string_view(settings.kv_cache_type == GGML_TYPE_F16 ? "f16" : "f32"));
     debug::trace_log_scalar("qwen3_asr.kv_cache_alignment", settings.kv_cache_alignment);
     debug::trace_log_scalar("qwen3_asr.offline_batch_size", settings.offline_batch_size);
+    debug::trace_log_scalar("qwen3_asr.cpu_repack", settings.cpu_repack);
     return settings;
 }
 
@@ -314,6 +318,7 @@ Qwen3ASRSession::Qwen3ASRSession(
             key != "qwen3_asr.kv_cache_alignment" &&
             key != "qwen3_asr.offline_batch_size" &&
             key != "qwen3_asr.perf_mode" &&
+            key != "qwen3_asr.cpu_repack" &&
             key != "qwen3_asr.audio_encoder_graph_arena_mb" &&
             key != "qwen3_asr.thinker_prefill_graph_arena_mb" &&
             key != "qwen3_asr.thinker_decode_graph_arena_mb" &&

@@ -348,6 +348,10 @@ target_include_directories(prepared_graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 # quantize_chunking
 add_engine_test(quantize_chunking_test tests/unittests/test_quantize_chunking.cpp)
 
+if (qwen3_asr IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(qwen3_asr_cpu_repack_test tests/qwen3_asr/cpu_repack_test.cpp)
+endif()
+
 # Voice-clone speaker mel and reference-audio resampling (Qwen3-TTS)
 if (qwen3_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(qwen3_tts_clone_frontend_test tests/qwen3_tts/test_clone_frontend.cpp mel)

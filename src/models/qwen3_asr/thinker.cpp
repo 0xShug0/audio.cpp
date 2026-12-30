@@ -2,7 +2,7 @@
 
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
-#include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/matmul_weight_store.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/transformers/causal_decoder.h"
@@ -64,7 +64,7 @@ struct TextLayerWeights {
 };
 
 struct ThinkerWeights {
-    std::shared_ptr<core::BackendWeightStore> store;
+    std::shared_ptr<core::MatmulWeightStore> store;
     core::TensorValue token_embedding;
     std::vector<TextLayerWeights> layers;
     core::TensorValue norm;
@@ -176,23 +176,26 @@ core::TensorValue prompt_embeddings(
 
 ThinkerWeights load_weights(
     const Qwen3ASRAssets & assets,
-    ggml_backend_t backend,
-    core::BackendType backend_type,
+    const core::ExecutionContext & execution,
     size_t weight_context_bytes,
     assets::TensorStorageType storage_type,
-    bool packed_projections) {
+    bool packed_projections,
+    bool cpu_repack) {
     const auto & config = assets.config.text_decoder;
     const auto & source = *assets.model_weights;
     const std::string model_prefix = assets.config.hf_transformers_layout
         ? "model.language_model"
         : "thinker.model";
     ThinkerWeights weights;
-    weights.store = std::make_shared<core::BackendWeightStore>(
-        backend,
-        backend_type,
-        "qwen3_asr.thinker.weights",
-        weight_context_bytes);
-    weights.token_embedding = weights.store->load_tensor(
+    using Repack = core::MatmulWeightStore::Repack;
+    weights.store = std::make_shared<core::MatmulWeightStore>(
+        execution, "qwen3_asr.thinker.weights", weight_context_bytes,
+        cpu_repack ? Repack::Supported : Repack::Disabled);
+    auto & plain = weights.store->plain();
+    const auto load_matmul = [&](const std::string & name, const std::vector<int64_t> & dims) {
+        return weights.store->load_matmul(source, name, dims, storage_type);
+    };
+    weights.token_embedding = plain.load_tensor(
         source,
         model_prefix + ".embed_tokens.weight",
         storage_type,
@@ -202,35 +205,35 @@ ThinkerWeights load_weights(
     for (int64_t layer = 0; layer < config.num_hidden_layers; ++layer) {
         const std::string prefix = model_prefix + ".layers." + std::to_string(layer);
         TextLayerWeights w;
-        w.input_norm = weights.store->load_f32_tensor(source, prefix + ".input_layernorm.weight", {config.hidden_size});
+        w.input_norm = plain.load_f32_tensor(source, prefix + ".input_layernorm.weight", {config.hidden_size});
         if (packed_projections) {
             w.qkv_proj = modules::PackedLinearWeightsBuilder({config.hidden_size,
                 {{prefix + ".self_attn.q_proj.weight", std::nullopt, config.num_attention_heads * dim},
                  {prefix + ".self_attn.k_proj.weight", std::nullopt, config.num_key_value_heads * dim},
                  {prefix + ".self_attn.v_proj.weight", std::nullopt, config.num_key_value_heads * dim}}, false})
-                .build(*weights.store, source, storage_type);
+                .build(plain, source, storage_type);
         } else {
-            w.q_proj = weights.store->load_tensor(source, prefix + ".self_attn.q_proj.weight", storage_type, {config.num_attention_heads * dim, config.hidden_size});
-            w.k_proj = weights.store->load_tensor(source, prefix + ".self_attn.k_proj.weight", storage_type, {config.num_key_value_heads * dim, config.hidden_size});
-            w.v_proj = weights.store->load_tensor(source, prefix + ".self_attn.v_proj.weight", storage_type, {config.num_key_value_heads * dim, config.hidden_size});
+            w.q_proj = load_matmul(prefix + ".self_attn.q_proj.weight", {config.num_attention_heads * dim, config.hidden_size});
+            w.k_proj = load_matmul(prefix + ".self_attn.k_proj.weight", {config.num_key_value_heads * dim, config.hidden_size});
+            w.v_proj = load_matmul(prefix + ".self_attn.v_proj.weight", {config.num_key_value_heads * dim, config.hidden_size});
         }
-        w.o_proj = weights.store->load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.hidden_size, config.num_attention_heads * dim});
-        w.q_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.q_norm.weight", {dim});
-        w.k_norm = weights.store->load_f32_tensor(source, prefix + ".self_attn.k_norm.weight", {dim});
-        w.post_norm = weights.store->load_f32_tensor(source, prefix + ".post_attention_layernorm.weight", {config.hidden_size});
+        w.o_proj = load_matmul(prefix + ".self_attn.o_proj.weight", {config.hidden_size, config.num_attention_heads * dim});
+        w.q_norm = plain.load_f32_tensor(source, prefix + ".self_attn.q_norm.weight", {dim});
+        w.k_norm = plain.load_f32_tensor(source, prefix + ".self_attn.k_norm.weight", {dim});
+        w.post_norm = plain.load_f32_tensor(source, prefix + ".post_attention_layernorm.weight", {config.hidden_size});
         if (packed_projections) {
             w.gate_up_proj = modules::PackedLinearWeightsBuilder({config.hidden_size,
                 {{prefix + ".mlp.gate_proj.weight", std::nullopt, config.intermediate_size},
                  {prefix + ".mlp.up_proj.weight", std::nullopt, config.intermediate_size}}, false})
-                .build(*weights.store, source, storage_type);
+                .build(plain, source, storage_type);
         } else {
-            w.gate_proj = weights.store->load_tensor(source, prefix + ".mlp.gate_proj.weight", storage_type, {config.intermediate_size, config.hidden_size});
-            w.up_proj = weights.store->load_tensor(source, prefix + ".mlp.up_proj.weight", storage_type, {config.intermediate_size, config.hidden_size});
+            w.gate_proj = load_matmul(prefix + ".mlp.gate_proj.weight", {config.intermediate_size, config.hidden_size});
+            w.up_proj = load_matmul(prefix + ".mlp.up_proj.weight", {config.intermediate_size, config.hidden_size});
         }
-        w.down_proj = weights.store->load_tensor(source, prefix + ".mlp.down_proj.weight", storage_type, {config.hidden_size, config.intermediate_size});
+        w.down_proj = load_matmul(prefix + ".mlp.down_proj.weight", {config.hidden_size, config.intermediate_size});
         weights.layers.push_back(std::move(w));
     }
-    weights.norm = weights.store->load_f32_tensor(source, model_prefix + ".norm.weight", {config.hidden_size});
+    weights.norm = plain.load_f32_tensor(source, model_prefix + ".norm.weight", {config.hidden_size});
     const std::string lm_head_name = assets.config.hf_transformers_layout
         ? "lm_head.weight"
         : "thinker.lm_head.weight";
@@ -244,11 +247,7 @@ ThinkerWeights load_weights(
         }
         weights.lm_head = weights.token_embedding;
     } else {
-        weights.lm_head = weights.store->load_tensor(
-            source,
-            lm_head_name,
-            storage_type,
-            {config.output_size, config.hidden_size});
+        weights.lm_head = load_matmul(lm_head_name, {config.output_size, config.hidden_size});
     }
     weights.store->upload();
     return weights;
@@ -284,7 +283,7 @@ public:
           backend_(execution.backend()),
           backend_type_(execution.backend_type()),
           threads_(std::max(1, execution.config().threads)),
-          weights_(std::make_shared<ThinkerWeights>(load_weights(*assets_, backend_, backend_type_, weight_context_bytes, storage_type, perf.packed_projections))),
+          weights_(std::make_shared<ThinkerWeights>(load_weights(*assets_, execution, weight_context_bytes, storage_type, perf.packed_projections, perf.cpu_repack))),
           decoder_config_(make_qwen3_decoder_config(assets_->config.text_decoder, perf, backend_)) {
         if (assets_ == nullptr) {
             throw std::runtime_error("Qwen3 ASR thinker weights runtime requires assets");
@@ -407,6 +406,9 @@ public:
         }
         for (auto * value : values_) {
             ggml_build_forward_expand(graph_, value);
+        }
+        if (!weights.store->extra_buffers().empty()) {
+            core::validate_backend_graph_with_cpu_extra_buffers(runtime_->backend(), graph_, "Qwen3 ASR thinker prefill");
         }
         // unique_ptr so a throw below (or from later ctor statements) frees
         // whatever the allocator already reserved; a throwing constructor
@@ -572,6 +574,9 @@ public:
         ggml_set_output(token_ids_);
         graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
         ggml_build_forward_expand(graph_, token_ids_);
+        if (!weights.store->extra_buffers().empty()) {
+            core::validate_backend_graph_with_cpu_extra_buffers(runtime_->backend(), graph_, "Qwen3 ASR thinker classify");
+        }
         const auto try_alloc = [&]() {
             gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime_->backend())));
             return gallocr_ != nullptr &&
@@ -704,6 +709,9 @@ public:
         logits_ = decoder_out.logits.tensor;
         ggml_set_output(logits_);
         ggml_build_forward_expand(graph_, logits_);
+        if (!weights.store->extra_buffers().empty()) {
+            core::validate_backend_graph_with_cpu_extra_buffers(runtime_->backend(), graph_, "Qwen3 ASR thinker decode");
+        }
         buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), runtime_->backend());
         if (buffer_ == nullptr) {
             engine::core::trim_backend_pools(runtime_->backend());

@@ -174,6 +174,7 @@ through request options `language`, `max_tokens`, `audio_chunk_mode`, and
 |---|---|---:|---|
 | `qwen3_asr.forced_aligner_path` | model path | not set | Qwen3 Forced Aligner model used to generate word timestamps after ASR. |
 | `qwen3_asr.vad_model_path` | model directory | `assets/framework/models/silero_vad` | Optional internal VAD model override for timestamp-safe chunking. Legacy `qwen3_asr.vad_path` remains accepted. |
+| `qwen3_asr.cpu_repack` | bool | `false` | Use GGML CPU kernels with repacked text decoder weights where supported. Rounding can change the transcript. The audio encoder and shared embeddings keep their original layout. |
 | `qwen3_asr.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Text decoder weight storage fallback. |
 | `qwen3_asr.audio_encoder_weight_type` | `native`, `f32`, `f16` | `native` | Audio encoder weight storage. |
 | `qwen3_asr.text_decoder_weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | inherits `weight_type` | Explicit text decoder weight storage override. |
