@@ -38,10 +38,10 @@ void put_u16(std::string & out, uint16_t value) {
 
 /// A minimal 16-bit mono PCM WAV whose 'data' chunk declares `declared_size`
 /// while actually carrying `actual` bytes.
-std::string make_wav(uint32_t declared_size, const std::vector<char> & actual) {
+std::string make_wav(uint32_t declared_size, const std::vector<char> & actual, uint32_t riff_size = 0) {
     std::string wav;
     wav += "RIFF";
-    put_u32(wav, 0);  // riff size, skipped by the reader
+    put_u32(wav, riff_size);
     wav += "WAVE";
 
     wav += "fmt ";
@@ -87,6 +87,13 @@ void test_truncated_chunk_is_rejected() {
     require(threw, "a truncated data chunk must be rejected");
 }
 
+void test_ffmpeg_pipe_sizes() {
+    const auto wav = make_wav(0xFFFFFFFFu, {0, 0, 0, 64}, 0xFFFFFFFFu);
+    const auto decoded = engine::audio::read_wav_f32(std::string_view(wav));
+    require(decoded.samples == std::vector<float>{0.0F, 0.5F},
+            "FFmpeg pipe output should decode through the end of the buffer");
+}
+
 void test_valid_wav_still_reads() {
     // 8 samples of 16-bit mono PCM, honestly declared.
     std::vector<char> pcm(16, 0);
@@ -109,6 +116,7 @@ int main() {
         test_oversized_chunk_size_is_rejected_not_allocated();
         test_truncated_chunk_is_rejected();
         test_valid_wav_still_reads();
+        test_ffmpeg_pipe_sizes();
     } catch (const std::exception & error) {
         std::cerr << "wav chunk bounds test failed: " << error.what() << "\n";
         return 1;
