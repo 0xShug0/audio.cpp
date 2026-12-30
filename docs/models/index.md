@@ -4,7 +4,7 @@ Auto-generated from `model_specs/*.json`.
 
 ## Contents
 
-- [Text-to-speech](#text-to-speech) (74)
+- [Text-to-speech](#text-to-speech) (75)
 - [Voice cloning](#voice-cloning) (49)
 - [Singing voice conversion](#singing-voice-conversion) (3)
 - [Speech recognition (ASR)](#speech-recognition-asr) (46)
@@ -1000,6 +1000,19 @@ English PocketTTS Small 18m, 7m, and 2m models, with regular and ReFL variants, 
 - **PocketTTS Small English 7m F32 GGUF**: [`PocketTTS-Small-GGUF/english-7m/english-7m-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-7m/english-7m-f32.gguf), [`PocketTTS-Small-GGUF/english-7m/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-7m/embeddings/alba.safetensors)
 - **PocketTTS Small English 2m ReFL F32 GGUF**: [`PocketTTS-Small-GGUF/english-2m-refl/english-2m-refl-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m-refl/english-2m-refl-f32.gguf), [`PocketTTS-Small-GGUF/english-2m-refl/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m-refl/embeddings/alba.safetensors)
 - **PocketTTS Small English 2m F32 GGUF**: [`PocketTTS-Small-GGUF/english-2m/english-2m-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m/english-2m-f32.gguf), [`PocketTTS-Small-GGUF/english-2m/embeddings/alba.safetensors`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/PocketTTS-Small-GGUF/english-2m/embeddings/alba.safetensors)
+
+</details>
+
+### Pokka TTS (`pokka_tts`) - experimental
+
+Pokka TTS (bgub/pokka): a prefix-LM flow transformer over 32-dim latents with a one-step LSD flow head and a causal Vocos vocoder at 24 kHz. Pokka Mini (110M) and Pokka (421M) share the family. This port covers English text with the built-in voices. See docs/models/pokka_tts.md.
+
+<details>
+<summary>3 packages</summary>
+
+- **Pokka Mini Q8_0** **(default)**: [`Pokka-TTS-GGUF/pokka-mini-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-q8_0.gguf)
+- **Pokka Mini F16**: [`Pokka-TTS-GGUF/pokka-mini-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-f16.gguf)
+- **Pokka Mini F32**: [`Pokka-TTS-GGUF/pokka-mini-f32.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Pokka-TTS-GGUF/pokka-mini-f32.gguf)
 
 </details>
 
