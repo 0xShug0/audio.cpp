@@ -253,7 +253,7 @@ runtime::TaskResult Zonos3Session::synthesize(const runtime::TaskRequest & reque
                 "zonos3 has no style controls; use the loudness, fmax and speaking_rate_bps request options");
         }
     }
-    const std::string language = zonos3_language(runtime::find_option(options, {"language"}).value_or("en_us"));
+    const std::string language = zonos3_mini_language(runtime::find_option(options, {"language"}).value_or("en_us"));
     const bool normalize = bool_option(options, "text_normalization", true);
     Zonos3SamplingOptions sampling;
     sampling.temperature = float_option(options, "temperature", 0.75f, 0.0f);

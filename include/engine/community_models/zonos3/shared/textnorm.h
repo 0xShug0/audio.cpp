@@ -5,6 +5,9 @@
 
 namespace engine::models::zonos3 {
 
+// Mini also accepts the upstream languages with no normalization grammar.
+std::string zonos3_mini_language(std::string_view language);
+
 // The ZONOS3 language code for a request language: en_us, en_gb, fr_fr, de, es, it, pt_br, ja, cmn, ko, or the
 // aliases en, fr, pt, zh. Throws InvalidRequestError otherwise.
 std::string zonos3_language(std::string_view language);
