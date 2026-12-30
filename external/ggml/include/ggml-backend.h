@@ -55,6 +55,8 @@ extern "C" {
     GGML_API const char *                   ggml_backend_buffer_name          (ggml_backend_buffer_t buffer);
     GGML_API void                           ggml_backend_buffer_free          (ggml_backend_buffer_t buffer);
     GGML_API void *                         ggml_backend_buffer_get_base      (ggml_backend_buffer_t buffer);
+    // Borrowed child buffers, valid until the parent is freed. Ordinary buffers return zero and NULL.
+    GGML_API size_t ggml_backend_buffer_get_sub_buffers(ggml_backend_buffer_t buffer, ggml_backend_buffer_t const ** children);
     GGML_API size_t                         ggml_backend_buffer_get_size      (ggml_backend_buffer_t buffer);
     GGML_API enum ggml_status               ggml_backend_buffer_init_tensor   (ggml_backend_buffer_t buffer, struct ggml_tensor * tensor);
     GGML_API size_t                         ggml_backend_buffer_get_alignment (ggml_backend_buffer_t buffer);

@@ -757,6 +757,16 @@ bool ggml_backend_buffer_is_multi_buffer(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_multi_buffer_free_buffer;
 }
 
+size_t ggml_backend_buffer_get_sub_buffers(ggml_backend_buffer_t buffer, ggml_backend_buffer_t const ** children) {
+    if (!ggml_backend_buffer_is_multi_buffer(buffer)) {
+        *children = nullptr;
+        return 0;
+    }
+    const auto * ctx = static_cast<const ggml_backend_multi_buffer_context *>(buffer->context);
+    *children = ctx->buffers;
+    return ctx->n_buffers;
+}
+
 void ggml_backend_multi_buffer_set_usage(ggml_backend_buffer_t buffer, enum ggml_backend_buffer_usage usage) {
     GGML_ASSERT(buffer);
     GGML_ASSERT(ggml_backend_buffer_is_multi_buffer(buffer));
