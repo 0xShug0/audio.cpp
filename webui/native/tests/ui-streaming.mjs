@@ -42,6 +42,7 @@ let finishStream;
 let emitStream;
 let releaseSpeech;
 let holdSpeech = false;
+const speechFixtures = [];
 let streamClosed = 0;
 let streamBehavior = 'audio';
 const server = createServer(async (req, res) => {
@@ -64,7 +65,7 @@ const server = createServer(async (req, res) => {
       requests.push({ path: url.pathname, body: data });
       res.writeHead(200, { 'Content-Type': 'audio/wav' });
       if (holdSpeech) await new Promise(resolve => { releaseSpeech = resolve; });
-      res.end(offlineWav); return;
+      res.end(speechFixtures.shift() || offlineWav); return;
     } else if (url.pathname === '/v1/tasks/stream') {
       requests.push({ path: url.pathname, body: data });
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
@@ -95,7 +96,7 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch({ channel: process.env.UI_BROWSER_CHANNEL || 'chrome', headless: true });
 try {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 1100 } });
   await context.addInitScript(() => {
     window.playbackProbe = { contexts: 0, starts: [], stops: 0 };
     const NativeAudioContext = window.AudioContext;
@@ -236,6 +237,50 @@ try {
   assert.deepEqual(offline.samples, firstOffline.samples);
   await page.getByText('Auto play', { exact: true }).click();
   console.log('PASS offline playback retains device rate and samples after lower-rate streaming');
+
+  // The split speech output must retain the server's PCM, even on a 48 kHz device.
+  const shorter = Buffer.concat([wav.subarray(0, 44), wav.subarray(44 + 3200 * 4)]);
+  shorter.writeUInt32LE(shorter.length - 8, 4);
+  shorter.writeUInt32LE(shorter.length - 44, 40);
+  const split = page.locator('.long-text-row input[type=checkbox]');
+  const splitToggle = page.locator('.long-text-row label.toggle');
+  if (!await split.isChecked()) await splitToggle.click();
+  await page.locator('#chunk-budget').fill('40');
+  await page.locator('#text').fill('The first sentence is long enough. The second sentence is long enough.');
+  speechFixtures.push(wav, shorter);
+  const requestCount = requests.length;
+  await page.locator('button.run').click(); await complete();
+  assert.equal(requests.length - requestCount, 2);
+  const save = page.locator('.audio-list a[download$="-merged.wav"]');
+  const downloadPromise = page.waitForEvent('download');
+  await save.click();
+  const downloaded = await readFile(await (await downloadPromise).path());
+  const expected = Buffer.concat([wav, shorter.subarray(44)]);
+  expected.writeUInt32LE(expected.length - 8, 4);
+  expected.writeUInt32LE(expected.length - 44, 40);
+  assert.deepEqual(downloaded, expected);
+  const player = page.locator('.audio-list audio');
+  assert.equal(await player.evaluate(async audio => {
+    await audio.play();
+    audio.pause();
+    return audio.duration;
+  }), 0.6);
+  console.log('PASS split speech preserves stereo PCM, sample rate, playback and WAV download');
+
+  const mono = Buffer.from(wav);
+  mono.writeUInt16LE(1, 22);
+  mono.writeUInt32LE(32000, 28);
+  mono.writeUInt16LE(2, 32);
+  for (const mismatch of [offlineWav, mono]) {
+    speechFixtures.push(wav, mismatch);
+    await page.locator('button.run').click();
+    await page.waitForFunction(() => document.querySelector('.runbar .status')?.textContent.includes(
+      'Generated chunks use different audio formats and cannot be joined.'));
+    assert.equal(speechFixtures.length, 0);
+  }
+  await splitToggle.click();
+  assert.equal(await split.isChecked(), false);
+  console.log('PASS split speech rejects mismatched sample rates and channels');
 
   await choose('voxmel-tts-clone');
   await page.locator('#reference').fill('The train arrived on time.');
