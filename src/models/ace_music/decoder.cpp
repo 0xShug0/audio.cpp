@@ -156,25 +156,31 @@ public:
             return modules::Conv2dModule(config).build(ctx, x, weights);
         }
         const modules::Conv2dModule convolution(config);
+        const bool webgpu = ctx.backend_type == core::BackendType::WebGPU;
         if (!config.cuda_cudnn && !convolution.uses_implicit_gemm(ctx.backend_type, x.type, weights.weight.type) &&
+            config.stride_height == 1 && config.dilation_height == 1 &&
             (core::uses_ggml_cuda_or_hip_backend(ctx.backend_type) || ctx.backend_type == core::BackendType::Vulkan ||
-             ctx.backend_type == core::BackendType::Metal || ctx.backend_type == core::BackendType::Sycl)) {
-            // Bound im2col storage without changing the decoder's audio windows.
-            constexpr int64_t column_budget = 256 * 1024 * 1024;
+             ctx.backend_type == core::BackendType::Metal || ctx.backend_type == core::BackendType::Sycl || webgpu)) {
+            // Bound im2col storage without changing the decoder's audio windows. WebGPU rejects
+            // bindings above maxStorageBufferBindingSize, and the late decoder blocks otherwise
+            // ask for multi-gigabyte columns tensors.
+            const int64_t column_budget = webgpu ? 512LL * 1024 * 1024 : 256LL * 1024 * 1024;
             const auto row_bytes = x.shape.dims[3] * config.in_channels *
                 config.kernel_height * config.kernel_width * ggml_type_size(weights.weight.type);
             const auto rows = std::max<int64_t>(1, column_budget / row_bytes);
             if (rows < x.shape.dims[2]) {
+                const auto frames = x.shape.dims[2];
+                const auto kernel_height = config.kernel_height;
                 config.padding_height = 0;
                 const modules::Conv2dModule tiled(config);
                 TensorValue result;
-                for (int64_t start = 0; start < x.shape.dims[2]; start += rows) {
-                    const auto end = std::min(start + rows, x.shape.dims[2]);
+                for (int64_t start = 0; start < frames; start += rows) {
+                    const auto end = std::min(start + rows, frames);
                     const auto first = std::max<int64_t>(0, start - padding);
-                    const auto last = std::min(end + padding, x.shape.dims[2]);
+                    const auto last = std::min(frames, end + kernel_height - 1 - padding);
                     auto tile = modules::SliceModule({2, first, last - first}).build(ctx, x);
                     const auto before = std::max<int64_t>(0, padding - start);
-                    const auto after = std::max<int64_t>(0, end + padding - x.shape.dims[2]);
+                    const auto after = std::max<int64_t>(0, end + kernel_height - 1 - padding - frames);
                     if (before || after) {
                         tile.shape.dims[2] += before + after;
                         tile = core::wrap_tensor(ggml_pad_ext(ctx.ggml, tile.tensor, 0, 0,
