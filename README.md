@@ -288,7 +288,7 @@ Core and community models are grouped by task and listed alphabetically within e
 | **ace_step** | Music, Edit | 50+ langs | [ACE-Step 1.5 Turbo](docs/models/ace_step.md)<br>ACE-Step 1.5 Base<br>ACE-Step 1.5 XL Turbo<br>ACE-Step 1.5 XL SFT | GGUF 16/Q8, LoRA |
 | **ditto** (C) | Talking portrait | lang agnostic | [DITTO](docs/models/ditto.md) | GGUF F16 / Q8, Stream |
 | **foundation_1** | Music, instrument samples | en | [Foundation-1](docs/models/foundation_1.md) | GGUF F16/Q8, Experimental |
-| **groovamusic** | Music | auto | [GroovaMusic Producer](docs/models/groovamusic.md) | [GGUF F16/Q8_0](https://huggingface.co/audio-cpp/GroovaMusic-GGUF), non-commercial academic research only |
+| **groovamusic** | Music | auto | [GroovaMusic Producer](docs/models/groovamusic.md) | [GGUF F16/Q8_0/Q4_K](https://huggingface.co/audio-cpp/GroovaMusic-GGUF), non-commercial academic research only |
 | **heartmula** | Music | zh, en, ja, ko, es | [HeartMuLa-oss-3B](docs/music_generation.md#heartmula) | GGUF 16/Q8 |
 | **latentsync** (C) | Video lip sync | lang agnostic | [LatentSync 1.6](docs/models/latentsync.md) | GGUF F32/F16/Q8, experimental |
 | **liveavatar** (C) | Audio-to-video | auto | [LiveAvatar](docs/models/liveavatar.md) | GGUF NVFP4, Stream |

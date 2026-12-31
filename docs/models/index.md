@@ -2957,10 +2957,11 @@ Open-source ACE-Step 1.5 music generation model for text-to-music and lyrics-to-
 GroovaMusic Producer generates 48 kHz stereo music from style and lyrics with optional ABC planning.
 
 <details>
-<summary>2 packages</summary>
+<summary>3 packages</summary>
 
 - **GroovaMusic Producer Q8_0** **(default)**: [`groovamusic-q8_0.gguf`](https://huggingface.co/audio-cpp/GroovaMusic-GGUF/resolve/main/groovamusic-q8_0.gguf)
 - **GroovaMusic Producer F16**: [`groovamusic-f16.gguf`](https://huggingface.co/audio-cpp/GroovaMusic-GGUF/resolve/main/groovamusic-f16.gguf)
+- **GroovaMusic Producer Q4_K**: [`groovamusic-q4_k.gguf`](https://huggingface.co/audio-cpp/GroovaMusic-GGUF/resolve/main/groovamusic-q4_k.gguf)
 
 </details>
 
