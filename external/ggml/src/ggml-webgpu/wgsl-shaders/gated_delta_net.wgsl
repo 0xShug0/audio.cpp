@@ -75,8 +75,8 @@ fn main(
     let iq3 = seq_id / params.rq3;
 
     let state_size = S_V * S_V;
-    // input state holds s0 only [S_v, S_v, H, n_seqs]: per-seq stride is H*D.
-    let state_in_base = (seq_id * params.h + head_id) * state_size;
+    // input state holds s0 only [S_v, S_v, H, K, n_seqs]: per-seq stride is K*H*D.
+    let state_in_base = (seq_id * params.K * params.h + head_id) * state_size;
     let state_out_base = (seq_id * params.h + head_id) * state_size;
 
 #ifdef FUSED_CACHE
@@ -147,8 +147,9 @@ fn main(
         attn_off += S_V * params.h;
 
         if (params.K > 1u) {
-            // snapshot slot mapping: slot 0 = most recent state, slot s = s tokens back.
-            let target_slot = i32(params.n_tokens) - 1 - i32(t);
+            // snapshot slot mapping (matches CPU/Metal/Vulkan): target_slot = t - (n_tokens - K).
+            // When n_tokens < K only the last n_tokens slots are written.
+            let target_slot = i32(t) - (i32(params.n_tokens) - i32(params.K));
             if (target_slot >= 0 && target_slot < i32(params.K)) {
                 let slot_base = snap_off + u32(target_slot) * state_size_per_snap + state_out_base;
                 for (var i = 0u; i < S_V; i++) {
