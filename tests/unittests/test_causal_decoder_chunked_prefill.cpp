@@ -167,6 +167,22 @@ int main(int argc, char ** argv) {
         config.prefill_graph_arena_bytes = 4 * 1024 * 1024;
         config.decode_graph_arena_bytes = 4 * 1024 * 1024;
         config.evict_cuda_graph_cache_on_release = true;
+        {
+            auto no_rope = config;
+            no_rope.decoder.stack.position_encoding = engine::modules::DecoderPositionEncoding::None;
+            no_rope.output_mode = engine::modules::CausalDecoderOutputMode::Hidden;
+            engine::modules::CausalDecoderRuntime residual(execution, no_rope, weights);
+            auto prompt = pattern(7 * 64, .3f);
+            const auto next = pattern(64, .2f);
+            auto joined = prompt;
+            joined.insert(joined.end(), next.begin(), next.end());
+            const auto expected = residual.prefill_embeddings(joined, 8).hidden;
+            if (expected.size() != 64) throw std::runtime_error("missing no-RoPE hidden state");
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                residual.prefill_embeddings_into_decode_cache(prompt, 7, 16);
+                close(residual.decode_embedding(next).hidden, expected);
+            }
+        }
         engine::modules::CausalDecoderRuntime reference(execution, config, weights);
         engine::modules::CausalDecoderRuntime saver(execution, config, weights);
         engine::modules::CausalDecoderRuntime direct(execution, config, weights);

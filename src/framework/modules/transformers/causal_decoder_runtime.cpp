@@ -1112,11 +1112,12 @@ private:
             prefill_input_ = input.tensor;
             x = input;
         }
-        prefill_positions_ = ggml_new_tensor_1d(prefill_ctx_.get(), GGML_TYPE_I32, steps);
-        auto positions = core::wrap_tensor(
-            prefill_positions_,
-            core::TensorShape::from_dims({steps}),
-            GGML_TYPE_I32);
+        core::TensorValue positions;
+        if (config_.decoder.stack.position_encoding == DecoderPositionEncoding::Rotary) {
+            prefill_positions_ = ggml_new_tensor_1d(prefill_ctx_.get(), GGML_TYPE_I32, steps);
+            positions = core::wrap_tensor(prefill_positions_, core::TensorShape::from_dims({steps}), GGML_TYPE_I32);
+            prefill_positions_values_ = decoder_position_ids(steps);
+        }
         prefill_attention_mask_ = ggml_new_tensor_4d(prefill_ctx_.get(), GGML_TYPE_F16, steps, steps, 1, 1);
         auto attention_mask = core::wrap_tensor(
             prefill_attention_mask_,
@@ -1213,21 +1214,8 @@ private:
             !ggml_gallocr_alloc_graph(prefill_gallocr_, prefill_graph_)) {
             throw std::runtime_error("failed to allocate QwenCausalDecodeRuntime prefill graph");
         }
-        prefill_positions_values_ = decoder_position_ids(steps);
-        ggml_backend_tensor_set(
-            prefill_positions_,
-            prefill_positions_values_.data(),
-            0,
-            prefill_positions_values_.size() * sizeof(int32_t));
         prefill_attention_mask_values_ = prefill_attention_mask_values(config_, 1, steps);
-        ggml_backend_tensor_set(
-            prefill_attention_mask_,
-            prefill_attention_mask_values_.data(),
-            0,
-            prefill_attention_mask_values_.size() * sizeof(ggml_fp16_t));
-        if (prefill_logits_readback_token_ids_ != nullptr) {
-            upload_logits_readback_token_ids(prefill_logits_readback_token_ids_, config_);
-        }
+        upload_prefill_inputs();
         prefill_input_kind_ = input_kind;
         prefill_steps_ = steps;
         prefill_populates_decode_cache_ = populate_decode_cache;
@@ -1238,18 +1226,17 @@ private:
         debug::trace_log_scalar(config_.trace_name + ".prefill.steps", steps);
     }
 
-    CausalDecoderPrefillResult run_prefill() {
-        if (prefill_populates_decode_cache_) {
-            throw std::runtime_error("QwenCausalDecodeRuntime prefill graph populates decode cache");
-        }
+    void upload_prefill_inputs() {
         // The gallocr considers the persistent position/mask inputs dead after
         // their last read inside a compute and may hand their memory to other
         // tensors, so a cached prefill graph must be re-fed before recompute.
-        ggml_backend_tensor_set(
-            prefill_positions_,
-            prefill_positions_values_.data(),
-            0,
-            prefill_positions_values_.size() * sizeof(int32_t));
+        if (prefill_positions_ != nullptr) {
+            ggml_backend_tensor_set(
+                prefill_positions_,
+                prefill_positions_values_.data(),
+                0,
+                prefill_positions_values_.size() * sizeof(int32_t));
+        }
         ggml_backend_tensor_set(
             prefill_attention_mask_,
             prefill_attention_mask_values_.data(),
@@ -1258,6 +1245,13 @@ private:
         if (prefill_logits_readback_token_ids_ != nullptr) {
             upload_logits_readback_token_ids(prefill_logits_readback_token_ids_, config_);
         }
+    }
+
+    CausalDecoderPrefillResult run_prefill() {
+        if (prefill_populates_decode_cache_) {
+            throw std::runtime_error("QwenCausalDecodeRuntime prefill graph populates decode cache");
+        }
+        upload_prefill_inputs();
         core::set_backend_threads(backend_, threads_);
         const ggml_status status = core::compute_backend_graph(backend_, prefill_graph_);
         ggml_backend_synchronize(backend_);
@@ -1295,19 +1289,7 @@ private:
         if (!prefill_populates_decode_cache_) {
             throw std::runtime_error("QwenCausalDecodeRuntime prefill graph does not populate decode cache");
         }
-        ggml_backend_tensor_set(
-            prefill_positions_,
-            prefill_positions_values_.data(),
-            0,
-            prefill_positions_values_.size() * sizeof(int32_t));
-        ggml_backend_tensor_set(
-            prefill_attention_mask_,
-            prefill_attention_mask_values_.data(),
-            0,
-            prefill_attention_mask_values_.size() * sizeof(ggml_fp16_t));
-        if (prefill_logits_readback_token_ids_ != nullptr) {
-            upload_logits_readback_token_ids(prefill_logits_readback_token_ids_, config_);
-        }
+        upload_prefill_inputs();
         core::set_backend_threads(backend_, threads_);
         const ggml_status status = core::compute_backend_graph(backend_, prefill_graph_);
         ggml_backend_synchronize(backend_);

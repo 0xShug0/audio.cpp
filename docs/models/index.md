@@ -15,7 +15,7 @@ Auto-generated from `model_specs/*.json`.
 - [Turn detection](#turn-detection) (2)
 - [Speech-to-speech](#speech-to-speech) (19)
 - [Voice conversion](#voice-conversion) (8)
-- [Music generation](#music-generation) (16)
+- [Music generation](#music-generation) (17)
 - [Sound effects](#sound-effects) (9)
 - [Sound design](#sound-design) (11)
 - [Source separation](#source-separation) (9)
@@ -2949,6 +2949,18 @@ Open-source ACE-Step 1.5 music generation model for text-to-music and lyrics-to-
 - **ACE-Step 1.5 XL SFT BF16 GGUF**: [`ACE-Step1.5-GGUF/xl-sft/ace-step-1.5-xl-sft-bf16.gguf`](https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/xl-sft/ace-step-1.5-xl-sft-bf16.gguf)
 - **ACE-Step 1.5 XL Turbo Q8_0 DiT GGUF (BF16 planner)**: [`ACE-Step1.5-GGUF/xl-turbo-q8dit/ace-step-1.5-xl-turbo-q8dit.gguf`](https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/xl-turbo-q8dit/ace-step-1.5-xl-turbo-q8dit.gguf)
 - **ACE-Step 1.5 XL SFT Q8_0 DiT GGUF (BF16 planner)**: [`ACE-Step1.5-GGUF/xl-sft-q8dit/ace-step-1.5-xl-sft-q8dit.gguf`](https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/main/ACE-Step1.5-GGUF/xl-sft-q8dit/ace-step-1.5-xl-sft-q8dit.gguf)
+
+</details>
+
+### GroovaMusic (`groovamusic`) - supported
+
+GroovaMusic Producer generates 48 kHz stereo music from style and lyrics with optional ABC planning.
+
+<details>
+<summary>2 packages</summary>
+
+- **GroovaMusic Producer Q8_0** **(default)**: [`groovamusic-q8_0.gguf`](https://huggingface.co/audio-cpp/GroovaMusic-GGUF/resolve/main/groovamusic-q8_0.gguf)
+- **GroovaMusic Producer F16**: [`groovamusic-f16.gguf`](https://huggingface.co/audio-cpp/GroovaMusic-GGUF/resolve/main/groovamusic-f16.gguf)
 
 </details>
 

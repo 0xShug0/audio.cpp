@@ -3084,6 +3084,18 @@ audiocpp_add_model(stable_audio
         engine::models::stable_audio::make_stable_audio_loader
 )
 
+audiocpp_add_model(groovamusic
+    SOURCES
+        src/models/groovamusic/producer.cpp
+        src/models/groovamusic/assets.cpp
+        src/models/groovamusic/vae.cpp
+        src/models/groovamusic/session.cpp
+    INCLUDES
+        engine/models/groovamusic/session.h
+    LOADERS
+        engine::models::groovamusic::make_groovamusic_loader
+)
+
 audiocpp_add_model(yue2
     SOURCES
         src/models/yue2/ar_runtime.cpp
