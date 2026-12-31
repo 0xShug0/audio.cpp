@@ -52,6 +52,13 @@ std::ostream & workflow_status_out(const WorkflowContext & context) {
         : std::cout;
 }
 
+void finish_workflow_output(std::ofstream & out, const std::filesystem::path & path) {
+    out.close();
+    if (!out) {
+        throw std::runtime_error("failed to write workflow output: " + path.string());
+    }
+}
+
 std::string workflow_string(const engine::io::json::Value & object, const std::string & key) {
     const auto * value = object.find(key);
     if (value == nullptr || value->is_null()) {
@@ -615,6 +622,7 @@ void write_text_result(
     }
     std::ofstream out(path);
     out << result.text_output->text << "\n";
+    finish_workflow_output(out, path);
     status_out << "text_out=" << path.string() << "\n";
 }
 
@@ -631,6 +639,7 @@ void write_words_result(
     }
     std::ofstream out(path);
     out << word_timestamps_to_json(result.word_timestamps) << "\n";
+    finish_workflow_output(out, path);
     status_out << "words_out=" << path.string() << "\n";
 }
 
@@ -923,6 +932,7 @@ void handle_format_subtitles(
     }
     std::ofstream out(output);
     out << srt;
+    finish_workflow_output(out, output);
     context.values[id + ".srt_path"] = output.string();
     workflow_status_out(context) << "workflow_step=" << id << "\n";
     workflow_status_out(context) << "srt_out=" << output.string() << "\n";
@@ -1100,6 +1110,7 @@ void handle_chunked_model(
         }
         std::ofstream out(text_out);
         out << text << "\n";
+        finish_workflow_output(out, text_out);
         context.values[id + ".text_path"] = text_out.string();
         workflow_status_out(context) << "text_out=" << text_out.string() << "\n";
     }
@@ -1484,6 +1495,7 @@ void write_workflow_manifest(const WorkflowContext & context) {
             << ": " << engine::io::json::stringify_string(value);
     }
     out << "\n}\n";
+    finish_workflow_output(out, path);
     workflow_status_out(context) << "workflow_manifest_out=" << path.string() << "\n";
 }
 
