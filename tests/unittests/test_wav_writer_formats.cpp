@@ -379,7 +379,13 @@ void check_block_boundary(engine::audio::WavSampleFormat format, size_t count) {
     const auto bytes = read_file_bytes(path);
 
     const size_t header = format == engine::audio::WavSampleFormat::Float32 ? 58U : 44U;
-    engine::test::require_eq(bytes.size(), header + expected.size(), label + " file size");
+    const size_t padding = expected.size() % 2;
+    engine::test::require_eq(bytes.size(), header + expected.size() + padding, label + " file size");
+    engine::test::require_eq(static_cast<size_t>(read_le<uint32_t>(bytes, 4)), bytes.size() - 8, label + " RIFF size");
+    if (padding != 0) {
+        engine::test::require_eq(bytes.back(), char{0}, label + " pad byte");
+        engine::test::require_eq(engine::audio::read_wav_f32(path).samples.size(), count, label + " decoded samples");
+    }
     engine::test::require_eq(
         static_cast<size_t>(read_le<uint32_t>(bytes, header - 4U)), expected.size(), label + " data chunk size");
     engine::test::require(
