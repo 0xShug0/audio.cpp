@@ -6,7 +6,7 @@ The [GroovaMusic academic research license](https://huggingface.co/inclusionAI/G
 
 ## Download
 
-Choose one [GroovaMusic GGUF](https://huggingface.co/audio-cpp/GroovaMusic-GGUF). Q8_0 is the default. Use F16 for higher precision.
+Choose one [GroovaMusic GGUF](https://huggingface.co/audio-cpp/GroovaMusic-GGUF). Q8_0 is the default. Use F16 for higher precision or Q4_K for lower memory use.
 
 ```bash
 hf download audio-cpp/GroovaMusic-GGUF groovamusic-q8_0.gguf LICENSE.txt --local-dir models
@@ -22,7 +22,7 @@ python tools/gguf/groovamusic_convert.py --source models/GroovaMusic \
   --type q8_0 --output models/groovamusic-q8_0.gguf --log
 ```
 
-Use `--type f16` with a separate output filename for F16. Each GGUF contains the Producer, tokenizer, configuration and MsVAE decoder. Both packages keep waveform synthesis weights in F32. The original snapshot is unnecessary for inference.
+Use `--type f16` or `--type q4_k` with a matching output filename for the other variants. Each GGUF contains the Producer, tokenizer, configuration and MsVAE decoder. All packages keep waveform synthesis weights in F32. The original snapshot is unnecessary for inference.
 
 ## Generate
 

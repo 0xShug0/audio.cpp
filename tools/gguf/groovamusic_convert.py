@@ -18,7 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--type", required=True, choices=("f16", "q8_0"))
+    parser.add_argument("--type", required=True, choices=("f16", "q8_0", "q4_k"))
     parser.add_argument("--audiocpp-gguf", type=Path, default=ROOT / "build/debug/bin/audiocpp_gguf")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--log", action="store_true")

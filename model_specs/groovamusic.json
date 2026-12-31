@@ -333,6 +333,16 @@
       "files": [
         "groovamusic-f16.gguf"
       ]
+    },
+    {
+      "id": "groovamusic_q4_k",
+      "display_name": "GroovaMusic Producer Q4_K",
+      "format": "gguf",
+      "precision": "q4_k",
+      "target_directory": "GroovaMusic-GGUF",
+      "files": [
+        "groovamusic-q4_k.gguf"
+      ]
     }
   ]
 }
