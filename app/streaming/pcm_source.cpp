@@ -75,12 +75,17 @@ AudioChunkStream make_pcm_chunk_stream(
 
     AudioChunkStream stream;
     stream.format = format;
-    stream.read = [source = &input, decode, sample_bytes, frame_bytes, bytes = std::vector<char>{}](
+    const size_t channels = static_cast<size_t>(format.channels);
+    stream.read = [source = &input, decode, sample_bytes, frame_bytes, channels, bytes = std::vector<char>{}](
         int64_t max_samples, std::vector<float> & samples) mutable {
         if (max_samples <= 0) {
             throw std::runtime_error("raw PCM read requires a positive sample count");
         }
-        bytes.resize(static_cast<size_t>(max_samples) * static_cast<size_t>(sample_bytes));
+        const size_t max_frames = static_cast<size_t>(max_samples) / channels;
+        if (max_frames == 0) {
+            throw std::runtime_error("raw PCM read requires at least one full audio frame");
+        }
+        bytes.resize(max_frames * frame_bytes);
         source->read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         const auto received = static_cast<size_t>(source->gcount());
 

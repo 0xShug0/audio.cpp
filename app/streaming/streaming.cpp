@@ -30,12 +30,17 @@ void emit_if_nonempty(const engine::runtime::StreamEvent & event, const StreamEv
 int64_t resolve_chunk_samples(
     const engine::runtime::StreamingPolicy & policy,
     const AudioStreamFormat & format) {
-    if (policy.preferred_audio_chunk_seconds > 0.0) {
-        return static_cast<int64_t>(std::llround(
-            policy.preferred_audio_chunk_seconds * static_cast<double>(format.sample_rate))) *
-            static_cast<int64_t>(format.channels);
+    if (format.sample_rate <= 0 || format.channels <= 0) {
+        throw std::runtime_error("streaming audio input requires positive sample rate and channels");
     }
-    return policy.preferred_audio_chunk_samples;
+    const int64_t chunk_frames = policy.preferred_audio_chunk_seconds > 0.0
+        ? static_cast<int64_t>(std::llround(
+              policy.preferred_audio_chunk_seconds * static_cast<double>(format.sample_rate)))
+        : policy.preferred_audio_chunk_samples;
+    if (chunk_frames <= 0) {
+        throw std::runtime_error("streaming audio chunk size must be positive");
+    }
+    return chunk_frames * static_cast<int64_t>(format.channels);
 }
 
 void feed_audio_stream(
@@ -62,7 +67,8 @@ void feed_audio_stream(
             throw std::runtime_error("streaming audio input sample count must be divisible by channels");
         }
         if (!samples.empty()) {
-            const auto consumed = static_cast<int64_t>(samples.size());
+            const auto frames =
+                static_cast<int64_t>(samples.size() / static_cast<size_t>(stream.format.channels));
             emit_if_nonempty(
                 session.process_audio_chunk({
                     stream.format.sample_rate,
@@ -71,7 +77,7 @@ void feed_audio_stream(
                     std::move(samples),
                 }),
                 sink);
-            start_sample += consumed;
+            start_sample += frames;
         }
         if (!has_more) {
             break;
@@ -91,7 +97,15 @@ AudioChunkStream buffer_audio_stream(const engine::runtime::AudioBuffer & audio)
     stream.format = AudioStreamFormat{audio.sample_rate, audio.channels};
     stream.read = [source = &audio, offset = size_t{0}](
         int64_t max_samples, std::vector<float> & samples) mutable {
-        const size_t step = static_cast<size_t>(max_samples);
+        if (max_samples <= 0) {
+            throw std::runtime_error("streaming audio read requires a positive sample count");
+        }
+        const size_t channels = static_cast<size_t>(source->channels);
+        const size_t max_frames = static_cast<size_t>(max_samples) / channels;
+        if (max_frames == 0) {
+            throw std::runtime_error("streaming audio read requires at least one full audio frame");
+        }
+        const size_t step = max_frames * channels;
         const size_t available = std::min(step, source->samples.size() - offset);
         samples.assign(
             source->samples.begin() + static_cast<std::ptrdiff_t>(offset),
