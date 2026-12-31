@@ -10,6 +10,7 @@ int main() {
     namespace runtime = engine::runtime;
     using engine::models::index_tts2::IndexTTS2TextTokenizer;
     using engine::models::index_tts2::parse_index_tts2_request;
+    using engine::models::index_tts2::resolve_index_tts2_language;
     using engine::test::require;
     using engine::test::require_eq;
     try {
@@ -35,6 +36,51 @@ int main() {
         request.text_input->language = "";
         require_eq(parse_index_tts2_request(request).language, std::string(""),
             "empty language stays empty for auto-detection");
+
+        // Shared language resolution matches across execution (TaskRequest)
+        // and preparation (SessionPreparationRequest).
+        runtime::SessionPreparationRequest prep;
+        prep.text = runtime::Transcript{"123", "en"};
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string("en"),
+            "prepare text.language fallback");
+        request.options.erase("language");
+        request.text_input->language = "en";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text),
+            parse_index_tts2_request(request).language,
+            "prepare and execution match on transcript language fallback");
+
+        prep.options["language"] = "zh";
+        request.options["language"] = "zh";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string("zh"),
+            "prepare options.language overrides text.language");
+        require_eq(resolve_index_tts2_language(prep.options, prep.text),
+            parse_index_tts2_request(request).language,
+            "prepare and execution match on options.language override");
+
+        prep.options["language"] = "auto";
+        request.options["language"] = "auto";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string(""),
+            "prepare options.language=auto clears language for auto-detection");
+        require_eq(resolve_index_tts2_language(prep.options, prep.text),
+            parse_index_tts2_request(request).language,
+            "prepare and execution match on options.language=auto");
+
+        prep.options.erase("language");
+        prep.text->language = "  ZH  ";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string("zh"),
+            "prepare text.language is trimmed and lowercased");
+        prep.text->language = "auto";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string(""),
+            "prepare text.language=auto clears language for auto-detection");
+        prep.text = std::nullopt;
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string(""),
+            "prepare without text or option defaults to empty language");
+        prep.options["language"] = "ja";
+        require_eq(resolve_index_tts2_language(prep.options, prep.text), std::string("ja"),
+            "prepare options.language works without transcript");
+
+        request.options.erase("language");
+        request.text_input->language = "";
 
         // Auto-language inference matches official IndexTTS use_chinese():
         // Han characters or absence of ASCII Latin letters -> "zh", otherwise "en".
