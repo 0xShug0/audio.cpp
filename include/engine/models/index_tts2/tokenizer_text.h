@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -61,11 +62,18 @@ public:
     // Unknown codes map to "common".
     static int32_t lang_to_id(const std::string & lang);
 
+    // Infers the default language when none is specified ("zh" when text
+    // contains Han characters or contains no ASCII Latin letters, e.g. pure
+    // digits/punctuation; otherwise "en"), matching official IndexTTS
+    // TextNormalizer.use_chinese().
+    static std::string infer_auto_language(std::string_view text);
+
     // v2: normalize -> SentencePiece encode -> segment pieces by token budget.
     // v2.5: normalize -> case rules -> pronunciation annotations ->
     // special-token name uppercasing -> segment by token budget. Each segment
     // is encoded as encode("<|{lang}|> " + segment) plus a trailing pad token
-    // id 1. When lang is empty, it is inferred (Han -> zh, else en).
+    // id 1. When lang is empty, it is inferred (Han or no ASCII letters -> zh,
+    // else en).
     IndexTTS2TextEncoding encode_for_inference(
         const std::string & text,
         int max_text_tokens_per_segment,

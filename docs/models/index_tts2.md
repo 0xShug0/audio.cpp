@@ -191,7 +191,8 @@ audiocpp_cli --task tts --family index_tts2 \
 
 The `language` request option selects the text language (`auto`, `zh`, `en`,
 `ja`, `es`, `ar`, or any tokenizer language code). The default `auto` picks
-`zh` when the text contains Han characters and `en` otherwise, so mixed
+`zh` when the text contains Han characters or contains no ASCII Latin letters
+(such as pure digits and punctuation) and `en` otherwise, so mixed
 Japanese, Spanish, or Arabic text should set
 `--request-option language=ja|es|ar` explicitly.
 
@@ -234,7 +235,7 @@ or commercial use.
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
 | `text` | text | not set | Fallback target text when text_input is absent; prompt is also accepted. |
-| `language` | `auto`, `zh`, `en`, `ja`, `es`, `ar`, ... | not set | Text language hint; `auto` infers `zh` when the text contains Han characters, otherwise `en`. |
+| `language` | `auto`, `zh`, `en`, `ja`, `es`, `ar`, ... | not set | Text language hint; `auto` infers `zh` when the text contains Han characters or no ASCII Latin letters, otherwise `en`. |
 | `emotion_alpha` | float in `[0, 1]` | `1` | Blend strength for explicit emotion conditioning. |
 | `emotion_vector` | 8 floats | not set | Explicit emotion vector. |
 | `use_emotion_text` | bool | `false` | Infer emotion from text. |

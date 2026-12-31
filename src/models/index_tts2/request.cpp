@@ -90,6 +90,8 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
     if (const auto value = runtime::find_option(request.options, {"language"})) {
         out.language = normalize_index_tts2_language(*value);
+    } else if (request.text_input.has_value() && !request.text_input->language.empty()) {
+        out.language = normalize_index_tts2_language(request.text_input->language);
     }
 
     if (const auto value = runtime::parse_finite_float_option(request.options, {"emotion_alpha"})) {
