@@ -1,0 +1,38 @@
+[
+  {
+    "id": "warm",
+    "text": "[Instrumental]",
+    "options": {
+      "style": "bright pizzicato strings",
+      "seed": 7,
+      "min_patches": 1,
+      "max_patches": 3,
+      "num_inference_steps": 40
+    },
+    "max_frames": 12
+  },
+  {
+    "id": "ferry",
+    "text": "[intro]\n\n[verse]\nThe shop downstairs is closing for the night\nI see you counting change beneath the light\nYou draw a little boat upon my hand\nAnd say the river's wider than we planned\n\n[chorus]\nSave a seat for me by the window\nLeave a little room for my guitar\nWhen the city folds into the water\nI will know exactly where you are\n\n[verse]\nWe used to ride the ferry after school\nOur pocket money paid for half the view\nI kept the ticket folded in my shoe\nA paper bridge from yesterday to you\n\n[chorus]\nSave a seat for me by the window\nLeave a little room for my guitar\nWhen the city folds into the water\nI will know exactly where you are\n\n[outro]\nBy the window\nBy the window\nSave a seat for me\n\n[end]",
+    "options": {
+      "style": "English acoustic folk pop, intimate clear female lead vocal, gently picked guitar, soft bass and light brushed drums, steady 105 bpm",
+      "seed": 42,
+      "min_patches": 10,
+      "max_patches": 750,
+      "num_inference_steps": 40
+    },
+    "max_frames": 3000
+  },
+  {
+    "id": "map",
+    "text": "[intro]\n\n[verse]\n雨停在星期三的下午\n你推着单车走过小路\n我在街角等一封信\n邮差却送来一张地图\n\n[verse]\n沿着蓝色的线往北走\n穿过开满花的旧车站\n你说风里有海的味道\n我说那是夏天的答案\n\n[chorus]\n慢一点 再慢一点\n让白云停在你的肩\n远一点 再远一点\n骑到星星亮起来以前\n把今天装进口袋里面\n明天打开又是晴天\n\n[verse]\n我们把鞋留在沙滩上\n用手指画出新的方向\n你把贝壳贴近我耳边\n我听见故乡的钟在响\n\n[bridge]\n如果有天我们走散\n就去找那片蓝\n沿着来时的路\n你会看见我的伞\n\n[chorus]\n慢一点 再慢一点\n让白云停在你的肩\n远一点 再远一点\n骑到星星亮起来以前\n把今天装进口袋里面\n明天打开又是晴天\n\n[outro]\n慢一点 再慢一点\n明天打开又是晴天\n\n[end]",
+    "options": {
+      "style": "Mandarin pop ballad, clear expressive male vocal, warm piano, gentle strings and a relaxed drum groove, 92 bpm",
+      "seed": 21,
+      "min_patches": 10,
+      "max_patches": 1125,
+      "num_inference_steps": 40
+    },
+    "max_frames": 4500
+  }
+]

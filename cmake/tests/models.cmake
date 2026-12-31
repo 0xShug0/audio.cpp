@@ -2225,6 +2225,12 @@ if (yingmusic_singer_plus IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(yingmusic_singer_plus_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+if(groovamusic IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(groovamusic_lifecycle tests/groovamusic/lifecycle.cpp)
+    target_sources(groovamusic_lifecycle PRIVATE app/cli/args.cpp)
+    target_include_directories(groovamusic_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 if(ace_music IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(ace_music_reference tests/ace_music/reference.cpp)
     target_sources(ace_music_reference PRIVATE app/cli/args.cpp)

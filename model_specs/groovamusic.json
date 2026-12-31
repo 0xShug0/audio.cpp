@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "family": "groovamusic",
+  "display_name": "GroovaMusic",
+  "description": "GroovaMusic Producer generates 48 kHz stereo music from style and lyrics with optional ABC planning.",
+  "category": "audio_generation",
+  "status": "supported",
+  "tasks": [
+    "music"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "auto"
+  ],
+  "capabilities": {
+    "music": [
+      "lyrics",
+      "style_control"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "groovamusic_q8_0",
+    "tags": [
+      "Music",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/groovamusic.md"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "style",
+        "type": "string",
+        "description": "Natural language description of the music.",
+        "required": true
+      },
+      {
+        "name": "lyrics",
+        "type": "string",
+        "description": "Structured lyrics. Defaults to the text input.",
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Random seed for sampling.",
+        "required": false,
+        "min": 0,
+        "default": 42
+      },
+      {
+        "name": "num_inference_steps",
+        "type": "int",
+        "description": "Euler steps per acoustic patch.",
+        "required": false,
+        "min": 1,
+        "default": 40,
+        "max": 1000
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "Acoustic flow guidance scale.",
+        "required": false,
+        "min": 0,
+        "default": 1.5
+      },
+      {
+        "name": "min_patches",
+        "type": "int",
+        "description": "Minimum patch index before accepting the learned stop signal.",
+        "required": false,
+        "min": 0,
+        "default": 10
+      },
+      {
+        "name": "max_patches",
+        "type": "int",
+        "description": "Generation limit in 160 ms patches, subject to the available context.",
+        "required": false,
+        "min": 1,
+        "max": 9000,
+        "default": 2500
+      },
+      {
+        "name": "cot",
+        "type": "enum",
+        "description": "Generate an intermediate ABC plan before acoustic generation.",
+        "required": false,
+        "values": [
+          "off",
+          "full"
+        ],
+        "default": "off"
+      },
+      {
+        "name": "abc_max_tokens",
+        "type": "int",
+        "description": "Maximum length of the ABC plan.",
+        "required": false,
+        "min": 1,
+        "max": 8192,
+        "default": 3000
+      },
+      {
+        "name": "abc_temperature",
+        "type": "float",
+        "description": "ABC sampling temperature.",
+        "required": false,
+        "min": 0,
+        "default": 0.8
+      },
+      {
+        "name": "abc_top_p",
+        "type": "float",
+        "description": "ABC nucleus sampling probability.",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "default": 0.95
+      },
+      {
+        "name": "use_cfg_zero_star",
+        "type": "bool",
+        "description": "Use zero initialization and optimized unconditional scaling.",
+        "required": false,
+        "default": true
+      },
+      {
+        "name": "apg_switch_ratio",
+        "type": "float",
+        "description": "Fraction of Euler steps using CFG before adaptive projected guidance.",
+        "required": false,
+        "min": 0,
+        "max": 1,
+        "default": 0.5
+      },
+      {
+        "name": "apg_eta",
+        "type": "float",
+        "description": "Parallel component of projected guidance.",
+        "required": false,
+        "default": 0.0
+      },
+      {
+        "name": "apg_momentum",
+        "type": "float",
+        "description": "Projected guidance momentum.",
+        "required": false,
+        "default": -0.5
+      },
+      {
+        "name": "apg_norm_threshold",
+        "type": "float",
+        "description": "Projected guidance norm limit. Zero disables clipping.",
+        "required": false,
+        "min": 0,
+        "default": 0.0
+      },
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "required": false,
+        "min": 1,
+        "max": 750,
+        "default": 250,
+        "description": "Streaming output frames per event at 25 Hz, capped at the VAE tile size."
+      },
+      {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "values": [
+          "fixed",
+          "grow"
+        ],
+        "default": "fixed",
+        "required": false,
+        "description": "Use fixed chunks or double from one frame up to the streaming limit."
+      }
+    ],
+    "session": [
+      {
+        "name": "vae_tile_frames",
+        "type": "int",
+        "description": "Core frames per decoder tile at 25 Hz.",
+        "required": false,
+        "min": 1,
+        "default": 250,
+        "max": 750
+      },
+      {
+        "name": "vae_tile_overlap_frames",
+        "type": "int",
+        "description": "Context frames on each side of a decoder tile.",
+        "required": false,
+        "min": 0,
+        "default": 50,
+        "max": 250
+      },
+      {
+        "name": "llm_weight_type",
+        "type": "enum",
+        "required": false,
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "bf16",
+          "q8_0",
+          "q4_0",
+          "q4_k"
+        ],
+        "default": "native",
+        "description": "Base and residual LM projections, token embeddings and optional ABC head. Native preserves GGUF storage."
+      },
+      {
+        "name": "dit_weight_type",
+        "type": "enum",
+        "required": false,
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "q8_0"
+        ],
+        "default": "native",
+        "description": "Flow estimator projections. Native preserves GGUF storage."
+      },
+      {
+        "name": "vae_weight_type",
+        "type": "enum",
+        "required": false,
+        "values": [
+          "native",
+          "f32",
+          "f16"
+        ],
+        "default": "native",
+        "description": "MsVAE convolution weights. Native preserves GGUF storage."
+      },
+      {
+        "name": "kv_cache_alignment",
+        "type": "int",
+        "required": false,
+        "min": 1,
+        "max": 9000,
+        "description": "Round LM cache capacity to this token multiple. Automatic defaults are 256 on CUDA, HIP and Vulkan, 64 on Metal and 1 otherwise."
+      },
+      {
+        "name": "attention",
+        "type": "enum",
+        "required": false,
+        "values": [
+          "auto",
+          "flash",
+          "eager"
+        ],
+        "default": "auto",
+        "description": "Attention implementation for the Producer transformers."
+      },
+      {
+        "name": "exec_plan",
+        "type": "string",
+        "required": false,
+        "default": "{}",
+        "description": "VAE placement. Component vae accepts the session backend or cpu with the ggml implementation."
+      }
+    ],
+    "load": []
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:groova/config.json",
+        "tokenizer_json": "model:groova/tokenizer.json",
+        "tokenizer_config": "model:groova/tokenizer_config.json",
+        "vae_config": "model:msvae/bigvgan_v2_48khz_25hz_base_vae64.json"
+      },
+      "tensors": {
+        "groova": {
+          "source": "weights:",
+          "prefix": "groova"
+        },
+        "msvae": {
+          "source": "weights:",
+          "prefix": "msvae"
+        }
+      }
+    }
+  ],
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/GroovaMusic-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "groovamusic_q8_0",
+      "display_name": "GroovaMusic Producer Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "GroovaMusic-GGUF",
+      "files": [
+        "groovamusic-q8_0.gguf"
+      ],
+      "default": true
+    },
+    {
+      "id": "groovamusic_f16",
+      "display_name": "GroovaMusic Producer F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "GroovaMusic-GGUF",
+      "files": [
+        "groovamusic-f16.gguf"
+      ]
+    }
+  ]
+}

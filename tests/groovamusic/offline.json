@@ -1,0 +1,41 @@
+[
+  {
+    "id": "0",
+    "options": {
+      "style": "soft harp",
+      "max_patches": "2",
+      "min_patches": "1",
+      "num_inference_steps": "4",
+      "seed": "42"
+    },
+    "text": "[Instrumental]",
+    "frames": 8,
+    "streaming": false
+  },
+  {
+    "id": "1",
+    "options": {
+      "style": "instrumental, soft piano, ambient",
+      "max_patches": "375",
+      "min_patches": "374",
+      "num_inference_steps": "40",
+      "seed": "42"
+    },
+    "text": "[Instrumental]",
+    "frames": 1500,
+    "streaming": false
+  },
+  {
+    "id": "2",
+    "options": {
+      "style": "instrumental, cheerful plucked strings, 95 bpm",
+      "max_patches": "750",
+      "min_patches": "749",
+      "num_inference_steps": "40",
+      "seed": "8"
+    },
+    "text": "[Instrumental]",
+    "frames": 3000,
+    "streaming": false
+  }
+]

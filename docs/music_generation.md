@@ -7,6 +7,7 @@
 | ControlFoley | `controlfoley` | video/audio/text-conditioned Foley and sound effects | [ControlFoley](models/controlfoley.md) |
 | DITTO | `ditto` | speech-driven portrait animation | [DITTO](models/ditto.md) |
 | Foundation-1 (experimental) | `foundation_1` | text-to-music and instrument samples | [Foundation-1](models/foundation_1.md) |
+| GroovaMusic Producer | `groovamusic` | style and lyrics to 48 kHz stereo music, offline or streaming | [GroovaMusic](models/groovamusic.md) |
 | HeartMuLa | `heartmula` | lyrics/tags to music | [HeartMuLa](#heartmula) |
 | LatentSync 1.6 | `latentsync` | audio-driven video lip sync | [LatentSync](models/latentsync.md) |
 | LiveAvatar | `liveavatar` | audio-driven avatar video | [LiveAvatar](models/liveavatar.md) |
