@@ -41,6 +41,9 @@ int64_t checked_product(std::initializer_list<int64_t> dims) {
 }
 
 int64_t reflect_index(int64_t index, int64_t length) {
+    if (length <= 1) {
+        return 0;
+    }
     while (index < 0 || index >= length) {
         if (index < 0) {
             index = -index;
@@ -435,13 +438,21 @@ AudioTensor STFT::compute_complex(
     int64_t samples,
     const STFTConfig & config,
     size_t threads) const {
+    if (batch <= 0 || samples <= 0 || config.n_fft <= 0 || config.hop_length <= 0 ||
+        config.win_length <= 0 || config.win_length > config.n_fft) {
+        throw std::runtime_error("STFT config or input dimensions are invalid");
+    }
     if (static_cast<int64_t>(waveform.size()) != checked_product({batch, samples}) ||
         static_cast<int64_t>(window.size()) != config.win_length) {
         throw std::runtime_error("STFT input size mismatch");
     }
 
     const int64_t pad = config.center ? config.n_fft / 2 : 0;
-    const int64_t frames = 1 + (samples + 2 * pad - config.n_fft) / config.hop_length;
+    const int64_t padded_samples = samples + 2 * pad;
+    if (padded_samples < config.n_fft) {
+        throw std::runtime_error("STFT input is shorter than n_fft");
+    }
+    const int64_t frames = 1 + (padded_samples - config.n_fft) / config.hop_length;
     const int64_t freq_bins = (config.n_fft / 2) + 1;
     const int64_t window_offset = (config.n_fft - config.win_length) / 2;
 
@@ -524,14 +535,27 @@ AudioTensor ISTFT::compute(
     int64_t samples,
     const STFTConfig & config,
     size_t threads) const {
+    if (batch <= 0 || freq_bins <= 0 || frames <= 0 || samples < 0 ||
+        config.n_fft <= 0 || config.hop_length <= 0 ||
+        config.win_length <= 0 || config.win_length > config.n_fft) {
+        throw std::runtime_error("ISTFT config or input dimensions are invalid");
+    }
+    if (freq_bins != (config.n_fft / 2) + 1) {
+        throw std::runtime_error("ISTFT freq_bins mismatch");
+    }
     if (static_cast<int64_t>(complex_spec.size()) != checked_product({batch, freq_bins, frames, 2}) ||
         static_cast<int64_t>(window.size()) != config.win_length) {
         throw std::runtime_error("ISTFT input size mismatch");
     }
+    if (samples == 0) {
+        return {{}, {batch, 0}};
+    }
 
-    const int64_t pad = config.n_fft / 2;
+    const int64_t pad = config.center ? config.n_fft / 2 : 0;
     const int64_t padded_samples = samples + 2 * pad;
-    const int64_t usable_window = std::min<int64_t>(config.win_length, config.n_fft);
+    const int64_t window_offset = (config.n_fft - config.win_length) / 2;
+    const int64_t required_samples = (frames - 1) * config.hop_length + window_offset + config.win_length;
+    const int64_t accum_samples = std::max(padded_samples, required_samples);
 
     std::vector<std::complex<float>> spectrum(
         static_cast<size_t>(checked_product({batch, frames, freq_bins})),
@@ -578,22 +602,22 @@ AudioTensor ISTFT::compute(
         1.0f / static_cast<float>(config.n_fft),
         threads);
 
-    std::vector<float> window_sq(static_cast<size_t>(usable_window), 0.0f);
-    for (int64_t i = 0; i < usable_window; ++i) {
+    std::vector<float> window_sq(static_cast<size_t>(config.win_length), 0.0f);
+    for (int64_t i = 0; i < config.win_length; ++i) {
         const float w = window[static_cast<size_t>(i)];
         window_sq[static_cast<size_t>(i)] = w * w;
     }
 
-    std::vector<float> accum(static_cast<size_t>(batch * padded_samples), 0.0f);
-    std::vector<float> window_sums(static_cast<size_t>(batch * padded_samples), 0.0f);
+    std::vector<float> accum(static_cast<size_t>(checked_product({batch, accum_samples})), 0.0f);
+    std::vector<float> window_sums(static_cast<size_t>(checked_product({batch, accum_samples})), 0.0f);
 
     for (int64_t b = 0; b < batch; ++b) {
         for (int64_t frame_index = 0; frame_index < frames; ++frame_index) {
-            const int64_t start = frame_index * config.hop_length;
-            const float * frame = framed.data() + static_cast<size_t>((b * frames + frame_index) * config.n_fft);
-            float * accum_row = accum.data() + static_cast<size_t>(b * padded_samples + start);
-            float * window_row = window_sums.data() + static_cast<size_t>(b * padded_samples + start);
-            for (int64_t n = 0; n < usable_window; ++n) {
+            const int64_t start = frame_index * config.hop_length + window_offset;
+            const float * frame = framed.data() + static_cast<size_t>((b * frames + frame_index) * config.n_fft) + window_offset;
+            float * accum_row = accum.data() + static_cast<size_t>(b * accum_samples + start);
+            float * window_row = window_sums.data() + static_cast<size_t>(b * accum_samples + start);
+            for (int64_t n = 0; n < config.win_length; ++n) {
                 accum_row[n] += frame[n] * window[static_cast<size_t>(n)];
                 window_row[n] += window_sq[static_cast<size_t>(n)];
             }
@@ -602,10 +626,10 @@ AudioTensor ISTFT::compute(
 
     AudioTensor result;
     result.shape = {batch, samples};
-    result.values.assign(static_cast<size_t>(batch * samples), 0.0f);
+    result.values.assign(static_cast<size_t>(checked_product({batch, samples})), 0.0f);
     for (int64_t b = 0; b < batch; ++b) {
         for (int64_t i = 0; i < samples; ++i) {
-            const size_t padded_index = static_cast<size_t>(b * padded_samples + i + pad);
+            const size_t padded_index = static_cast<size_t>(b * accum_samples + i + pad);
             const float denom = window_sums[padded_index] > 1e-8f ? window_sums[padded_index] : 1.0f;
             result.values[static_cast<size_t>(b * samples + i)] = accum[padded_index] / denom;
         }

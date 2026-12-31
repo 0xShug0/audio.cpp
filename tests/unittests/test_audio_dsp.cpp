@@ -182,10 +182,15 @@ engine::audio::AudioTensor naive_istft_reference(
     int64_t frames,
     int64_t samples,
     const engine::audio::STFTConfig & config) {
-    const int64_t pad = config.n_fft / 2;
+    const int64_t pad = config.center ? config.n_fft / 2 : 0;
     const int64_t padded_samples = samples + 2 * pad;
-    std::vector<float> accum(static_cast<size_t>(batch * padded_samples), 0.0f);
-    std::vector<float> window_sums(static_cast<size_t>(batch * padded_samples), 0.0f);
+    const int64_t window_offset = (config.n_fft - config.win_length) / 2;
+    const int64_t accum_samples = std::max(
+        padded_samples,
+        (frames - 1) * config.hop_length + window_offset + config.win_length);
+    std::vector<float> accum(static_cast<size_t>(batch * accum_samples), 0.0f);
+    std::vector<float> window_sums(static_cast<size_t>(batch * accum_samples), 0.0f);
+    const int64_t mirror_end = (config.n_fft % 2 == 0) ? (freq_bins - 1) : freq_bins;
 
     for (int64_t b = 0; b < batch; ++b) {
         for (int64_t frame_index = 0; frame_index < frames; ++frame_index) {
@@ -194,28 +199,24 @@ engine::audio::AudioTensor naive_istft_reference(
                 const size_t base = static_cast<size_t>((((b * freq_bins) + k) * frames + frame_index) * 2);
                 spectrum[static_cast<size_t>(k)] = {complex_spec[base], complex_spec[base + 1]};
             }
-            for (int64_t k = 1; k < freq_bins - 1; ++k) {
+            for (int64_t k = 1; k < mirror_end; ++k) {
                 spectrum[static_cast<size_t>(config.n_fft - k)] = std::conj(spectrum[static_cast<size_t>(k)]);
             }
 
             const int64_t start = frame_index * config.hop_length;
-            for (int64_t n = 0; n < config.n_fft; ++n) {
-                std::complex<float> sum = 0.0f;
+            for (int64_t n = 0; n < config.win_length; ++n) {
+                const int64_t frame_pos = window_offset + n;
+                std::complex<double> sum = 0.0;
                 for (int64_t k = 0; k < config.n_fft; ++k) {
-                    const float angle = 2.0f * kPi * static_cast<float>(k * n) / static_cast<float>(config.n_fft);
-                    sum += spectrum[static_cast<size_t>(k)] * std::complex<float>(std::cos(angle), std::sin(angle));
+                    const double angle = 2.0 * kPi * static_cast<double>(k * frame_pos) / static_cast<double>(config.n_fft);
+                    sum += std::complex<double>(spectrum[static_cast<size_t>(k)]) *
+                           std::complex<double>(std::cos(angle), std::sin(angle));
                 }
-                float value = sum.real() / static_cast<float>(config.n_fft);
-                if (n < config.win_length) {
-                    value *= window[static_cast<size_t>(n)];
-                } else {
-                    value = 0.0f;
-                }
-                accum[static_cast<size_t>(b * padded_samples + start + n)] += value;
-                if (n < config.win_length) {
-                    const float w = window[static_cast<size_t>(n)];
-                    window_sums[static_cast<size_t>(b * padded_samples + start + n)] += w * w;
-                }
+                const float w = window[static_cast<size_t>(n)];
+                const float value = static_cast<float>(sum.real() / static_cast<double>(config.n_fft)) * w;
+                const size_t dst = static_cast<size_t>(b * accum_samples + start + frame_pos);
+                accum[dst] += value;
+                window_sums[dst] += w * w;
             }
         }
     }
@@ -225,7 +226,7 @@ engine::audio::AudioTensor naive_istft_reference(
     result.values.assign(static_cast<size_t>(batch * samples), 0.0f);
     for (int64_t b = 0; b < batch; ++b) {
         for (int64_t i = 0; i < samples; ++i) {
-            const size_t padded_index = static_cast<size_t>(b * padded_samples + i + pad);
+            const size_t padded_index = static_cast<size_t>(b * accum_samples + i + pad);
             const float denom = window_sums[padded_index] > 1e-8f ? window_sums[padded_index] : 1.0f;
             result.values[static_cast<size_t>(b * samples + i)] = accum[padded_index] / denom;
         }
@@ -525,7 +526,187 @@ void test_istft_matches_reference_across_configs_and_variants() {
                 3.0e-5f,
                 5.0e-6,
                 "istft_variant_parity");
+            require_close(
+                reconstructed.values,
+                waveform,
+                2.0e-4f,
+                2.0e-5,
+                "istft_variant_round_trip");
         }
+    }
+}
+
+void test_istft_window_offset_center_and_bounds() {
+    using namespace engine::audio;
+    const auto expect_throws = [](auto && fn, const std::string & label) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        require(threw, label + " must throw std::runtime_error");
+    };
+
+    // Centered STFT -> ISTFT with win_length < n_fft (zero-padded window).
+    {
+        const auto waveform = make_speech_like_waveform(16000, 0.25);
+        const STFTConfig config{512, 160, 400, true, STFTPadMode::Reflect, STFTFamily::Default};
+        const auto & window = get_cached_stft_window(config);
+        const auto complex = STFT().compute_complex(waveform, window, 1, static_cast<int64_t>(waveform.size()), config);
+        const auto reconstructed = ISTFT().compute(
+            complex.values, window, 1, complex.shape[1], complex.shape[2],
+            static_cast<int64_t>(waveform.size()), config);
+        require_close(reconstructed.values, waveform, 2.0e-4f, 2.0e-5, "istft_win_lt_nfft");
+    }
+
+    // Uncentered STFT -> ISTFT (center == false) with full and shorter windows.
+    {
+        const auto waveform = make_speech_like_waveform(16000, 0.2);
+        const STFTConfig full_cfg{512, 128, 512, false, STFTPadMode::Constant, STFTFamily::Default};
+        std::vector<float> hamming(512);
+        for (int64_t i = 0; i < 512; ++i) {
+            hamming[static_cast<size_t>(i)] = static_cast<float>(
+                0.54 - 0.46 * std::cos(2.0 * kPi * static_cast<double>(i) / 511.0));
+        }
+        const auto complex = STFT().compute_complex(
+            waveform, hamming, 1, static_cast<int64_t>(waveform.size()), full_cfg);
+        const int64_t covered = (complex.shape[2] - 1) * full_cfg.hop_length + full_cfg.n_fft;
+        const auto reconstructed = ISTFT().compute(
+            complex.values, hamming, 1, complex.shape[1], complex.shape[2], covered, full_cfg);
+        const std::vector<float> expected(waveform.begin(), waveform.begin() + covered);
+        require_close(reconstructed.values, expected, 2.0e-4f, 2.0e-5, "istft_uncentered_full_win");
+
+        const STFTConfig short_cfg{512, 128, 400, false, STFTPadMode::Constant, STFTFamily::Default};
+        std::vector<float> short_hamming(400);
+        for (int64_t i = 0; i < 400; ++i) {
+            short_hamming[static_cast<size_t>(i)] = static_cast<float>(
+                0.54 - 0.46 * std::cos(2.0 * kPi * static_cast<double>(i) / 399.0));
+        }
+        const auto short_complex = STFT().compute_complex(
+            waveform, short_hamming, 1, static_cast<int64_t>(waveform.size()), short_cfg);
+        const auto short_reconstructed = ISTFT().compute(
+            short_complex.values, short_hamming, 1, short_complex.shape[1], short_complex.shape[2], covered, short_cfg);
+        const auto short_reference = naive_istft_reference(
+            short_complex.values, short_hamming, 1, short_complex.shape[1], short_complex.shape[2], covered, short_cfg);
+        require_close(short_reconstructed.values, short_reference.values, 3.0e-5f, 5.0e-6, "istft_uncentered_short_ref");
+        const int64_t offset = (short_cfg.n_fft - short_cfg.win_length) / 2;
+        const std::vector<float> active_actual(
+            short_reconstructed.values.begin() + offset, short_reconstructed.values.begin() + covered - offset);
+        const std::vector<float> active_expected(
+            waveform.begin() + offset, waveform.begin() + covered - offset);
+        require_close(active_actual, active_expected, 2.0e-4f, 2.0e-5, "istft_uncentered_short_active");
+    }
+
+    // Odd n_fft with samples == (frames - 1) * hop (2 * (n_fft / 2) < n_fft) and batch == 2.
+    for (const int64_t win_length : {int64_t{25}, int64_t{20}}) {
+        const STFTConfig odd_cfg{25, 5, win_length, true, STFTPadMode::Reflect, STFTFamily::Default};
+        const auto & window = get_cached_stft_window(odd_cfg);
+        const auto w0 = make_speech_like_waveform(8000, 0.05, WaveformMode::Fixed, 0);
+        const auto w1 = make_speech_like_waveform(8000, 0.05, WaveformMode::Fixed, 2);
+        const int64_t samples = static_cast<int64_t>(w0.size());
+        std::vector<float> batch_wav;
+        batch_wav.insert(batch_wav.end(), w0.begin(), w0.end());
+        batch_wav.insert(batch_wav.end(), w1.begin(), w1.end());
+        const auto complex = STFT().compute_complex(batch_wav, window, 2, samples, odd_cfg);
+        const int64_t tight_samples = (complex.shape[2] - 1) * odd_cfg.hop_length;
+        const auto reconstructed = ISTFT().compute(
+            complex.values, window, 2, complex.shape[1], complex.shape[2], tight_samples, odd_cfg);
+        require_shape_equal(reconstructed.shape, {2, tight_samples}, "istft_odd_shape");
+        for (int64_t b = 0; b < 2; ++b) {
+            const std::vector<float> actual_row(
+                reconstructed.values.begin() + b * tight_samples,
+                reconstructed.values.begin() + (b + 1) * tight_samples);
+            const auto & src = b == 0 ? w0 : w1;
+            const std::vector<float> expected_row(src.begin(), src.begin() + tight_samples);
+            require_close(actual_row, expected_row, 2.0e-4f, 2.0e-5, "istft_odd_batch_" + std::to_string(b));
+        }
+    }
+
+    // Requested output shorter than (frames - 1) * hop across multiple batch items.
+    {
+        const STFTConfig cfg{512, 160, 512, true, STFTPadMode::Reflect, STFTFamily::Default};
+        const auto & window = get_cached_stft_window(cfg);
+        const auto w0 = make_speech_like_waveform(16000, 0.1, WaveformMode::Fixed, 0);
+        const auto w1 = make_speech_like_waveform(16000, 0.1, WaveformMode::Fixed, 3);
+        const int64_t full_samples = static_cast<int64_t>(w0.size());
+        std::vector<float> batch_wav;
+        batch_wav.insert(batch_wav.end(), w0.begin(), w0.end());
+        batch_wav.insert(batch_wav.end(), w1.begin(), w1.end());
+        const auto complex = STFT().compute_complex(batch_wav, window, 2, full_samples, cfg);
+        const int64_t trimmed_samples = 800;
+        require(trimmed_samples < (complex.shape[2] - 1) * cfg.hop_length, "trimmed test setup");
+        const auto full = ISTFT().compute(complex.values, window, 2, complex.shape[1], complex.shape[2], full_samples, cfg);
+        const auto trimmed = ISTFT().compute(complex.values, window, 2, complex.shape[1], complex.shape[2], trimmed_samples, cfg);
+        for (int64_t b = 0; b < 2; ++b) {
+            const std::vector<float> actual_row(
+                trimmed.values.begin() + b * trimmed_samples,
+                trimmed.values.begin() + (b + 1) * trimmed_samples);
+            const std::vector<float> expected_row(
+                full.values.begin() + b * full_samples,
+                full.values.begin() + b * full_samples + trimmed_samples);
+            require_close(actual_row, expected_row, 1.0e-5f, 1.0e-6, "istft_trimmed_batch_" + std::to_string(b));
+        }
+        const auto zero_out = ISTFT().compute(complex.values, window, 2, complex.shape[1], complex.shape[2], 0, cfg);
+        require_shape_equal(zero_out.shape, {2, 0}, "istft_zero_samples");
+        require(zero_out.values.empty(), "istft_zero_samples values");
+    }
+
+    // Reject invalid STFT/ISTFT dimensions and win_length > n_fft.
+    expect_throws([]() {
+        const STFTConfig bad{64, 16, 80, true, STFTPadMode::Constant, STFTFamily::Default};
+        (void) ISTFT().compute(std::vector<float>(2 * 33 * 2, 0.0f), std::vector<float>(80, 1.0f), 1, 33, 2, 64, bad);
+    }, "ISTFT win_length > n_fft");
+    expect_throws([]() {
+        const STFTConfig bad{64, 16, 64, true, STFTPadMode::Constant, STFTFamily::Default};
+        (void) ISTFT().compute(std::vector<float>(2 * 32 * 2, 0.0f), std::vector<float>(64, 1.0f), 1, 32, 2, 64, bad);
+    }, "ISTFT wrong freq_bins");
+}
+
+void test_stft_reflect_singleton_and_bounds() {
+    using namespace engine::audio;
+    const auto expect_throws = [](auto && fn, const std::string & label) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        require(threw, label + " must throw std::runtime_error");
+    };
+
+    // Uncentered STFT shorter than n_fft must throw std::runtime_error (not length_error or bogus frame).
+    {
+        const STFTConfig cfg{512, 160, 400, false, STFTPadMode::Constant, STFTFamily::Default};
+        const auto & window = get_cached_stft_window(cfg);
+        for (const int64_t short_len : {int64_t{1}, int64_t{100}, int64_t{352}, int64_t{400}, int64_t{511}}) {
+            expect_throws([&]() {
+                (void) STFT().compute_complex(std::vector<float>(static_cast<size_t>(short_len), 0.5f), window, 1, short_len, cfg);
+            }, "STFT center=false short_len=" + std::to_string(short_len));
+        }
+    }
+
+    // win_length > n_fft must throw std::runtime_error instead of underflowing frame buffer.
+    expect_throws([]() {
+        const STFTConfig bad{64, 16, 80, true, STFTPadMode::Constant, STFTFamily::Default};
+        (void) STFT().compute_complex(std::vector<float>(128, 0.0f), std::vector<float>(80, 1.0f), 1, 128, bad);
+    }, "STFT win_length > n_fft");
+
+    // Single-sample input with Reflect padding must terminate and produce constant reflected signal.
+    {
+        const STFTConfig cfg{512, 160, 400, true, STFTPadMode::Reflect, STFTFamily::Default};
+        const auto & window = get_cached_stft_window(cfg);
+        double window_sum = 0.0;
+        for (const float w : window) {
+            window_sum += static_cast<double>(w);
+        }
+        const auto complex = STFT().compute_complex(std::vector<float>{0.75f}, window, 1, 1, cfg);
+        require_shape_equal(complex.shape, {1, 257, 1, 2}, "stft_singleton_reflect_shape");
+        const float dc_real = complex.values[0];
+        const float dc_imag = complex.values[1];
+        require(std::fabs(dc_real - static_cast<float>(0.75 * window_sum)) < 1.0e-3f,
+                "stft_singleton_reflect DC real mismatch");
+        require(std::fabs(dc_imag) < 1.0e-4f, "stft_singleton_reflect DC imag mismatch");
     }
 }
 
@@ -647,6 +828,8 @@ int main(int argc, char ** argv) {
         test_resample_kernel_cache_eviction();
         test_stft_istft_round_trip_matches_waveform();
         test_istft_matches_reference_across_configs_and_variants();
+        test_istft_window_offset_center_and_bounds();
+        test_stft_reflect_singleton_and_bounds();
         engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(start));
         std::cout << "audio_dsp_test: ok\n";
         return 0;
