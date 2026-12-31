@@ -274,14 +274,13 @@ std::vector<runtime::TimeSpan> plan_vad_audio_chunks(
                     }
                     if (current.span.end_sample < capacity_end) {
                         current.span.end_sample = std::min<int64_t>(span.end_sample, capacity_end);
-                        if (current.span.end_sample > speech.start_sample) {
-                            current.speech_end_sample = std::max(
-                                current.speech_end_sample,
-                                std::min<int64_t>(speech.end_sample, current.span.end_sample));
-                        }
-                        span.start_sample = current.span.end_sample;
-                        continue;
                     }
+                    if (current.span.end_sample > speech.start_sample) {
+                        current.speech_end_sample = std::max(
+                            current.speech_end_sample,
+                            std::min<int64_t>(speech.end_sample, current.span.end_sample));
+                    }
+                    span.start_sample = current.span.end_sample;
                 } else {
                     const int64_t gap = span.start_sample - current.span.end_sample;
                     if (gap <= options.merge_gap_samples &&

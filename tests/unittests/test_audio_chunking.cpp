@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -552,6 +553,96 @@ void test_vad_chunks_stress_mixed_unsorted_segments() {
     require_range_covered(chunks, 940, 1000, "stress final padded speech");
 }
 
+void test_vad_chunks_full_capacity_overlap_does_not_duplicate_or_rewind() {
+    // Touching segments where padding makes the first chunk fill exact max capacity.
+    {
+        const std::vector<engine::runtime::SpeechSegment> segments{
+            speech(0, 350),
+            speech(350, 600),
+        };
+        const engine::audio::VadAudioChunkOptions options{400, 0, 50};
+        const auto chunks = engine::audio::plan_vad_audio_chunks(segments, 1000, options);
+        require_chunk_invariants(chunks, 1000, options.max_chunk_samples, "full-capacity touching");
+        engine::test::require_eq(chunks.size(), static_cast<size_t>(2), "full-capacity touching count");
+        require_span(chunks[0], 0, 400, "full-capacity touching first chunk");
+        require_span(chunks[1], 400, 650, "full-capacity touching second chunk");
+        require_range_covered(chunks, 0, 650, "full-capacity touching coverage");
+    }
+
+    // Exact max-capacity chunk followed by an overlapping segment without padding.
+    {
+        const std::vector<engine::runtime::SpeechSegment> segments{
+            speech(0, 400),
+            speech(300, 600),
+        };
+        const engine::audio::VadAudioChunkOptions options{400, 0, 0};
+        const auto chunks = engine::audio::plan_vad_audio_chunks(segments, 1000, options);
+        require_chunk_invariants(chunks, 1000, options.max_chunk_samples, "full-capacity zero-pad");
+        engine::test::require_eq(chunks.size(), static_cast<size_t>(2), "full-capacity zero-pad count");
+        require_span(chunks[0], 0, 400, "full-capacity zero-pad first chunk");
+        require_span(chunks[1], 400, 600, "full-capacity zero-pad second chunk");
+    }
+
+    // Multi-chunk split hitting exact capacity followed by padded overlapping segments
+    // (previously rewound chunk start by 215 samples).
+    {
+        const std::vector<engine::runtime::SpeechSegment> segments{
+            speech(2796, 2874),
+            speech(2829, 2981),
+            speech(2907, 2970),
+        };
+        const engine::audio::VadAudioChunkOptions options{124, 0, 85};
+        const auto chunks = engine::audio::plan_vad_audio_chunks(segments, 3200, options);
+        require_chunk_invariants(chunks, 3200, options.max_chunk_samples, "full-capacity rewind");
+        engine::test::require_eq(chunks.size(), static_cast<size_t>(3), "full-capacity rewind count");
+        require_span(chunks[0], 2711, 2835, "full-capacity rewind chunk 0");
+        require_span(chunks[1], 2835, 2959, "full-capacity rewind chunk 1");
+        require_span(chunks[2], 2959, 3066, "full-capacity rewind chunk 2");
+        require_range_covered(chunks, 2711, 3066, "full-capacity rewind coverage");
+    }
+
+    // Silence gap after a full-capacity padded chunk still splits at the silence boundary.
+    {
+        const std::vector<engine::runtime::SpeechSegment> segments{
+            speech(0, 350),
+            speech(370, 600),
+        };
+        const engine::audio::VadAudioChunkOptions options{400, 0, 50};
+        const auto chunks = engine::audio::plan_vad_audio_chunks(segments, 1000, options);
+        require_chunk_invariants(chunks, 1000, options.max_chunk_samples, "full-capacity silence-split");
+        engine::test::require_eq(chunks.size(), static_cast<size_t>(2), "full-capacity silence-split count");
+        require_span(chunks[0], 0, 370, "full-capacity silence-split first chunk");
+        require_span(chunks[1], 370, 650, "full-capacity silence-split second chunk");
+    }
+
+    // Deterministic randomized sweep verifying non-overlap, max length, and full coverage.
+    std::mt19937 rng(20261231u);
+    for (int trial = 0; trial < 2000; ++trial) {
+        const int64_t audio_samples = 500 + static_cast<int64_t>(rng() % 3500);
+        const int64_t max_chunk = 20 + static_cast<int64_t>(rng() % 400);
+        const int64_t merge_gap = static_cast<int64_t>(rng() % 120);
+        const int64_t pad = static_cast<int64_t>(rng() % 120);
+        const int count = 1 + static_cast<int>(rng() % 12);
+        std::vector<engine::runtime::SpeechSegment> segments;
+        segments.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const int64_t start = static_cast<int64_t>(rng() % static_cast<uint32_t>(audio_samples));
+            const int64_t max_len = std::min<int64_t>(audio_samples - start, 600);
+            const int64_t len = 1 + static_cast<int64_t>(rng() % static_cast<uint32_t>(max_len));
+            segments.push_back(speech(start, start + len));
+        }
+        const engine::audio::VadAudioChunkOptions options{max_chunk, merge_gap, pad};
+        const auto chunks = engine::audio::plan_vad_audio_chunks(segments, audio_samples, options);
+        const std::string label = "vad-fuzz-" + std::to_string(trial);
+        require_chunk_invariants(chunks, audio_samples, max_chunk, label);
+        for (const auto & seg : segments) {
+            const int64_t pstart = std::max<int64_t>(0, seg.span.start_sample - pad);
+            const int64_t pend = std::min<int64_t>(audio_samples, seg.span.end_sample + pad);
+            require_range_covered(chunks, pstart, pend, label);
+        }
+    }
+}
+
 void test_vad_chunks_validate_inputs() {
     const auto empty_chunks = engine::audio::plan_vad_audio_chunks({}, 1000, {400, 0, 0});
     engine::test::require(empty_chunks.empty(), "empty VAD segments should produce no chunks");
@@ -1041,6 +1132,7 @@ int main() {
         test_vad_chunks_keep_large_silence_gap_outside_chunks();
         test_vad_chunks_close_run_split_at_max_without_losing_speech();
         test_vad_chunks_stress_mixed_unsorted_segments();
+        test_vad_chunks_full_capacity_overlap_does_not_duplicate_or_rewind();
         test_vad_chunks_validate_inputs();
         test_attach_short_chunks();
         test_vad_session_planner_runs_vad_internally();
