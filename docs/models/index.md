@@ -2134,12 +2134,14 @@ Native Zipformer2 RNN-T transcription for the public free Kroko Community single
 NVIDIA Parakeet-TDT 0.6B v3 FastConformer-TDT ASR covering 25 European languages with automatic language detection. Supports the upstream Transformers-compatible safetensors package and standalone audio.cpp GGUF, with offline full-context, bounded-window long-form, and buffered streaming; the checkpoint uses unlimited bidirectional attention and is not a native cache-aware streaming model.
 
 <details>
-<summary>4 packages</summary>
+<summary>6 packages</summary>
 
 - **Parakeet-TDT 0.6B v3 Q8_0 GGUF** **(default)**: [`Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf)
 - **Parakeet-TDT 0.6B v3 F16 GGUF**: [`Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf)
 - **Orukeet r3 Q8_0 GGUF (Parakeet-TDT 0.6B v3 fine-tune)**: [`Orukeet-GGUF/orukeet-q8_0.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Orukeet-GGUF/orukeet-q8_0.gguf)
 - **Orukeet r3 F16 GGUF (Parakeet-TDT 0.6B v3 fine-tune)**: [`Orukeet-GGUF/orukeet-f16.gguf`](https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Orukeet-GGUF/orukeet-f16.gguf)
+- **Parakeet Ultra Q8_0 GGUF (Parakeet-TDT 0.6B v3 fine-tune)**: [`parakeet-ultra-q8_0.gguf`](https://huggingface.co/drakulavich/Parakeet-Ultra-GGUF/resolve/main/parakeet-ultra-q8_0.gguf)
+- **Parakeet Ultra F16 GGUF (Parakeet-TDT 0.6B v3 fine-tune)**: [`parakeet-ultra-f16.gguf`](https://huggingface.co/drakulavich/Parakeet-Ultra-GGUF/resolve/main/parakeet-ultra-f16.gguf)
 
 </details>
 
@@ -3669,7 +3671,7 @@ Singing voice transcription into note pitches, durations and word-aligned MIDI u
 
 ### SheetSage2 (`sheetsage2`) - supported
 
-SheetSage2 audio-to-symbolic transcription. This native path consumes an input recording from a self-contained GGUF and emits an ABC score artifact.
+SheetSage2 audio-to-symbolic transcription. This native path consumes an input recording from a self-contained GGUF and returns an ABC score with timed events by default, or MIDI or JSON on request.
 
 <details>
 <summary>1 package</summary>
