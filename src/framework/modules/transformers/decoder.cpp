@@ -96,8 +96,15 @@ core::TensorValue reshape_decoder_heads(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     int64_t heads,
-    int64_t dim) {
-    const auto contiguous = core::ensure_backend_addressable_layout(ctx, input);
+    int64_t dim,
+    bool allow_metal_offset_view = false) {
+    const bool keep_offset_view =
+        allow_metal_offset_view &&
+        ctx.backend_type == core::BackendType::Metal &&
+        core::has_single_row_offset_view_layout(input);
+    const auto contiguous = keep_offset_view
+        ? input
+        : core::ensure_backend_addressable_layout(ctx, input);
     return core::reshape_tensor(
         ctx,
         contiguous,
@@ -345,6 +352,13 @@ struct QKVProjections {
     core::TensorValue v;
 };
 
+// Packed QKV can apply its post-projection activation round once on the packed
+// output before slicing when downstream Metal ops consume the aligned offset views.
+enum class DecoderQKVActivationCast {
+    AfterSlices,
+    BeforePackedSlices,
+};
+
 bool flash_branches_allowed(const DecoderLayerConfig & config) {
     return config.runtime.attention.allow_flash_attention;
 }
@@ -354,25 +368,39 @@ QKVProjections build_qkv_projections(
     const core::TensorValue & input,
     const DecoderLayerWeights & weights,
     const DecoderLayerConfig & config,
-    int64_t dim) {
+    int64_t dim,
+    DecoderQKVActivationCast cast_placement = DecoderQKVActivationCast::AfterSlices) {
     const int64_t q_out = config.num_attention_heads * dim;
     const int64_t kv_out = config.num_key_value_heads * dim;
+    const bool cast_after_projection =
+        config.activation_cast.enabled && config.activation_cast.after_qkv_projection;
     if (config.qkv_layout == DecoderQKVLayout::PackedQKV) {
         if (!weights.self_attention.qkv_weight.has_value()) {
             throw std::runtime_error("Qwen packed QKV layout requires self_attention.qkv_weight");
         }
-        auto qkv = LinearModule(
-                       projection_linear_config(
-                           config,
-                           config.hidden_size,
-                           q_out + kv_out * 2,
-                           weights.self_attention.qkv_bias.has_value()))
-                       .build(ctx, input, {*weights.self_attention.qkv_weight, weights.self_attention.qkv_bias});
-        return {
-            SliceModule({2, 0, q_out}).build(ctx, qkv),
-            SliceModule({2, q_out, kv_out}).build(ctx, qkv),
-            SliceModule({2, q_out + kv_out, kv_out}).build(ctx, qkv),
+        auto packed = LinearModule(
+                          projection_linear_config(
+                              config,
+                              config.hidden_size,
+                              q_out + kv_out * 2,
+                              weights.self_attention.qkv_bias.has_value()))
+                          .build(ctx, input, {*weights.self_attention.qkv_weight, weights.self_attention.qkv_bias});
+        const bool cast_packed =
+            cast_after_projection && cast_placement == DecoderQKVActivationCast::BeforePackedSlices;
+        if (cast_packed) {
+            packed = activation_cast(ctx, packed, config.activation_cast);
+        }
+        QKVProjections out{
+            SliceModule({2, 0, q_out}).build(ctx, packed),
+            SliceModule({2, q_out, kv_out}).build(ctx, packed),
+            SliceModule({2, q_out + kv_out, kv_out}).build(ctx, packed),
         };
+        if (cast_after_projection && !cast_packed) {
+            out.q = activation_cast(ctx, out.q, config.activation_cast);
+            out.k = activation_cast(ctx, out.k, config.activation_cast);
+            out.v = activation_cast(ctx, out.v, config.activation_cast);
+        }
+        return out;
     }
     auto q = LinearModule(
                  projection_linear_config(
@@ -404,7 +432,13 @@ QKVProjections build_qkv_projections(
                      ctx,
                      input,
                      {weights.self_attention.v_weight, weights.self_attention.v_bias, weights.attention_input_factors[2]});
-    return {q, k, v};
+    QKVProjections out{q, k, v};
+    if (cast_after_projection) {
+        out.q = activation_cast(ctx, out.q, config.activation_cast);
+        out.k = activation_cast(ctx, out.k, config.activation_cast);
+        out.v = activation_cast(ctx, out.v, config.activation_cast);
+    }
+    return out;
 }
 
 }  // namespace
@@ -597,11 +631,6 @@ DecoderLayerOutputs DecoderLayerModule::build(
         x_norm = activation_cast(ctx, x_norm, config_.activation_cast);
     }
     auto qkv = build_qkv_projections(ctx, x_norm, weights, config_, dim);
-    if (config_.activation_cast.enabled && config_.activation_cast.after_qkv_projection) {
-        qkv.q = activation_cast(ctx, qkv.q, config_.activation_cast);
-        qkv.k = activation_cast(ctx, qkv.k, config_.activation_cast);
-        qkv.v = activation_cast(ctx, qkv.v, config_.activation_cast);
-    }
 
     auto q = reshape_decoder_heads(ctx, qkv.q, config_.num_attention_heads, dim);
     auto k = reshape_decoder_heads(ctx, qkv.k, config_.num_key_value_heads, dim);
@@ -829,6 +858,8 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
     }
     const int64_t dim = require_head_dim(config_);
     const int64_t kv_repeats = config_.num_attention_heads / config_.num_key_value_heads;
+    const int64_t q_out = config_.num_attention_heads * dim;
+    const int64_t kv_out = config_.num_key_value_heads * dim;
 
     auto x_norm = RMSNormModule({config_.hidden_size, config_.rms_norm_eps, true, false, false, false,
                                 config_.activation_cast.norm_intermediate_type})
@@ -836,26 +867,42 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
     if (config_.activation_cast.enabled && config_.activation_cast.after_input_norm) {
         x_norm = activation_cast(ctx, x_norm, config_.activation_cast);
     }
-    auto qkv = build_qkv_projections(ctx, x_norm, weights, config_, dim);
-    if (config_.activation_cast.enabled && config_.activation_cast.after_qkv_projection) {
-        qkv.q = activation_cast(ctx, qkv.q, config_.activation_cast);
-        qkv.k = activation_cast(ctx, qkv.k, config_.activation_cast);
-        qkv.v = activation_cast(ctx, qkv.v, config_.activation_cast);
-    }
+    const auto & cast = config_.activation_cast;
+    const bool allow_metal_offset_views =
+        mode != StaticCacheBuildMode::Block &&
+        input.shape.dims[0] == 1 && input.shape.dims[1] == 1 &&
+        ctx.backend_type == core::BackendType::Metal &&
+        config_.qkv_layout == DecoderQKVLayout::PackedQKV &&
+        config_.position_encoding == DecoderPositionEncoding::Rotary &&
+        config_.runtime.static_cache.update_mode == DecoderStaticCacheUpdateMode::DirectSetRows &&
+        config_.runtime.static_cache.set_rows_mode == DecoderStaticCacheSetRowsMode::BackendViewOptimized &&
+        !make_layer_rope_config(config_, dim).intermediate_round_type.has_value() &&
+        (q_out % 4 == 0) && (kv_out % 4 == 0);
+    const bool packed_qkv_round =
+        allow_metal_offset_views &&
+        cast.enabled && cast.after_qkv_projection && cast.fused_round && cast.type == GGML_TYPE_BF16;
+    auto qkv = build_qkv_projections(
+        ctx,
+        x_norm,
+        weights,
+        config_,
+        dim,
+        packed_qkv_round ? DecoderQKVActivationCast::BeforePackedSlices
+                         : DecoderQKVActivationCast::AfterSlices);
 
-    auto q = reshape_decoder_heads(ctx, qkv.q, config_.num_attention_heads, dim);
-    auto k = reshape_decoder_heads(ctx, qkv.k, config_.num_key_value_heads, dim);
+    auto q = reshape_decoder_heads(ctx, qkv.q, config_.num_attention_heads, dim, allow_metal_offset_views);
+    auto k = reshape_decoder_heads(ctx, qkv.k, config_.num_key_value_heads, dim, allow_metal_offset_views);
     if (config_.use_qk_norm) {
-        q = RMSNormModule({dim, config_.rms_norm_eps, true, false, false, false,
+        q = RMSNormModule({dim, config_.rms_norm_eps, true, false, allow_metal_offset_views, false,
                           config_.activation_cast.norm_intermediate_type}).build(ctx, q, weights.q_norm);
-        k = RMSNormModule({dim, config_.rms_norm_eps, true, false, false, false,
+        k = RMSNormModule({dim, config_.rms_norm_eps, true, false, allow_metal_offset_views, false,
                           config_.activation_cast.norm_intermediate_type}).build(ctx, k, weights.k_norm);
         if (config_.activation_cast.enabled && config_.activation_cast.after_qk_norm) {
             q = activation_cast(ctx, q, config_.activation_cast);
             k = activation_cast(ctx, k, config_.activation_cast);
         }
     }
-    auto v = reshape_decoder_heads(ctx, qkv.v, config_.num_key_value_heads, dim);
+    auto v = reshape_decoder_heads(ctx, qkv.v, config_.num_key_value_heads, dim, allow_metal_offset_views);
 
     if (config_.position_encoding == DecoderPositionEncoding::Rotary) {
         const core::TensorValue * rope_factors = weights.rope_frequency_factors.has_value()
@@ -870,7 +917,9 @@ DecoderLayerOutputs DecoderLayerModule::build_static_cache_impl(
         }
     }
     k = core::ensure_backend_addressable_layout(ctx, k);
-    v = core::ensure_backend_addressable_layout(ctx, v);
+    if (!(allow_metal_offset_views && core::has_single_row_offset_view_layout(v))) {
+        v = core::ensure_backend_addressable_layout(ctx, v);
+    }
 
     core::TensorValue attention_key_cache = cache_key;
     core::TensorValue attention_value_cache = cache_value;
@@ -1037,11 +1086,6 @@ DecoderLayerOutputs DecoderLayerModule::build_with_static_cache_tail_batched(
         x_norm = activation_cast(ctx, x_norm, config_.activation_cast);
     }
     auto qkv = build_qkv_projections(ctx, x_norm, weights, config_, dim);
-    if (config_.activation_cast.enabled && config_.activation_cast.after_qkv_projection) {
-        qkv.q = activation_cast(ctx, qkv.q, config_.activation_cast);
-        qkv.k = activation_cast(ctx, qkv.k, config_.activation_cast);
-        qkv.v = activation_cast(ctx, qkv.v, config_.activation_cast);
-    }
 
     auto q = reshape_decoder_heads(ctx, qkv.q, config_.num_attention_heads, dim);
     auto k = reshape_decoder_heads(ctx, qkv.k, config_.num_key_value_heads, dim);

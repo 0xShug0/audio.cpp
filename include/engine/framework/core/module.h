@@ -90,6 +90,10 @@ TensorValue make_tensor(ModuleBuildContext & ctx, ggml_type type, const TensorSh
 TensorValue wrap_tensor(ggml_tensor * tensor, const TensorShape & shape, ggml_type type = GGML_TYPE_F32);
 TensorValue reshape_tensor(ModuleBuildContext & ctx, const TensorValue & value, const TensorShape & new_shape);
 bool has_backend_addressable_layout(const ggml_tensor * tensor) noexcept;
+// Contiguous F32 offset view whose outer sequence dimensions are both singleton
+// (single-row decode). Metal addresses these through the backend buffer offset;
+// 16-byte offset alignment keeps vectorized row kernels aligned.
+bool has_single_row_offset_view_layout(const TensorValue & value) noexcept;
 TensorValue ensure_backend_addressable_layout(ModuleBuildContext & ctx, const TensorValue & value);
 
 void validate_shape(const TensorValue & value, const TensorShape & expected, const char * name);

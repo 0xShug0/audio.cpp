@@ -178,6 +178,9 @@ endif()
 # semantic_dac_vae_runtime: toggle topology, parity, and graph allocation diagnostics
 add_engine_test(semantic_dac_vae_runtime_test tests/unittests/test_semantic_dac_vae_runtime.cpp)
 
+# decoder_offset_views
+add_engine_test(decoder_offset_views_test tests/unittests/test_decoder_offset_views.cpp)
+
 # device_denoiser_runtime
 add_engine_test(device_denoiser_runtime_test
     tests/unittests/test_device_denoiser_runtime.cpp

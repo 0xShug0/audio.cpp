@@ -72,7 +72,12 @@ core::TensorValue FastKVSetRowsModule::build(
             throw std::runtime_error("FastKVSetRowsModule single row_index mode requires batch size 1");
         }
         auto flat_cache = core::reshape_tensor(ctx, cache, core::TensorShape::from_dims({steps, row_elems}));
-        auto contiguous_row = tensor_layout::ensure_contiguous_layout_if_needed(ctx, row);
+        const bool keep_metal_offset_view =
+            optimized && ctx.backend_type == core::BackendType::Metal &&
+            core::has_single_row_offset_view_layout(row);
+        auto contiguous_row = keep_metal_offset_view
+            ? row
+            : tensor_layout::ensure_contiguous_layout_if_needed(ctx, row);
         auto flat_row = optimized
             ? core::wrap_tensor(
                   ggml_view_2d(
