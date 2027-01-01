@@ -411,9 +411,7 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
         }
         std::string language;
         if (is_v2_5_variant(*assets_)) {
-            if (const auto value = runtime::find_option(request.options, {"language"})) {
-                language = normalize_index_tts2_language(*value);
-            }
+            language = resolve_index_tts2_language(request.options, request.text);
         }
         const int text_chunk_tokens = runtime::parse_int_option(request.options, {"text_chunk_tokens"})
             .value_or(IndexTTS2Request{}.text_chunk_tokens);

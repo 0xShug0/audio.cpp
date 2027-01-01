@@ -71,6 +71,18 @@ std::string normalize_index_tts2_language(const std::string & value) {
     return language;
 }
 
+std::string resolve_index_tts2_language(
+    const std::unordered_map<std::string, std::string> & options,
+    const std::optional<runtime::Transcript> & text_input) {
+    if (const auto value = runtime::find_option(options, {"language"})) {
+        return normalize_index_tts2_language(*value);
+    }
+    if (text_input.has_value() && !text_input->language.empty()) {
+        return normalize_index_tts2_language(text_input->language);
+    }
+    return {};
+}
+
 IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) {
     IndexTTS2Request out;
     if (request.text_input.has_value()) {
@@ -88,9 +100,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     } else {
         throw std::runtime_error("IndexTTS2 request requires --voice-ref or voice.speaker.audio");
     }
-    if (const auto value = runtime::find_option(request.options, {"language"})) {
-        out.language = normalize_index_tts2_language(*value);
-    }
+    out.language = resolve_index_tts2_language(request.options, request.text_input);
 
     if (const auto value = runtime::parse_finite_float_option(request.options, {"emotion_alpha"})) {
         if (*value < 0.0F || *value > 1.0F) {

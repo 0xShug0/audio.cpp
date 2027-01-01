@@ -31,6 +31,7 @@ namespace vendor = llama_tokenizer_vendor;
 // ---------------------------------------------------------------------------
 
 const text::CodepointMatchOptions kHanCharacters{{text::cjk_unified_ideographs_block}};
+const text::CodepointMatchOptions kAsciiLetters{{text::ascii_upper, text::ascii_lower}};
 const text::CodepointMatchOptions kKanaCharacters{
     {text::hiragana_block, text::katakana_block}, text::CodepointMatch::SingleRange};
 const text::CodepointSpacingOptions kCjkSpacing{
@@ -569,7 +570,7 @@ std::string IndexTTS2TextTokenizer::normalize_text(const std::string & text) con
     if (variant_ != IndexTTS2Variant::kV2) {
         throw std::runtime_error("IndexTTS2 normalize_text is only available for the v2 SentencePiece tokenizer");
     }
-    return text::process_codepoints(text, kHanCharacters)
+    return infer_auto_language(text) == "zh"
         ? text::process_codepoints(normalize_chinese(text), kCjkSpacing)
         : normalize_english(text);
 }
@@ -608,6 +609,13 @@ int32_t IndexTTS2TextTokenizer::lang_to_id(const std::string & lang) {
         }
     }
     return kCommonLangId;
+}
+
+std::string IndexTTS2TextTokenizer::infer_auto_language(std::string_view text) {
+    return (text::process_codepoints(text, kHanCharacters) ||
+            !text::process_codepoints(text, kAsciiLetters))
+        ? "zh"
+        : "en";
 }
 
 IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference(
@@ -657,7 +665,7 @@ IndexTTS2TextEncoding IndexTTS2TextTokenizer::encode_for_inference_v2_5(
     bool text_normalization) const {
     std::string resolved_lang = engine::io::lowercase_ascii(lang);
     if (resolved_lang.empty()) {
-        resolved_lang = text::process_codepoints(text, kHanCharacters) ? "zh" : "en";
+        resolved_lang = infer_auto_language(text);
     }
 
     std::string processed = text;
