@@ -93,6 +93,19 @@ def check_server(args, parallel):
         status, text = speech(None, False)
         check(status == 200, f"server {mode}: speaks after the refusals", f"{status} {text[:200]}")
 
+        if not parallel:
+            body = {"model": "tiny", "input": TEXT, "response_format": "wav"}
+            for extra, message in (({"voice": "alloy"}, "no voice named alloy"),
+                                   ({"voice": "M2", "speed": 5}, "speed must be between 0.25 and 4"),
+                                   ({"voice": "M2", "options": {"speed": 5}}, "speed must be between 0.25 and 4")):
+                status, text = raw(server, "/v1/audio/speech", {**body, **extra})
+                check(status == 400 and "invalid_request_error" in text and message in text,
+                      f"server {mode} rejects {extra}", f"{status} {text[:200]}")
+            for voice, speed in (("M2", 0.25), ("F2", 4)):
+                status, text = raw(server, "/v1/audio/speech", {**body, "voice": voice, "speed": speed})
+                check(status == 200 and text.startswith("RIFF"), f"server {mode} speaks with {voice} at {speed} after rejection",
+                      f"{status} {text[:200]}")
+
 
 def raw(server, path, body):
     import json
