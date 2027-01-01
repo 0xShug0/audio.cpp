@@ -22,20 +22,20 @@
     (rocket DRM) kernel, `/dev/rknpu` on a vendor BSP kernel, plus `/dev/dma_heap`
     for the shared-buffer allocator.
   - The image is arm64-only (the Rockchip runtime library is), and `.rknn` engines are
-    compiled per SoC, so engines must match the board (see `docs/build/rockchip-npu.md`).
+    compiled per SoC, so engines must match the board (see [Rockchip NPU compatibility](build/rockchip-npu.md)).
 
 ## Image Variants
 
 The following image variants are available:
 
-- **full**: Provides the main tools **cli** and **server** and test binaries in one image. When running the container, the first argument selects the tool to execute.
+- **full**: Includes the `cli`, `server`, and `model-manager` tools. The first container argument selects the tool; remaining arguments are passed to it. Test binaries are not included.
 
 The following backends are supported:
 - **cuda12**
 - **cuda13**
 - **vulkan**
 - **cpu**
-- **rockchip** (Rockchip NPU; arm64 only, local build)
+- **rockchip** (Rockchip NPU; arm64 only)
 
 The following architectures are supported:
 - **amd64**
@@ -43,14 +43,18 @@ The following architectures are supported:
 
 ## Published Images
 
-Docker images are published daily when new commits are available. The images are provided
-as multiarch images (amd64/arm64).
+Docker images are published daily when new commits are available. CPU, CUDA and Vulkan
+images are multiarch (amd64/arm64); Rockchip images are Linux arm64 only.
 
 Pull the latest images using these tags:
 - **cuda12**: `ghcr.io/0xshug0/audio.cpp:full-cuda12`
 - **cuda13**: `ghcr.io/0xshug0/audio.cpp:full-cuda13`
 - **vulkan**: `ghcr.io/0xshug0/audio.cpp:full-vulkan`
 - **cpu**: `ghcr.io/0xshug0/audio.cpp:full-cpu`
+- **rockchip**: `ghcr.io/0xshug0/audio.cpp:full-rockchip-2.3.2` (Linux arm64)
+
+The Rockchip suffix is the bundled RKNN runtime version, not the audio.cpp release
+version. Use engines converted for the matching toolkit version and target SoC.
 
 Opt-in variants that include GPL-3.0 `libespeak-ng1` and `espeak-ng-data` (for Kokoro, Piper, SanoTTS, Inflect v2, Kale, Kitten, and ZipVoice) are published under separate `-espeak` tags:
 - **cuda12 + eSpeak-ng**: `ghcr.io/0xshug0/audio.cpp:full-cuda12-espeak`
@@ -61,12 +65,14 @@ Opt-in variants that include GPL-3.0 `libespeak-ng1` and `espeak-ng-data` (for K
 To build an eSpeak-ng variant locally from any of `.devops/cpu.Dockerfile`, `.devops/cuda.Dockerfile`, or `.devops/vulkan.Dockerfile`, pass `--target full-espeak` (omitting `--target` builds the default `full` image without eSpeak-ng).
 
 Images for a specific release version are published on `v*` release tags using the
-format `<version>-full-<backend>` (and `<version>-full-<backend>-espeak`), e.g. `0.9.7-full-cuda12` or `0.9.7-full-cuda12-espeak`.
+format `<version>-full-<backend>` (and `<version>-full-<backend>-espeak` for
+CPU, CUDA and Vulkan), e.g. `0.9.7-full-cuda12`. The Rockchip backend name
+includes the SDK version, as in `<version>-full-rockchip-2.3.2`.
 
 Images for a specific day/commit can be found in the
 [versions](https://github.com/0xShug0/audio.cpp/pkgs/container/audio.cpp/versions?filters%5Bversion_type%5D=tagged)
 history.
-The format is: `full-<backend>-<date>-<shortsha>`, e.g. `full-cuda12-20260725-db7d2c4`
+The format is: `full-<backend>-<date>-<shortsha>`, e.g. `full-cuda12-20260725-db7d2c4` or `full-rockchip-2.3.2-<date>-<shortsha>`.
 
 
 ## Build Images locally
@@ -176,9 +182,23 @@ already exist in the configured path.
 docker run --rm -v "<models-dir>:/models:ro" ghcr.io/0xshug0/audio.cpp:full-cpu <cli|server> --model /models/<model> <...>
 ```
 
+### Model manager
+
+For example, list the available packages and their local presence with a writable
+models directory (make sure the container user can write to it):
+
+```bash
+docker run --rm -v "<models-dir>:/app/models" \
+  ghcr.io/0xshug0/audio.cpp:full-cpu model-manager list --models-root /app/models
+```
+
+Use `model-manager install <package-id> --models-root /app/models` to install a
+package. See the [model manager guide](model_manager.md) for package selection.
+
 ### Rockchip NPU (RKNN)
 
-Pass the NPU device nodes (straced on an RK3588 board: the driver opens the DRM
+Pull the published image with `docker pull ghcr.io/0xshug0/audio.cpp:full-rockchip-2.3.2`,
+or use the local build above. Pass the NPU device nodes (straced on an RK3588 board: the driver opens the DRM
 cards on a mainline kernel; a vendor BSP kernel exposes `/dev/rknpu` — add that
 `--device` there) and name the per-SoC engines in the family's `exec_plan`.
 Prebuilt RK3588 engines install next to the family weights through the model
@@ -187,7 +207,7 @@ manager, so a bare file name resolves:
 ```bash
 docker run --rm --device /dev/dri --device /dev/dma_heap \
   -v "<models-dir>:/app/models" \
-  local/audio.cpp:full-rockchip \
+  ghcr.io/0xshug0/audio.cpp:full-rockchip-2.3.2 \
   cli --task tts --family piper_tts --model /app/models/<model>.gguf \
   --session-option 'piper_tts.exec_plan={"decoder":{"impl":"rknn","artifacts":{"main":"<decoder>.rknn"}}}' \
   --text "<text>" --out /app/models/out.wav
