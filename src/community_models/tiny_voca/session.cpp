@@ -91,7 +91,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
     const auto & voices = assets_->config.voices;
     const auto found = std::find(voices.begin(), voices.end(), voice);
     if (found == voices.end()) {
-        throw std::runtime_error("tiny-voca has no voice named " + voice + " (voices: M2, F2)");
+        throw runtime::InvalidRequestError("tiny-voca has no voice named " + voice + " (voices: M2, F2)");
     }
     out.voice = static_cast<int64_t>(found - voices.begin());
     if (const auto value = runtime::parse_finite_float_option(request.options, {"speed"})) {
@@ -100,7 +100,7 @@ TinyVocaGenerationOptions TinyVocaSession::generation_options(const runtime::Tas
         out.speed = *request.voice->style->speaking_rate;
     }
     if (out.speed < 0.25F || out.speed > 4.0F) {
-        throw std::runtime_error("tiny-voca speed must be between 0.25 and 4");
+        throw runtime::InvalidRequestError("tiny-voca speed must be between 0.25 and 4");
     }
     if (const auto value = runtime::parse_i64_option(request.options, {"semitone_shift"})) {
         if (*value < -24 || *value > 24) {
