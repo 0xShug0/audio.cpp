@@ -20,6 +20,9 @@
 
 #include "engine/framework/core/constant_tensor_cache.h"
 
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+#include "metal_fast_sampler.h"
+#endif
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml-cpp.h>
@@ -2073,6 +2076,19 @@ private:
             return logits;
         }
 
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+        detail::FastFrameSampler * frame_sampler(const FishAudioGenerationOptions & options) {
+            if (!detail::FastFrameSampler::supports(options.top_k, options.temperature, options.top_p)) return nullptr;
+            const auto & c = runtime_->assets().config.fast;
+            const bool ready = sampler_.prepare(
+                {runtime_->backend(), init_graph_, graph_, input_, position_, mask_, logits_, pair_input_, pair_logits_},
+                c.vocab_size, c.dim, c.num_codebooks - 1, [&](int row, float * out) {
+                    copy_tensor_row_to_f32(runtime_->weights().fast_embedding_host, row, c.dim, out);
+                });
+            return ready ? &sampler_ : nullptr;
+        }
+#endif
+
         bool has_pair() const noexcept { return pair_logits_ != nullptr; }
 
         // Positions 0 and 1 in one graph: input0 is position 0's hidden input and input1 is
@@ -2195,6 +2211,9 @@ private:
         void * hip_sampler_ = nullptr;
 #endif
 
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+        detail::FastFrameSampler sampler_;
+#endif
         struct ReleaseGuard {
             explicit ReleaseGuard(FastGraph * graph) noexcept : graph_(graph) {}
             ~ReleaseGuard() {
@@ -2213,6 +2232,9 @@ private:
                 detail::hip_fast_sampler_destroy(hip_sampler_);
                 hip_sampler_ = nullptr;
             }
+#endif
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+            sampler_.reset();
 #endif
             core::release_backend_graph_resources(runtime_->backend(), graph_);
             core::release_backend_graph_resources(runtime_->backend(), init_graph_);
@@ -2900,7 +2922,13 @@ private:
         const bool use_initial_step = metal_sampling;
 #endif
         const bool pair_step = fast_graph_->has_pair();
-        if (!pair_step) {
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+        auto * sampler = metal_sampling && !sampling_policy_.cuda_fast_path ? fast_graph_->frame_sampler(options) : nullptr;
+        const bool defer_initial = pair_step || sampler;
+#else
+        const bool defer_initial = pair_step;
+#endif
+        if (!defer_initial) {
             if (use_initial_step) {
                 fast_graph_->run_initial_step(slow_hidden, profile);
             } else {
@@ -2913,6 +2941,18 @@ private:
             static_cast<int32_t>(config.fast.vocab_size - 1));
         frame[1] = code;
         for (int64_t codebook = 1; codebook < config.fast.num_codebooks; ++codebook) {
+#ifdef ENGINE_HAS_METAL_FISH_FAST_SAMPLER
+            if (sampler) {
+                timing_start = Clock::now();
+                const double u = sampling::mt19937_canonical_uniform(sample.rng);
+                ++sample.call_index;
+                sampler->sample(codebook - 1, slow_hidden, code, options.top_k, options.temperature,
+                                options.top_p, u, frame.data() + 2);
+                profile.fast_runs += codebook == 1 ? 2 : 1;
+                profile.fast_graph_ms += engine::debug::elapsed_ms(timing_start, Clock::now());
+                continue;
+            }
+#endif
 #ifdef ENGINE_HAS_HIP_FISH_FAST_SAMPLER
             if (hip_resident_fast_path) {
                 const auto topk = fast_graph_->run_topk_code(code, codebook, options.top_k, profile);

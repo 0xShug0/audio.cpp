@@ -4069,6 +4069,16 @@ elseif (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_CUDA)
     target_link_libraries(engine_runtime PRIVATE engine_fish_audio_cuda_sampler)
     target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_HIP_FISH_FAST_SAMPLER=1)
 endif()
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS AND ENGINE_ENABLE_METAL AND APPLE)
+    # Model-local Metal fast-AR sampler (sibling of the HIP/CUDA helpers).
+    add_library(engine_fish_audio_metal_sampler STATIC src/models/fish_audio/metal_fast_sampler.mm)
+    set_source_files_properties(src/models/fish_audio/metal_fast_sampler.mm PROPERTIES
+        LANGUAGE CXX COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+    target_include_directories(engine_fish_audio_metal_sampler PRIVATE include external/ggml/include)
+    target_link_libraries(engine_fish_audio_metal_sampler PUBLIC "-framework Metal" "-framework Foundation")
+    target_link_libraries(engine_runtime PRIVATE engine_fish_audio_metal_sampler)
+    target_compile_definitions(engine_model_fish_audio PRIVATE ENGINE_HAS_METAL_FISH_FAST_SAMPLER=1)
+endif()
 
 if (ENGINE_ENABLE_OPENMP)
     target_link_libraries(engine_runtime PRIVATE OpenMP::OpenMP_CXX)
