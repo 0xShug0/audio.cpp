@@ -20,26 +20,14 @@ performed in the decoder.
 
 ## Install
 
-The model-spec manager installs the original safetensors package from the official
-Hugging Face repository:
+Install the standalone Q8_0 GGUF package with the model manager:
 
 ```bash
-python3 tools/model_manager_v2.py install soprano_1_1_80m_original
+python3 tools/model_manager_v2.py install soprano_1_1_80m_q8_0
 ```
 
-Or download the checkpoint directly and convert the decoder manually:
-
-```bash
-# Download the official checkpoint
-git lfs install
-git clone https://huggingface.co/ekwek/Soprano-1.1-80M models/Soprano-1.1-80M
-
-# Convert (folds weight-norm from decoder.pth, emits combined.safetensors)
-pip install torch numpy safetensors
-python3 tools/gguf/soprano_tts_convert.py \
-  --input-dir models/Soprano-1.1-80M \
-  --output-dir models/Soprano-1.1-80M-converted
-```
+The examples below use `models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf`.
+The BF16 variant is also available as `soprano_1_1_80m_bf16`.
 
 ---
 
@@ -51,7 +39,7 @@ Build audio.cpp with Soprano support:
 # Soprano only (avoids OOM from 45-model parallel compilation)
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=soprano_tts
-cmake --build build --target audiocpp_cli --parallel
+cmake --build build --target audiocpp_cli audiocpp_server --parallel
 
 # With Vulkan backend
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
@@ -67,8 +55,8 @@ cmake --build build --target audiocpp_cli --parallel
 ### Basic inference
 
 ```bash
-build/bin/audiocpp_cli --task tts --family soprano_tts \
-  --model models/Soprano-1.1-80M-converted \
+build/bin/audiocpp_cli --task tts --family soprano_tts --backend cpu \
+  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --text "Soprano is an extremely lightweight text to speech model." \
   --out soprano.wav
 ```
@@ -77,7 +65,7 @@ build/bin/audiocpp_cli --task tts --family soprano_tts \
 
 ```bash
 build/bin/audiocpp_cli --task tts --family soprano_tts \
-  --model models/Soprano-1.1-80M-converted \
+  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --backend vulkan \
   --text "Soprano runs on CPU and Vulkan backends." \
   --out soprano_vulkan.wav
@@ -86,8 +74,8 @@ build/bin/audiocpp_cli --task tts --family soprano_tts \
 ### Custom generation parameters
 
 ```bash
-build/bin/audiocpp_cli --task tts --family soprano_tts \
-  --model models/Soprano-1.1-80M-converted \
+build/bin/audiocpp_cli --task tts --family soprano_tts --backend cpu \
+  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --text "Warmer temperature and higher max tokens produce longer audio." \
   --request-option temperature=0.5 \
   --request-option max_tokens=256 \
@@ -98,8 +86,8 @@ build/bin/audiocpp_cli --task tts --family soprano_tts \
 ### Long-form with custom chunk size
 
 ```bash
-build/bin/audiocpp_cli --task tts --family soprano_tts \
-  --model models/Soprano-1.1-80M-converted \
+build/bin/audiocpp_cli --task tts --family soprano_tts --backend cpu \
+  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --text "This is a longer text that will be split into sentence-aware chunks by the framework text chunker. Each chunk is generated and decoded separately, then concatenated into the final audio output." \
   --session-option text_chunk_size=320 \
   --out longform.wav
@@ -109,8 +97,9 @@ build/bin/audiocpp_cli --task tts --family soprano_tts \
 
 ```bash
 build/bin/audiocpp_cli --task tts --mode streaming --family soprano_tts \
-  --model models/Soprano-1.1-80M-converted \
-  --text "Streaming mode emits audio chunks as they are generated." \
+  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
+  --backend cpu \
+  --text "Good morning." \
   --out stream.wav \
   --out-dir stream_chunks
 ```
@@ -145,15 +134,18 @@ when the session is created, not changed per request.
 
 ## Server
 
+Save this configuration as `server.json`:
+
 ```json
 {
   "host": "127.0.0.1",
   "port": 8080,
+  "backend": "cpu",
   "models": [
     {
       "id": "soprano",
       "family": "soprano_tts",
-      "path": "models/Soprano-1.1-80M-converted",
+      "path": "models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf",
       "task": "tts",
       "mode": "offline"
     }
@@ -162,9 +154,12 @@ when the session is created, not changed per request.
 ```
 
 ```bash
-audiocpp_server --config server.json
+build/bin/audiocpp_server --config server.json
+```
 
-# OpenAI-compatible TTS endpoint
+In another terminal, send an OpenAI-compatible TTS request:
+
+```bash
 curl http://127.0.0.1:8080/v1/audio/speech \
   -H "Content-Type: application/json" \
   -d '{
@@ -175,40 +170,55 @@ curl http://127.0.0.1:8080/v1/audio/speech \
   -o server_output.wav
 ```
 
+For streaming speech, change the model entry to `"mode": "streaming"`, restart
+the server, and request PCM audio over a chunked response:
+
+```bash
+curl -N http://127.0.0.1:8080/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"soprano","input":"Good morning.","response_format":"pcm","stream_format":"audio"}' \
+  -o server_stream.pcm
+```
+
+The output is raw 32 kHz mono PCM16 audio.
+
 ---
 
-## GGUF package
+## Manual download and conversion
 
-Standalone GGUF packages are available on Hugging Face:
+As an alternative to the managed GGUF package, download the original checkpoint
+and convert it to a local safetensors directory:
 
 ```bash
-# Install with the model manager
-python3 tools/model_manager_v2.py install soprano_1_1_80m_q8_0
-
-# Or install the BF16 variant
-python3 tools/model_manager_v2.py install soprano_1_1_80m_bf16
+git lfs install
+git clone https://huggingface.co/ekwek/Soprano-1.1-80M models/Soprano-1.1-80M
+pip install torch numpy safetensors
+python3 tools/gguf/soprano_tts_convert.py \
+  --input-dir models/Soprano-1.1-80M \
+  --output-dir models/Soprano-1.1-80M-converted
 ```
 
-Inference with the GGUF package:
+To use this conversion with the CLI or server examples, replace the GGUF path
+with `models/Soprano-1.1-80M-converted`.
+
+To make a separate GGUF from the converted directory:
 
 ```bash
-build/bin/audiocpp_cli --task tts --family soprano_tts \
-  --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
-  --text "GGUF packages are standalone and self-describing." \
-  --out gguf_soprano.wav
-```
-
-To create a GGUF package from the converted safetensors yourself:
-
-```bash
+cmake --build build --target audiocpp_gguf --parallel
 build/bin/audiocpp_gguf \
   --input models/Soprano-1.1-80M-converted/combined.safetensors \
-  --output Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
+  --output models/Soprano-1.1-80M-converted/soprano-q8_0.gguf \
   --type q8_0 \
   --root models/Soprano-1.1-80M-converted \
   --family soprano_tts \
   --overwrite
 ```
+
+Use `models/Soprano-1.1-80M-converted/soprano-q8_0.gguf` as the model path
+to run this manually created package.
+
+---
+
 ## Performance
 
 Measured on an Intel i5-10400 (6C/12T) CPU and an AMD Radeon RX Vega (8 GB) GPU,
@@ -233,11 +243,11 @@ fastest inference.
 
 ```
 # CPU: F16 backbone (recommended)
-build/bin/audiocpp_cli --task tts --family soprano_tts --model models/soprano-1.1-80m-converted \
+build/bin/audiocpp_cli --task tts --family soprano_tts --backend cpu --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --text "..." --session-option soprano_tts.backbone_weight_type=f16 --out out.wav
 
 # CPU: Q8_0 backbone (fastest)
-build/bin/audiocpp_cli --task tts --family soprano_tts --model models/soprano-1.1-80m-converted \
+build/bin/audiocpp_cli --task tts --family soprano_tts --backend cpu --model models/Soprano-1.1-80M-GGUF/soprano-1.1-80m-q8_0.gguf \
   --text "..." --session-option soprano_tts.backbone_weight_type=q8_0 --out out.wav
 
 # GPU: pre-quantized GGUF packages already run at the q8_0 rate
