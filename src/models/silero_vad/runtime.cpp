@@ -172,6 +172,7 @@ void SileroRuntime::reset(int64_t batch_size) {
     temp_end_ = 0;
     current_sample_ = 0;
     current_speech_start_ = 0;
+    pending_.clear();
     streamed_segments_.clear();
 }
 
@@ -643,31 +644,41 @@ runtime::StreamEvent SileroRuntime::process_chunk(const runtime::AudioChunk & ch
     if (chunk.channels != 1) {
         throw std::runtime_error("Silero VAD streaming currently requires mono audio");
     }
-    if (chunk.sample_rate <= 0) {
-        throw std::runtime_error("Silero VAD streaming requires a positive sample rate");
-    }
-    if (static_cast<int64_t>(chunk.samples.size()) != kChunkSamples) {
-        throw std::runtime_error("Silero VAD streaming chunk must contain exactly 512 samples");
+    if (chunk.sample_rate != kSampleRate) {
+        throw std::runtime_error("Silero VAD 16k model only supports sample_rate=16000");
     }
     if (current_sample_ != 0 && chunk.start_sample != current_sample_) {
         throw std::runtime_error("Silero VAD streaming chunks must be contiguous");
     }
-    const auto chunk_result = infer_chunk(chunk.samples, 1, chunk.sample_rate);
-    const float probability = chunk_result.probability[0];
-    const auto postprocess_start = Clock::now();
-    auto event = build_stream_event(probability, config, chunk.start_sample);
+    int64_t window_start = chunk.start_sample - static_cast<int64_t>(pending_.size());
     current_sample_ = chunk.start_sample + static_cast<int64_t>(chunk.samples.size());
-    engine::debug::timing_log_scalar("silero_vad.streaming.postprocess_ms", engine::debug::elapsed_ms(postprocess_start));
+    pending_.insert(pending_.end(), chunk.samples.begin(), chunk.samples.end());
+    runtime::StreamEvent event;
+    auto window = pending_.begin();
+    for (; pending_.end() - window >= kChunkSamples; window += kChunkSamples, window_start += kChunkSamples) {
+        const auto chunk_result = infer_chunk({window, window + kChunkSamples}, 1, kSampleRate);
+        const auto postprocess_start = Clock::now();
+        auto activity = build_stream_event(chunk_result.probability[0], config, window_start).voice_activity;
+        event.voice_activity.insert(event.voice_activity.end(), activity.begin(), activity.end());
+        engine::debug::timing_log_scalar("silero_vad.streaming.postprocess_ms", engine::debug::elapsed_ms(postprocess_start));
+    }
+    pending_.erase(pending_.begin(), window);
     engine::debug::timing_log_scalar("silero_vad.streaming.chunk.total_ms", engine::debug::elapsed_ms(total_start));
     return event;
 }
 
-runtime::TaskResult SileroRuntime::finalize_stream(const SileroVADConfig & config) const {
+runtime::TaskResult SileroRuntime::finalize_stream(const SileroVADConfig & config) {
     const auto total_start = Clock::now();
+    if (!pending_.empty()) {
+        const int64_t window_start = current_sample_ - static_cast<int64_t>(pending_.size());
+        pending_.resize(static_cast<size_t>(kChunkSamples), 0.0f);
+        build_stream_event(infer_chunk(pending_, 1, kSampleRate).probability[0], config, window_start);
+        pending_.clear();
+    }
     runtime::TaskResult result;
     for (const auto & segment : streamed_segments_) {
         result.speech_segments.push_back({
-            {segment.start, segment.end},
+            {segment.start, std::min(segment.end, current_sample_)},
             config.threshold,
             {},
         });

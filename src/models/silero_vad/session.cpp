@@ -139,6 +139,7 @@ SileroVADSession::SileroVADSession(
     : RuntimeSessionBase(options),
       task_(std::move(task)),
       default_config_(silero_config_from_options(options.options)),
+      stream_config_(default_config_),
       weight_storage_type_(silero_weight_type_from_options(options)),
       runtime_(std::move(weights), execution_context(), weight_storage_type_) {
     if (task_.task != runtime::VoiceTaskKind::Vad) {
@@ -183,6 +184,11 @@ runtime::TaskResult SileroVADSession::run(const runtime::TaskRequest & request) 
     return result;
 }
 
+void SileroVADSession::start_stream(const runtime::TaskRequest & request) {
+    stream_config_ = silero_config_from_options(request.options, &default_config_);
+    reset();
+}
+
 void SileroVADSession::reset() {
     require_prepared("Silero VAD reset()");
     runtime_.reset(1);
@@ -194,7 +200,7 @@ runtime::StreamEvent SileroVADSession::process_audio_chunk(const runtime::AudioC
         throw std::runtime_error("Silero VAD process_audio_chunk called on non-streaming session");
     }
     const auto wall_start = std::chrono::steady_clock::now();
-    auto event = runtime_.process_chunk(chunk, default_config_);
+    auto event = runtime_.process_chunk(chunk, stream_config_);
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
     return event;
 }
@@ -204,7 +210,7 @@ runtime::TaskResult SileroVADSession::finalize() {
     if (task_.mode != runtime::RunMode::Streaming) {
         throw std::runtime_error("Silero VAD finalize called on non-streaming session");
     }
-    return runtime_.finalize_stream(default_config_);
+    return runtime_.finalize_stream(stream_config_);
 }
 
 SileroVADLoadedModel::SileroVADLoadedModel(

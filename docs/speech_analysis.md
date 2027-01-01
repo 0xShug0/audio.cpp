@@ -105,7 +105,7 @@ Silero VAD is bundled as a small framework asset and detects speech segments. It
 | Task | `vad` |
 | Modes | `offline`, `streaming` |
 | Output | Speech segment JSON through `--segments-out`; offline VAD chunk windows through `--vad-chunks-out` |
-| Sample rates | 16 kHz path is used by the examples; 512-sample streaming chunks are required by the model path |
+| Sample rates | Offline accepts any rate; streaming takes 16 kHz mono audio in chunks of any size |
 
 Offline:
 
@@ -140,7 +140,7 @@ audiocpp_cli \
 Streaming:
 
 ```bash
-audiocpp_cli --task vad --family silero_vad --model assets/framework/models/silero_vad --backend cuda --mode streaming --audio <512-sample-16k-wav> --segments-out segments.json
+audiocpp_cli --task vad --family silero_vad --model assets/framework/models/silero_vad --backend cuda --mode streaming --audio assets/resources/sample_16k.wav --segments-out segments.json
 ```
 
 | Option | Values | Default | Meaning |
@@ -158,6 +158,8 @@ audiocpp_cli --task vad --family silero_vad --model assets/framework/models/sile
 | `--request-option min_silence_duration_ms=<n>` | integer ms | `100` | Minimum silence duration. |
 | `--request-option speech_pad_ms=<n>` | integer ms | `30` | Padding around speech segments. |
 | `--request-option max_speech_duration_sec=<float>` | seconds | `1000000000` | Maximum speech segment length. Legacy `max_speech_duration_s` remains accepted. |
+
+Streaming does not split long speech, so it ignores `max_speech_duration_sec`. It applies `min_speech_duration_ms` only to speech that is still open when the input ends.
 
 ## Sortformer Diarization
 
