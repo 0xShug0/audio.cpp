@@ -84,7 +84,8 @@ int main(int argc, char ** argv) {
             limits.max_graphs = std::stoul(argv[5]);
             limits.max_bytes = static_cast<size_t>(std::stod(argv[6]) * 1024.0 * 1024.0);
         }
-        TinyVocaRuntime runtime(assets, backend, limits);
+        engine::core::ExecutionContext execution(backend);
+        TinyVocaRuntime runtime(assets, execution, limits);
         std::ifstream cases(argv[2]);
         if (!cases) throw std::runtime_error("cannot open cases file");
         std::filesystem::create_directories(argv[3]);

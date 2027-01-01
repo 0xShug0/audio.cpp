@@ -1,4 +1,5 @@
 #include "engine/models/marblenet_vad/runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/probability_segmenter.h"
@@ -74,13 +75,6 @@ constexpr float kBatchNormEps = 1.0e-3f;
 
 using Clock = std::chrono::steady_clock;
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 core::TensorValue store_weight(
     core::BackendWeightStore & store,
@@ -332,61 +326,26 @@ class MarbleNetRuntime::Graph {
         : weights_(std::move(weights)),
           backend_weights_(std::move(backend_weights)),
           frames_(frames),
+          graph_(execution_context, {"marblenet_vad", 4096 * ggml_tensor_overhead() + ggml_graph_overhead_custom(4096, false), 4096}),
           backend_(execution_context.backend()),
           compute_threads_(std::max(1, execution_context.config().threads)) {
-        const auto build_start = Clock::now();
         if (frames_ <= 0) {
             throw std::runtime_error("invalid MarbleNet graph shape");
         }
         if (backend_ == nullptr) {
             throw std::runtime_error("MarbleNet execution backend is not initialized");
         }
-        ggml_init_params params{128ull * 1024ull * 1024ull, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize ggml context");
-        }
-        core::ModuleBuildContext build_ctx{
-            ctx_.get(),
-            "marblenet_vad",
-            execution_context.backend_type(),
-        };
+        auto & build_ctx = graph_.build_context();
         auto input = core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, weights_->config.n_mels, frames_}));
         input_ = input.tensor;
+        ggml_set_input(input_);
         auto logits_channels_first = build_marblenet_graph(build_ctx, input, *backend_weights_);
-        output_ = ggml_cont(ctx_.get(), ggml_permute(ctx_.get(), logits_channels_first.tensor, 1, 0, 2, 3));
+        output_ = ggml_cont(build_ctx.ggml, ggml_permute(build_ctx.ggml, logits_channels_first.tensor, 1, 0, 2, 3));
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 4096, false);
-        ggml_build_forward_expand(graph_, output_);
-        buffer_ = ggml_backend_alloc_ctx_tensors(ctx_.get(), backend_);
-        if (buffer_ == nullptr) {
-            throw std::runtime_error("failed to allocate graph");
-        }
-        if (engine::core::uses_host_graph_plan(backend_)) {
-            const auto plan_start = Clock::now();
-            plan_ = engine::core::create_backend_graph_plan_if_host(backend_, graph_);
-            plan_create_ms_ = engine::debug::elapsed_ms(plan_start, Clock::now());
-            if (plan_ == nullptr) {
-                throw std::runtime_error("failed to create MarbleNet graph plan");
-            }
-        }
-        const auto build_end = Clock::now();
-        debug::timing_log_scalar("marblenet.graph.build_ms", engine::debug::elapsed_ms(build_start, build_end));
-        debug::timing_log_scalar("marblenet.graph.plan_create_ms", plan_create_ms_);
+        ggml_build_forward_expand(graph_.graph(), output_);
     }
 
-    ~Graph() {
-        if (plan_ != nullptr) {
-            engine::core::free_backend_graph_plan(backend_, plan_);
-        }
-        if (buffer_ != nullptr) {
-            ggml_backend_buffer_free(buffer_);
-        }
-    }
-
-    bool matches(const MarbleNetWeights & weights, int64_t frames, ggml_backend_t backend, int threads) const {
-        return weights_.get() == &weights && frames_ == frames && backend_ == backend && compute_threads_ == std::max(1, threads);
-    }
+    core::PreparedGraph & prepared() { return graph_; }
 
     MarbleNetInferenceResult run(const std::vector<float> & features) {
         if (features.size() != static_cast<size_t>(frames_ * weights_->config.n_mels)) {
@@ -403,12 +362,9 @@ class MarbleNetRuntime::Graph {
         ggml_backend_tensor_set(input_, channels_first_.data(), 0, channels_first_.size() * sizeof(float));
         core::set_backend_threads(backend_, compute_threads_);
         const auto compute_start = Clock::now();
-        const ggml_status status = core::compute_backend_graph(backend_, graph_, plan_);
+        graph_.compute();
         ggml_backend_synchronize(backend_);
         const auto compute_end = Clock::now();
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("MarbleNet graph compute failed");
-        }
         const size_t values = ggml_nelements(output_);
         if (raw_output_.size() != values) {
             raw_output_.resize(values);
@@ -428,15 +384,11 @@ class MarbleNetRuntime::Graph {
     std::shared_ptr<const MarbleNetWeights> weights_;
     std::shared_ptr<const MarbleNetBackendWeights> backend_weights_;
     int64_t frames_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph graph_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
     ggml_backend_t backend_ = nullptr;
     int compute_threads_ = 1;
-    ggml_backend_buffer_t buffer_ = nullptr;
-    ggml_backend_graph_plan_t plan_ = nullptr;
-    double plan_create_ms_ = 0.0;
     std::vector<float> channels_first_;
     std::vector<float> raw_output_;
 };
@@ -583,7 +535,9 @@ MarbleNetRuntime::MarbleNetRuntime(
     assets::TensorStorageType weight_storage_type)
     : weights_(require_weights(std::move(weights))),
       backend_weights_(load_backend_weights(*weights_, execution_context.backend(), execution_context.backend_type(), weight_storage_type)),
-      execution_context_(&execution_context) {}
+      execution_context_(&execution_context),
+      // Keep one CUDA shape so alternating lengths don't retain two graph captures.
+      graphs_(execution_context.backend_type() == core::BackendType::Cuda ? 1 : 2) {}
 
 MarbleNetRuntime::~MarbleNetRuntime() = default;
 
@@ -598,10 +552,19 @@ MarbleNetRuntime::Graph & MarbleNetRuntime::ensure_graph(int64_t frames) {
     if (execution_context_ == nullptr) {
         throw std::runtime_error("MarbleNet execution context is not initialized");
     }
-    if (!graph_ || !graph_->matches(*weights_, frames, execution_context_->backend(), execution_context_->config().threads)) {
-        graph_ = std::make_unique<Graph>(weights_, backend_weights_, frames, *execution_context_);
+    if (auto * cached = graphs_.find(frames)) return **cached;
+    const auto start = Clock::now();
+    auto graph = std::make_unique<Graph>(weights_, backend_weights_, frames, *execution_context_);
+    if (!workspace_ || !workspace_->try_append(graph->prepared())) {
+        graphs_.clear();
+        workspace_ = std::make_unique<core::GraphWorkspace>(execution_context_->backend());
+        workspace_->add(graph->prepared());
+        workspace_->prepare();
     }
-    return *graph_;
+    auto & result = *graph;
+    graphs_.put(frames, std::move(graph));
+    debug::timing_log_scalar("marblenet.graph.build_ms", engine::debug::elapsed_ms(start));
+    return result;
 }
 
 MarbleNetInferenceResult MarbleNetRuntime::infer_features(const std::vector<float> & features, int64_t frames) {

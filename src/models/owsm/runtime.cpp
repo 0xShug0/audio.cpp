@@ -1,4 +1,5 @@
 #include "engine/models/owsm/model.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
@@ -12,7 +13,6 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/runtime/bounded_static_kv_decode.h"
 
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,57 +30,18 @@ constexpr int64_t kCacheSteps = 512;
 constexpr size_t kGraphNodes = 65536;
 constexpr float kLayerNormEps = 1.0e-12F;
 
-struct Graph {
-    core::ExecutionContext & execution;
-    ggml_context * context = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_gallocr_t allocator = nullptr;
-    core::HostGraphPlan plan;
-
-    Graph(core::ExecutionContext & execution, size_t context_bytes) : execution(execution) {
-        context = ggml_init({context_bytes, nullptr, true});
-        if (!context) {
-            throw std::runtime_error("OWSM v4 graph context allocation failed");
-        }
-        graph = ggml_new_graph_custom(context, kGraphNodes, false);
-        allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-    }
-    ~Graph() {
-        plan.reset();
-        core::release_backend_graph_resources(execution.backend(), graph, true);
-        ggml_gallocr_free(allocator);
-        ggml_free(context);
-    }
-    void allocate() {
-        core::validate_backend_graph_supported(execution.backend(), graph, "OWSM v4");
-        if (!ggml_gallocr_alloc_graph(allocator, graph)) {
-            throw std::runtime_error("OWSM v4 graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution, graph, plan);
-    }
-    void compute() {
-        if (core::compute_graph(execution, graph, plan, "OWSM v4") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("OWSM v4 graph execution failed");
-        }
-    }
-};
-
 }  // namespace
 
 struct OWSMV4Runtime::Graphs {
-    core::ExecutionContext & execution;
     const OWSMV4Config & config;
     const int64_t cache_steps;
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> state_context{nullptr, ggml_free};
-    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> state_buffer{
-        nullptr, ggml_backend_buffer_free};
     std::vector<TensorValue> keys;
     std::vector<TensorValue> values;
     std::vector<modules::CrossAttentionKeyValue> cross;
     runtime::TransformerKVCache cache;
     runtime::BoundedStaticKVDecodeCursor cursor;
-    Graph encoder;
-    Graph decoder;
+    core::PreparedGraph encoder;
+    core::PreparedGraph decoder;
     TensorValue features;
     TensorValue encoder_positions;
     TensorValue token;
@@ -92,15 +53,10 @@ struct OWSMV4Runtime::Graphs {
 
     Graphs(core::ExecutionContext & execution, const OWSMV4Config & config,
            const OWSMV4Weights & weights, int64_t cache_steps)
-        : execution(execution), config(config), cache_steps(cache_steps), encoder(execution, 32 * 1024 * 1024),
-          decoder(execution, 16 * 1024 * 1024) {
-        state_context.reset(ggml_init({4 * 1024 * 1024, nullptr, true}));
-        if (!state_context) {
-            throw std::runtime_error("OWSM v4 state context allocation failed");
-        }
-        core::ModuleBuildContext state_ctx{};
-        state_ctx.ggml = state_context.get();
-        state_ctx.backend_type = execution.backend_type();
+        : config(config), cache_steps(cache_steps),
+          encoder(execution, {"owsm.encoder", 32 * 1024 * 1024, kGraphNodes, 4 * 1024 * 1024}),
+          decoder(execution, {"owsm.decoder", 16 * 1024 * 1024, kGraphNodes}) {
+        auto & state_ctx = encoder.persistent_build_context();
         const auto d = config.hidden_size;
         const auto heads = config.num_heads;
         const auto head_dim = d / heads;
@@ -125,25 +81,15 @@ struct OWSMV4Runtime::Graphs {
                 core::make_tensor(state_ctx, GGML_TYPE_F32,
                     TensorShape::from_dims({1, heads, config.encoder_frames, head_dim}))});
         }
-        state_buffer.reset(ggml_backend_alloc_ctx_tensors(state_context.get(), execution.backend()));
-        if (!state_buffer) {
-            throw std::runtime_error("OWSM v4 state allocation failed");
-        }
+        encoder.allocate_persistent();
         cache = runtime::TransformerKVCache(cache_steps, d, keys, values, {true, false});
         build_encoder(weights);
         build_decoder(weights);
         write_positions();
     }
 
-    ~Graphs() {
-        ggml_backend_synchronize(execution.backend());
-    }
-
     void build_encoder(const OWSMV4Weights & weights) {
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = encoder.context;
-        ctx.backend_type = execution.backend_type();
-        ctx.module_instance_name = "owsm.encoder";
+        auto & ctx = encoder.build_context();
         ggml_set_input(features.tensor);
         ggml_set_input(encoder_positions.tensor);
         auto x = modules::EspnetConv2dSubsampling8Module({128, config.hidden_size})
@@ -162,19 +108,16 @@ struct OWSMV4Runtime::Graphs {
         for (size_t layer = 0; layer < weights.decoder.size(); ++layer) {
             const auto projected = modules::CrossAttentionModule(cross_config)
                 .build_key_value(ctx, x, weights.decoder[layer].cross_attention);
-            ggml_build_forward_expand(encoder.graph,
+            ggml_build_forward_expand(encoder.graph(),
                 ggml_cpy(ctx.ggml, projected.key.tensor, cross[layer].key.tensor));
-            ggml_build_forward_expand(encoder.graph,
+            ggml_build_forward_expand(encoder.graph(),
                 ggml_cpy(ctx.ggml, projected.value.tensor, cross[layer].value.tensor));
         }
         encoder.allocate();
     }
 
     void build_decoder(const OWSMV4Weights & weights) {
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = decoder.context;
-        ctx.backend_type = execution.backend_type();
-        ctx.module_instance_name = "owsm.decoder";
+        auto & ctx = decoder.build_context();
         for (const auto input : {token, decoder_position, slot, causal_mask, memory_mask}) {
             ggml_set_input(input.tensor);
         }
@@ -198,7 +141,7 @@ struct OWSMV4Runtime::Graphs {
         logits = modules::LinearModule({config.hidden_size, config.vocabulary_size, true})
             .build(ctx, x, weights.output);
         ggml_set_output(logits.tensor);
-        ggml_build_forward_expand(decoder.graph, logits.tensor);
+        ggml_build_forward_expand(decoder.graph(), logits.tensor);
         decoder.allocate();
     }
 

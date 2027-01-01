@@ -3,7 +3,8 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
-#include "engine/framework/core/module.h"
+#include "engine/framework/core/graph_workspace.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
@@ -26,22 +27,6 @@ namespace {
 
 namespace modules = engine::modules;
 using Clock = std::chrono::steady_clock;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
-
-struct GgmlGallocrDeleter {
-    void operator()(ggml_gallocr_t alloc) const noexcept {
-        if (alloc != nullptr) {
-            ggml_gallocr_free(alloc);
-        }
-    }
-};
 
 struct TowerLayerWeights {
     core::TensorValue norm_weight;
@@ -133,26 +118,19 @@ public:
     ProjectorGraph(
         std::shared_ptr<const Audio8TowerConfig> config,
         std::shared_ptr<ProjectorWeights> weights,
-        core::BackendType backend_type,
-        ggml_backend_t backend,
+        core::ExecutionContext & execution,
         int64_t input_tokens,
         int64_t output_tokens,
         size_t graph_arena_bytes)
         : config_(std::move(config)),
           weights_(std::move(weights)),
-          backend_(backend),
+          graph_(execution, {"audio8_asr.projector", graph_arena_bytes, 65536}),
           input_tokens_(input_tokens),
           output_tokens_(output_tokens) {
         const auto build_start = Clock::now();
-        ggml_init_params params{graph_arena_bytes, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize Audio8 ASR projector graph context");
-        }
-        core::ModuleBuildContext ctx{ctx_.get(), "audio8_asr.projector", backend_type};
-
+        auto & ctx = graph_.build_context();
         input_ = ggml_new_tensor_2d(
-            ctx_.get(), GGML_TYPE_F32, config_->hidden_size, input_tokens_);
+            ctx.ggml, GGML_TYPE_F32, config_->hidden_size, input_tokens_);
         auto x = core::wrap_tensor(
             input_,
             core::TensorShape::from_dims({1, input_tokens_, config_->hidden_size}),
@@ -180,7 +158,7 @@ public:
                               {config_->hidden_size, config_->norm_eps, true, true})
                               .build(ctx, x, {weights_->final_norm_weight, weights_->final_norm_bias});
 
-        pool_matrix_ = ggml_new_tensor_2d(ctx_.get(), GGML_TYPE_F32, input_tokens_, output_tokens_);
+        pool_matrix_ = ggml_new_tensor_2d(ctx.ggml, GGML_TYPE_F32, input_tokens_, output_tokens_);
         auto pool = core::wrap_tensor(
             pool_matrix_,
             core::TensorShape::from_dims({output_tokens_, input_tokens_}),
@@ -206,30 +184,12 @@ public:
                              .build(ctx, projector_norm, {weights_->projector_weight, weights_->projector_bias});
         output_ = projected.tensor;
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
-
-        const auto try_alloc = [&]() {
-            gallocr_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
-            return gallocr_ != nullptr &&
-                ggml_gallocr_reserve(gallocr_.get(), graph_) &&
-                ggml_gallocr_alloc_graph(gallocr_.get(), graph_);
-        };
-        if (!try_alloc() &&
-            (engine::core::trim_backend_pools(backend_), !try_alloc())) {
-            throw engine::runtime::CapacityError(
-                "Audio8 ASR projector graph does not fit in device memory at this size ("
-                + std::to_string(input_tokens_) + " encoder tokens, "
-                + std::to_string(output_tokens_) + " audio tokens)");
-        }
+        ggml_build_forward_expand(graph_.graph(), output_);
+        graph_.allocate();
         pool_values_ = adaptive_pool_matrix(input_tokens_, output_tokens_);
         debug::timing_log_scalar("audio8_asr.projector.graph.build_ms", engine::debug::elapsed_ms(build_start, Clock::now()));
         debug::trace_log_scalar("audio8_asr.projector.encoder_tokens", input_tokens_);
         debug::trace_log_scalar("audio8_asr.projector.audio_tokens", output_tokens_);
-    }
-
-    ~ProjectorGraph() {
-        engine::core::release_backend_graph_resources(backend_, graph_, true);
     }
 
     bool matches(int64_t input_tokens, int64_t output_tokens) const {
@@ -248,11 +208,7 @@ public:
         ggml_backend_tensor_set(
             pool_matrix_, pool_values_.data(), 0, pool_values_.size() * sizeof(float));
         debug::timing_log_scalar("audio8_asr.projector.input_upload_ms", engine::debug::elapsed_ms(upload_start, Clock::now()));
-        const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
-        ggml_backend_synchronize(backend_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Audio8 ASR projector graph compute failed");
-        }
+        graph_.compute();
         std::vector<float> output(static_cast<size_t>(output_tokens_ * config_->output_size));
         ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
         return output;
@@ -261,16 +217,13 @@ public:
 private:
     std::shared_ptr<const Audio8TowerConfig> config_;
     std::shared_ptr<ProjectorWeights> weights_;
-    ggml_backend_t backend_ = nullptr;
+    core::PreparedGraph graph_;
     int64_t input_tokens_ = 0;
     int64_t output_tokens_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * pool_matrix_ = nullptr;
     ggml_tensor * output_ = nullptr;
     std::vector<float> pool_values_;
-    ggml_cgraph * graph_ = nullptr;
-    std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, GgmlGallocrDeleter> gallocr_;
 };
 
 }  // namespace
@@ -327,14 +280,23 @@ Audio8ASRAudioEmbeddings Audio8ProjectorRuntime::project(
     }
     if (impl_->graph_ == nullptr || !impl_->graph_->matches(encoder_tokens, audio_tokens)) {
         impl_->graph_.reset();
-        impl_->graph_ = std::make_unique<ProjectorGraph>(
-            impl_->config_,
-            impl_->weights_,
-            impl_->execution_.backend_type(),
-            impl_->execution_.backend(),
-            encoder_tokens,
-            audio_tokens,
-            impl_->graph_arena_bytes_);
+        // A failed allocation invalidates the prepared graph. Retry with a fresh owner.
+        for (int attempt = 0; ; ++attempt) {
+            try {
+                impl_->graph_ = std::make_unique<ProjectorGraph>(
+                    impl_->config_, impl_->weights_, impl_->execution_,
+                    encoder_tokens, audio_tokens, impl_->graph_arena_bytes_);
+                break;
+            } catch (const core::GraphWorkspace::AllocationError &) {
+                if (attempt != 0) {
+                    throw runtime::CapacityError(
+                        "Audio8 ASR projector graph does not fit in device memory at this size ("
+                        + std::to_string(encoder_tokens) + " encoder tokens, "
+                        + std::to_string(audio_tokens) + " audio tokens)");
+                }
+                core::trim_backend_pools(impl_->execution_.backend());
+            }
+        }
     }
     Audio8ASRAudioEmbeddings out;
     out.values = impl_->graph_->run(encoder_output);

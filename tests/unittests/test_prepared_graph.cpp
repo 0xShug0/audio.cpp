@@ -893,6 +893,48 @@ void check_workspace(core::ExecutionContext & execution) {
         "workspace destruction prevented independent graph reuse");
 }
 
+void check_cached_shapes(core::ExecutionContext & execution) {
+    core::GraphWorkspace workspace(execution.backend());
+    core::PreparedGraph first(execution, {"cached.first", 256 * 1024, 128});
+    core::PreparedGraph smaller(execution, {"cached.smaller", 256 * 1024, 128});
+    core::PreparedGraph larger(execution, {"cached.larger", 256 * 1024, 128});
+    auto build = [](core::PreparedGraph & owner, int64_t width) {
+        auto & ctx = owner.build_context();
+        auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({width}));
+        auto output = modules::ScaleBiasModule({2.0F, 1.0F}).build(ctx, input);
+        ggml_set_input(input.tensor);
+        ggml_set_output(output.tensor);
+        ggml_build_forward_expand(owner.graph(), output.tensor);
+        return std::make_pair(input, output);
+    };
+    const auto a = build(first, 1024);
+    const auto b = build(smaller, 128);
+    const auto c = build(larger, 65536);
+    const auto id = smaller.add_entry_point("step", 0);
+    ggml_build_forward_expand(smaller.graph(id), b.second.tensor);
+    workspace.add(first);
+    workspace.prepare();
+    const auto capacity = workspace.bytes();
+    auto * address = a.second.tensor->data;
+    require(workspace.try_append(smaller), "smaller shape should share existing storage");
+    require(!workspace.try_append(larger), "growth would invalidate cached addresses");
+    require(workspace.bytes() == capacity && address == a.second.tensor->data, "cached storage moved");
+    for (float x : {2.0F, -4.0F}) {
+        core::write_tensor_f32(a.first, std::vector<float>(1024, x));
+        first.compute();
+        require(core::read_tensor_f32(a.second.tensor) == std::vector<float>(1024, 2*x+1), "cached output changed");
+        core::write_tensor_f32(b.first, std::vector<float>(128, -x));
+        smaller.compute(id);
+        require(core::read_tensor_f32(b.second.tensor) == std::vector<float>(128, 1-2*x), "appended output changed");
+    }
+    workspace.reset();
+    workspace.add(larger);
+    workspace.prepare();
+    core::write_tensor_f32(c.first, std::vector<float>(65536, 3));
+    larger.compute();
+    require(core::read_tensor_f32(c.second.tensor) == std::vector<float>(65536, 7), "rejected shape cannot be reused");
+}
+
 void check_workspace_sizes(core::ExecutionContext & execution) {
     core::GraphWorkspace workspace(execution.backend());
     size_t previous_capacity = 0;
@@ -1604,6 +1646,7 @@ int main(int argc, char ** argv) {
             check_weight_reload(execution);
             check_workspace(execution);
             check_workspace_sizes(execution);
+            check_cached_shapes(execution);
             check_graph_set(execution);
             check_external_graph_set(execution);
             check_graph_set_contracts(execution);

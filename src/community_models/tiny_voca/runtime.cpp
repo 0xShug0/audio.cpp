@@ -3,6 +3,7 @@
 #include "engine/community_models/tiny_voca/source_filter.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention/scaled_dot_product_attention.h"
@@ -14,7 +15,6 @@
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/sampling/noise.h"
 
-#include "ggml-alloc.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,14 +50,6 @@ size_t graph_nodes(int64_t layers, int64_t length, int64_t heads) {
     const int64_t row_blocks = (length + rows - 1) / rows;
     return static_cast<size_t>(64 + layers * (96 + 24 * row_blocks));
 }
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * context) const noexcept {
-        if (context != nullptr) {
-            ggml_free(context);
-        }
-    }
-};
 
 // ---- weights ------------------------------------------------------------------
 
@@ -204,35 +196,18 @@ struct Predictor {
 
 // ---- a transformer stack as a graph --------------------------------------------
 
-struct GraphResources {
-    ~GraphResources() {
-        core::free_backend_graph_plan(backend, plan);
-        core::release_backend_graph_resources(backend, graph);
-        if (allocator != nullptr) {
-            ggml_gallocr_free(allocator);
-        }
-        if (io_buffer != nullptr) {
-            ggml_backend_buffer_free(io_buffer);
-        }
-    }
+struct StackGraph {
+    StackGraph(core::ExecutionContext & execution, size_t nodes)
+        : prepared(execution, {"tiny_voca.stack",
+              nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false),
+              nodes, 4 * ggml_tensor_overhead()}) {}
 
-    std::unique_ptr<ggml_context, GgmlContextDeleter> io_context;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> graph_context;
-    ggml_backend_buffer_t io_buffer = nullptr;
-    ggml_gallocr_t allocator = nullptr;
-    ggml_backend_t backend = nullptr;
-    ggml_backend_graph_plan_t plan = nullptr;
-    ggml_cgraph * graph = nullptr;
-};
-
-struct StackGraph : GraphResources {
-    // What the graph holds while it is kept: its work buffer, its input and the descriptions of its tensors.
     size_t bytes() const {
-        return ggml_gallocr_get_buffer_size(allocator, 0) + ggml_backend_buffer_get_size(io_buffer) +
-            ggml_get_mem_size(io_context.get()) + ggml_get_mem_size(graph_context.get());
+        return prepared.workspace_bytes() + prepared.persistent_bytes() + metadata_bytes;
     }
 
-    int64_t length = 0;
+    core::PreparedGraph prepared;
+    size_t metadata_bytes = 0;
     ggml_tensor * input = nullptr;          // [1, length, channels]
     ggml_tensor * positions = nullptr;      // [length]
     ggml_tensor * output = nullptr;         // [1, length, channels]
@@ -323,23 +298,16 @@ TensorValue block(
 std::unique_ptr<StackGraph> build_stack_graph(
     const BackendWeights & weights,
     const TinyVocaConfig & config,
-    ggml_backend_t backend,
+    core::ExecutionContext & execution,
     const std::string & prefix,
     int64_t layers,
     int64_t length) {
-    auto out = std::make_unique<StackGraph>();
-    out->backend = backend;
-    out->length = length;
-    // The contexts hold the descriptions of the tensors only; their data lives in backend buffers.
-    const size_t nodes = graph_nodes(layers, length, config.heads);
-    out->io_context.reset(ggml_init({4 * ggml_tensor_overhead(), nullptr, true}));
-    out->graph_context.reset(ggml_init({nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false), nullptr, true}));
-    if (out->io_context == nullptr || out->graph_context == nullptr) {
-        throw std::runtime_error("tiny-voca failed to create graph contexts");
-    }
-    core::ModuleBuildContext ctx{out->graph_context.get(), "tiny_voca.stack", core::backend_type(backend)};
-    out->input = ggml_new_tensor_3d(out->io_context.get(), GGML_TYPE_F32, config.channels, length, 1);
-    out->positions = ggml_new_tensor_1d(out->io_context.get(), GGML_TYPE_I32, length);
+    auto out = std::make_unique<StackGraph>(execution, graph_nodes(layers, length, config.heads));
+    auto & ctx = out->prepared.build_context();
+    auto * io = out->prepared.persistent_build_context().ggml;
+    out->metadata_bytes = ggml_get_mem_size(ctx.ggml) + ggml_get_mem_size(io);
+    out->input = ggml_new_tensor_3d(io, GGML_TYPE_F32, config.channels, length, 1);
+    out->positions = ggml_new_tensor_1d(io, GGML_TYPE_I32, length);
     ggml_set_input(out->input);
     ggml_set_input(out->positions);
     TensorValue x = core::wrap_tensor(out->input, TensorShape::from_dims({1, length, config.channels}));
@@ -350,20 +318,9 @@ std::unique_ptr<StackGraph> build_stack_graph(
     x = modules::LayerNormModule({config.channels, kNormEpsilon, true, true}).build(ctx, x, norm_weights(weights, prefix + ".norm"));
     out->output = core::ensure_backend_addressable_layout(ctx, x).tensor;
     ggml_set_output(out->output);
-    out->graph = ggml_new_graph_custom(ctx.ggml, nodes, false);
-    ggml_build_forward_expand(out->graph, out->output);
-
-    out->io_buffer = ggml_backend_alloc_ctx_tensors(out->io_context.get(), backend);
-    if (out->io_buffer == nullptr) {
-        throw std::runtime_error("tiny-voca failed to allocate graph inputs");
-    }
-    out->allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
-    if (out->allocator == nullptr || !ggml_gallocr_reserve(out->allocator, out->graph) ||
-        !ggml_gallocr_alloc_graph(out->allocator, out->graph)) {
-        throw std::runtime_error("tiny-voca failed to allocate a backend graph");
-    }
-    core::validate_backend_graph_supported(backend, out->graph, "tiny-voca");
-    out->plan = core::create_backend_graph_plan_if_host(backend, out->graph);
+    ggml_build_forward_expand(out->prepared.graph(), out->output);
+    out->prepared.allocate_persistent();
+    out->prepared.allocate();
     std::vector<int32_t> steps(static_cast<size_t>(length));
     for (int64_t i = 0; i < length; ++i) {
         steps[static_cast<size_t>(i)] = static_cast<int32_t>(i);
@@ -375,31 +332,22 @@ std::unique_ptr<StackGraph> build_stack_graph(
 }  // namespace
 
 struct TinyVocaRuntime::State {
-    struct BackendOwner {
-        ggml_backend_t value = nullptr;
-        ~BackendOwner() {
-            core::free_backend(value);
-        }
-    };
-
     struct Stack {
         std::string prefix;
         int64_t layers = 0;
         int id = 0;                         // tells the stacks apart in the graph cache
     };
 
-    State(std::shared_ptr<const TinyVocaAssets> assets_in, core::BackendConfig backend_config, TinyVocaGraphCacheLimits limits)
+    State(std::shared_ptr<const TinyVocaAssets> assets_in, core::ExecutionContext & execution, TinyVocaGraphCacheLimits limits)
         : assets(std::move(assets_in)),
+          execution(execution),
           graphs(limits.max_graphs, limits.max_bytes) {
         if (assets == nullptr) {
             throw std::runtime_error("tiny-voca runtime requires assets");
         }
         const TinyVocaConfig & c = assets->config;
         const assets::TensorSource & source = *assets->weights;
-        backend_config.threads = std::max(1, backend_config.threads);
-        backend.value = core::init_backend(backend_config);
-        core::set_backend_threads(backend.value, backend_config.threads);
-        weights = load_stack_weights(source, backend.value, core::backend_type(backend.value));
+        weights = load_stack_weights(source, execution.backend(), execution.backend_type());
 
         const auto voices = static_cast<int64_t>(c.voices.size());
         tokens = source.require_f32("tokens.weight", {c.vocab_size, c.channels});
@@ -467,27 +415,23 @@ struct TinyVocaRuntime::State {
         std::unique_ptr<StackGraph> not_kept;
         if (graph == nullptr) {
             const auto build_start = std::chrono::steady_clock::now();
-            not_kept = build_stack_graph(*weights, assets->config, backend.value, stack.prefix, stack.layers, length);
+            not_kept = build_stack_graph(*weights, assets->config, execution, stack.prefix, stack.layers, length);
             engine::debug::timing_log_scalar(name + ".build_ms", engine::debug::elapsed_ms(build_start));
             graph = not_kept.get();
             engine::debug::trace_log_scalar(
-                name + ".work_mb", static_cast<double>(ggml_gallocr_get_buffer_size(graph->allocator, 0)) / (1024.0 * 1024.0));
+                name + ".work_mb", static_cast<double>(graph->prepared.workspace_bytes()) / (1024.0 * 1024.0));
             not_kept = graphs.put(key, std::move(not_kept), graph->bytes());
             const GraphCacheStats kept = graphs.stats();
             engine::debug::trace_log_scalar("tiny_voca.graph_cache.kept_graphs", static_cast<int64_t>(kept.kept_graphs));
             engine::debug::trace_log_scalar("tiny_voca.graph_cache.kept_mb", static_cast<double>(kept.kept_bytes) / (1024.0 * 1024.0));
         }
         ggml_backend_tensor_set(graph->input, values.data(), 0, values.size() * sizeof(float));
-        const auto status = core::compute_backend_graph(graph->backend, graph->graph, graph->plan, label);
-        ggml_backend_synchronize(graph->backend);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error(std::string("tiny-voca ") + label + " graph compute failed");
-        }
+        graph->prepared.compute();
         ggml_backend_tensor_get(graph->output, values.data(), 0, values.size() * sizeof(float));
     }
 
     std::shared_ptr<const TinyVocaAssets> assets;
-    BackendOwner backend;
+    core::ExecutionContext & execution;
     std::shared_ptr<const BackendWeights> weights;
     // After the backend and the weights, so the kept graphs are freed before them.
     GraphCache<StackGraph> graphs;
@@ -500,8 +444,8 @@ struct TinyVocaRuntime::State {
 };
 
 TinyVocaRuntime::TinyVocaRuntime(
-    std::shared_ptr<const TinyVocaAssets> assets, core::BackendConfig backend_config, TinyVocaGraphCacheLimits graph_cache)
-    : state_(std::make_unique<State>(std::move(assets), backend_config, graph_cache)) {}
+    std::shared_ptr<const TinyVocaAssets> assets, core::ExecutionContext & execution, TinyVocaGraphCacheLimits graph_cache)
+    : state_(std::make_unique<State>(std::move(assets), execution, graph_cache)) {}
 
 TinyVocaRuntime::~TinyVocaRuntime() = default;
 

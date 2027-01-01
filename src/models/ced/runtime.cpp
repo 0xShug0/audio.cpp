@@ -1,4 +1,5 @@
 #include "engine/models/ced/runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/debug/profiler.h"
@@ -12,7 +13,6 @@
 #include "engine/framework/modules/transformers/transformer_blocks.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -20,10 +20,6 @@
 
 namespace engine::models::ced {
 namespace {
-
-struct ContextDeleter {
-    void operator()(ggml_context * context) const { ggml_free(context); }
-};
 
 struct CedViTWeights {
     std::unique_ptr<core::BackendWeightStore> store;
@@ -75,10 +71,8 @@ class CedViTGraph {
 public:
     CedViTGraph(const CedConfig & c, const CedViTWeights & w, core::ExecutionContext & execution,
                 int64_t frames, bool flash)
-        : backend_(execution.backend()), frames_(frames) {
-        context_.reset(ggml_init({4ULL * 1024 * 1024, nullptr, true}));
-        if (!context_) throw std::runtime_error("failed to create CED graph context");
-        core::ModuleBuildContext ctx{context_.get(), "ced", execution.backend_type()};
+        : frames_(frames), graph_(execution, {"ced", 4ULL * 1024 * 1024, 8192}) {
+        auto & ctx = graph_.build_context();
         core::TensorValue output;
         if (frames == 0) {
             auto input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, c.hidden}));
@@ -120,18 +114,8 @@ public:
         ggml_set_input(input_);
         if (mask_) ggml_set_input(mask_);
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(context_.get(), 8192, false);
-        ggml_build_forward_expand(graph_, output_);
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
-        if (!allocator_ || !ggml_gallocr_reserve(allocator_.get(), graph_) || !ggml_gallocr_alloc_graph(allocator_.get(), graph_)) {
-            throw std::runtime_error("failed to allocate CED graph");
-        }
-        plan_ = core::create_backend_graph_plan_if_host(backend_, graph_);
-    }
-
-    ~CedViTGraph() {
-        core::release_backend_graph_resources(backend_, graph_);
-        if (plan_) core::free_backend_graph_plan(backend_, plan_);
+        ggml_build_forward_expand(graph_.graph(), output_);
+        graph_.allocate();
     }
 
     int64_t frames() const { return frames_; }
@@ -144,24 +128,18 @@ public:
             std::fill_n(mask.begin(), valid_frames, 1.0f);
             ggml_backend_tensor_set(mask_, mask.data(), 0, mask.size() * sizeof(float));
         }
-        if (core::compute_backend_graph(backend_, graph_, plan_, "CED") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("CED graph execution failed");
-        }
+        graph_.compute();
         std::vector<float> output(static_cast<size_t>(ggml_nelements(output_)));
         ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
         return output;
     }
 
 private:
-    ggml_backend_t backend_;
     int64_t frames_;
-    std::unique_ptr<ggml_context, ContextDeleter> context_;
+    core::PreparedGraph graph_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * mask_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_{nullptr, ggml_gallocr_free};
-    ggml_backend_graph_plan_t plan_ = nullptr;
 };
 
 }  // namespace

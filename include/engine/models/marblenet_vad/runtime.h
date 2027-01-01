@@ -3,7 +3,9 @@
 #include "engine/framework/core/execution_context.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/models/marblenet_vad/assets.h"
+#include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/session.h"
+#include "engine/framework/core/graph_workspace.h"
 
 #include <cstdint>
 #include <memory>
@@ -41,6 +43,7 @@ private:
     std::shared_ptr<const MarbleNetWeights> weights_;
     std::shared_ptr<const MarbleNetBackendWeights> backend_weights_;
     core::ExecutionContext * execution_context_ = nullptr;
-    std::unique_ptr<Graph> graph_;
+    std::unique_ptr<core::GraphWorkspace> workspace_;
+    runtime::CacheSlots<int64_t, std::unique_ptr<Graph>> graphs_;
 };
 }  // namespace engine::models::marblenet_vad

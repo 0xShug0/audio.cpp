@@ -2,6 +2,8 @@
 
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/graph_workspace.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention/scaled_dot_product_attention.h"
@@ -12,7 +14,6 @@
 #include "engine/framework/modules/recurrent_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 
-#include <ggml-alloc.h>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -170,13 +171,13 @@ private:
 class TFGridNetStageGraph {
 public:
     TFGridNetStageGraph(core::ExecutionContext & execution, const TFGridNetConfig & config,
-        const TensorMap & weights, int stage, int64_t frames) : backend_(execution.backend()) {
+        const TensorMap & weights, int stage, int64_t frames) {
         const int64_t bins = config.n_fft / 2 + 1;
         const size_t nodes = stage >= 0 && stage < config.layers
             ? static_cast<size_t>((frames + bins + config.embedding_kernel) * 80 + 8192) : 8192;
-        ctx_.reset(ggml_init({nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false), nullptr, true}));
-        if (!ctx_) throw std::runtime_error("TF-GridNet graph context allocation failed");
-        core::ModuleBuildContext ctx{ctx_.get(), "tf_gridnet", execution.backend_type()};
+        graph = std::make_unique<core::PreparedGraph>(execution, core::PreparedGraphConfig{
+            "tf_gridnet", nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false), nodes});
+        auto & ctx = graph->build_context();
         auto x = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1,
             stage < 0 ? 2 * config.microphones : config.embedding_dim, frames, bins}));
         input = x.tensor;
@@ -196,22 +197,12 @@ public:
         x = core::ensure_backend_addressable_layout(ctx, x);
         output = x.tensor;
         ggml_set_output(output);
-        graph = ggml_new_graph_custom(ctx.ggml, nodes, false);
-        ggml_build_forward_expand(graph, output);
-        std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> planner(
-            ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), ggml_gallocr_free);
-        ggml_gallocr_reserve_n_size(planner.get(), graph, nullptr, nullptr, &workspace_bytes);
+        ggml_build_forward_expand(graph->graph(), output);
     }
 
-    ~TFGridNetStageGraph() { core::release_backend_graph_resources(backend_, graph, true); }
     ggml_tensor * input = nullptr;
     ggml_tensor * output = nullptr;
-    ggml_cgraph * graph = nullptr;
-    size_t workspace_bytes = 0;
-
-private:
-    ggml_backend_t backend_;
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx_{nullptr, ggml_free};
+    std::unique_ptr<core::PreparedGraph> graph;
 };
 
 }  // namespace
@@ -306,9 +297,7 @@ public:
             } else {
                 ggml_backend_tensor_copy(handoff_, stage.input);
             }
-            if (core::compute_backend_graph(execution_.backend(), stage.graph) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("TF-GridNet graph execution failed");
-            }
+            stage.graph->compute();
             if (index < c.layers + 1) {
                 ggml_backend_tensor_copy(stage.output, handoff_);
             } else {
@@ -340,8 +329,9 @@ public:
 private:
     void prepare_graphs(int64_t frames) {
         if (frames == frames_) return;
+        frames_ = 0;
         graphs_.clear();
-        allocator_.reset();
+        workspace_.reset();
         handoff_buffer_.reset();
         handoff_context_.reset();
         const auto started = std::chrono::steady_clock::now();
@@ -351,24 +341,16 @@ private:
             assets_->config.embedding_dim, frames, assets_->config.n_fft / 2 + 1})).tensor;
         handoff_buffer_.reset(ggml_backend_alloc_ctx_tensors(handoff_context_.get(), execution_.backend()));
         if (!handoff_buffer_) throw std::runtime_error("TF-GridNet stage buffer allocation failed");
-        size_t largest = 0;
+        workspace_ = std::make_unique<core::GraphWorkspace>(execution_.backend());
         for (int stage : {-1, 0, assets_->config.layers}) {
             graphs_.push_back(std::make_unique<TFGridNetStageGraph>(execution_, assets_->config,
                 stage == 0 ? block_weights_ : weights_, stage, frames));
-            if (graphs_.back()->workspace_bytes > graphs_[largest]->workspace_bytes) largest = graphs_.size() - 1;
+            workspace_->add(*graphs_.back()->graph);
         }
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (!ggml_gallocr_reserve(allocator_.get(), graphs_[largest]->graph)) {
-            throw std::runtime_error("TF-GridNet workspace reservation failed");
-        }
-        for (auto & stage : graphs_) {
-            if (!ggml_gallocr_alloc_graph(allocator_.get(), stage->graph)) {
-                throw std::runtime_error("TF-GridNet graph allocation failed");
-            }
-        }
+        workspace_->prepare();
         frames_ = frames;
         debug::timing_log_scalar("tf_gridnet.graph.build_ms", debug::elapsed_ms(started));
-        debug::timing_log_scalar("tf_gridnet.graph.workspace_bytes", ggml_gallocr_get_buffer_size(allocator_.get(), 0));
+        debug::timing_log_scalar("tf_gridnet.graph.workspace_bytes", workspace_->bytes());
     }
 
     std::shared_ptr<const TFGridNetAssets> assets_;
@@ -381,7 +363,7 @@ private:
     std::unique_ptr<ggml_context, decltype(&ggml_free)> handoff_context_{nullptr, ggml_free};
     std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> handoff_buffer_{nullptr, ggml_backend_buffer_free};
     ggml_tensor * handoff_ = nullptr;
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_{nullptr, ggml_gallocr_free};
+    std::unique_ptr<core::GraphWorkspace> workspace_;
     std::vector<std::unique_ptr<TFGridNetStageGraph>> graphs_;
     int64_t frames_ = 0;
 };

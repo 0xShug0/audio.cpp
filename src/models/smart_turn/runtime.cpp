@@ -2,6 +2,7 @@
 
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/linear_module.h"
@@ -10,8 +11,6 @@
 #include "engine/framework/modules/speech_encoders/whisper_frontend.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
-
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -25,14 +24,6 @@ constexpr int64_t kSamples = 8 * 16000;
 constexpr int64_t kFrames = 400;
 constexpr int64_t kChannels = 384;
 constexpr size_t kContextBytes = 4ull * 1024ull * 1024ull;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * context) const { ggml_free(context); }
-};
-
-struct AllocatorDeleter {
-    void operator()(ggml_gallocr_t allocator) const { ggml_gallocr_free(allocator); }
-};
 
 std::vector<float> normalize_window(const std::vector<float> & audio) {
     if (audio.empty()) {
@@ -57,9 +48,8 @@ std::vector<float> normalize_window(const std::vector<float> & audio) {
 class SmartTurnWhisperTinyRuntime::Impl {
 public:
     Impl(std::shared_ptr<const assets::TensorSource> source, core::ExecutionContext & execution)
-        : execution_(execution),
-          store_(execution.backend(), execution.backend_type(), "smart_turn.head", kContextBytes),
-          mel_({}) {
+        : store_(execution.backend(), execution.backend_type(), "smart_turn.head", kContextBytes),
+          mel_({}), graph_(execution, {"smart_turn.head", kContextBytes, 1024}) {
         if (!source) throw std::runtime_error("Smart Turn requires model weights");
         const auto linear = [&](const std::string & name, int64_t out, int64_t in) {
             return modules::binding::linear_from_source(store_, *source, name,
@@ -82,10 +72,6 @@ public:
         build_graph();
     }
 
-    ~Impl() {
-        core::release_backend_graph_resources(execution_.backend(), graph_, true);
-    }
-
     float run(const std::vector<float> & audio) {
         const auto frontend_start = std::chrono::steady_clock::now();
         auto window = normalize_window(audio);
@@ -99,9 +85,7 @@ public:
         debug::timing_log_scalar("smart_turn.encoder.ms", debug::elapsed_ms(encoder_start));
         const auto classifier_start = std::chrono::steady_clock::now();
         core::write_tensor_f32(input_, hidden);
-        if (core::compute_backend_graph(execution_.backend(), graph_) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Smart Turn classifier graph execution failed");
-        }
+        graph_.compute();
         const float probability = core::read_tensor_f32(output_).at(0);
         debug::timing_log_scalar("smart_turn.classifier.ms", debug::elapsed_ms(classifier_start));
         return probability;
@@ -109,9 +93,7 @@ public:
 
 private:
     void build_graph() {
-        context_.reset(ggml_init({kContextBytes, nullptr, true}));
-        if (!context_) throw std::runtime_error("Smart Turn classifier graph context allocation failed");
-        core::ModuleBuildContext ctx{context_.get(), "smart_turn.head", execution_.backend_type()};
+        auto & ctx = graph_.build_context();
         input_ = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kFrames, kChannels}));
         ggml_set_input(input_.tensor);
 
@@ -133,27 +115,19 @@ private:
         x = modules::LinearModule({64, 1, true}).build(ctx, x, classifier_last_);
         output_ = modules::SigmoidModule().build(ctx, x).tensor;
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(context_.get(), 1024, false);
-        ggml_build_forward_expand(graph_, output_);
-        core::validate_backend_graph_supported(execution_.backend(), graph_, "smart_turn.head");
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (!ggml_gallocr_alloc_graph(allocator_.get(), graph_)) {
-            throw std::runtime_error("Smart Turn classifier graph allocation failed");
-        }
+        ggml_build_forward_expand(graph_.graph(), output_);
+        graph_.allocate();
     }
 
-    core::ExecutionContext & execution_;
     core::BackendWeightStore store_;
     audio::WhisperLogMelExtractor mel_;
     modules::WhisperFrontendComponent whisper_;
     modules::LinearWeights pool_first_, pool_second_;
     modules::LinearWeights classifier_first_, classifier_middle_, classifier_last_;
     modules::NormWeights classifier_norm_;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> context_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> allocator_;
+    core::PreparedGraph graph_;
     core::TensorValue input_;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
 };
 
 SmartTurnWhisperTinyRuntime::SmartTurnWhisperTinyRuntime(

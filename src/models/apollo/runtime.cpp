@@ -2,6 +2,8 @@
 
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/graph_workspace.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/attention/scaled_dot_product_attention.h"
@@ -13,7 +15,6 @@
 #include "engine/framework/runtime/cache_slots.h"
 #include "engine/framework/runtime/graph_optimizer.h"
 
-#include <ggml-alloc.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -32,14 +33,10 @@ class ApolloGraph {
 public:
     ApolloGraph(core::ExecutionContext & execution, const ApolloConfig & config,
                 const TensorMap & weights, const TensorValue & positions, int64_t frames)
-        : backend_(execution.backend()) {
+        : prepared(execution, {"apollo", nodes * ggml_tensor_overhead() +
+              ggml_graph_overhead_custom(nodes, false), nodes}) {
         const auto started = std::chrono::steady_clock::now();
-        constexpr size_t nodes = 16384;
-        ctx_.reset(ggml_init({nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false), nullptr, true}));
-        if (!ctx_) {
-            throw std::runtime_error("Apollo graph context allocation failed");
-        }
-        core::ModuleBuildContext ctx{ctx_.get(), "apollo", execution.backend_type()};
+        auto & ctx = prepared.build_context();
         const int64_t bands = static_cast<int64_t>(config.band_widths.size());
         const int64_t dim = config.dim;
         const int64_t input_dim = 2 * (config.n_fft / 2 + 1) + bands;
@@ -149,7 +146,7 @@ public:
                 {weights.at(prefix + ".0.weight"), std::nullopt});
             y = modules::LinearModule({dim, width * 4, true}).build(ctx, y,
                 {weights.at(prefix + ".1.weight"), weights.at(prefix + ".1.bias")});
-            decoded.push_back(modules::GLUModule().build(ctx, y));
+            decoded.push_back(modules::GLUModule({/*contiguous_gate=*/true}).build(ctx, y));
         }
         while (decoded.size() > 1) {
             std::vector<TensorValue> merged;
@@ -161,7 +158,7 @@ public:
         }
         output_ = decoded.front().tensor;
         ggml_set_output(output_);
-        allocation_graph = ggml_new_graph_custom(ctx.ggml, nodes, false);
+        auto * allocation_graph = prepared.graph();
         ggml_build_forward_expand(allocation_graph, output_);
         // Fold explicit module broadcasts without changing other graph lowerings.
         runtime::GraphOptimizationOptions optimization;
@@ -172,24 +169,12 @@ public:
         optimization.elide_noop_nodes = false;
         optimization.elide_metadata_only_ops = false;
         runtime::optimize_graph(*allocation_graph, optimization);
-        std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> planner(
-            ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)), ggml_gallocr_free);
-        if (!planner) {
-            throw std::runtime_error("Apollo graph planner allocation failed");
-        }
-        ggml_gallocr_reserve_n_size(planner.get(), allocation_graph, nullptr, nullptr, &workspace_bytes);
         debug::timing_log_scalar("apollo.graph.build_ms", debug::elapsed_ms(started));
         debug::timing_log_scalar("apollo.graph.frames", frames);
     }
 
-    ~ApolloGraph() {
-        if (allocation_graph) {
-            core::release_backend_graph_resources(backend_, allocation_graph, true);
-        }
-    }
-
-    ggml_cgraph * allocation_graph = nullptr;
-    size_t workspace_bytes = 0;
+    static constexpr size_t nodes = 16384;
+    core::PreparedGraph prepared;
 
     std::vector<float> run(const std::vector<float> & features) {
         if (features.size() * sizeof(float) != ggml_nbytes(input_)) {
@@ -197,9 +182,7 @@ public:
         }
         const auto started = std::chrono::steady_clock::now();
         ggml_backend_tensor_set(input_, features.data(), 0, features.size() * sizeof(float));
-        if (core::compute_backend_graph(backend_, allocation_graph) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Apollo graph execution failed");
-        }
+        prepared.compute();
         std::vector<float> output(static_cast<size_t>(ggml_nelements(output_)));
         ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
         debug::timing_log_scalar("apollo.graph.run_ms", debug::elapsed_ms(started));
@@ -207,8 +190,6 @@ public:
     }
 
 private:
-    ggml_backend_t backend_;
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx_{nullptr, ggml_free};
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
 };
@@ -295,24 +276,15 @@ public:
             graph = found->get();
         } else {
             auto created = std::make_unique<ApolloGraph>(execution_, config, weights_, positions_, frames);
-            const auto buffer_type = ggml_backend_get_default_buffer_type(execution_.backend());
-            const bool single_buffer = created->workspace_bytes <= ggml_backend_buft_get_max_size(buffer_type);
-            // Cached tensor addresses remain valid only while the shared buffer is unchanged.
-            if (!single_buffer || !single_buffer_ || !allocator_ ||
-                created->workspace_bytes > ggml_gallocr_get_buffer_size(allocator_.get(), 0)) {
+            if (!workspace_ || !workspace_->try_append(created->prepared)) {
                 graphs_.clear();
+                workspace_ = std::make_unique<core::GraphWorkspace>(execution_.backend());
+                workspace_->add(created->prepared);
+                workspace_->prepare();
             }
-            if (!allocator_ || !single_buffer || !single_buffer_) {
-                allocator_.reset(ggml_gallocr_new(buffer_type));
-            }
-            if (!allocator_ || !ggml_gallocr_reserve(allocator_.get(), created->allocation_graph) ||
-                !ggml_gallocr_alloc_graph(allocator_.get(), created->allocation_graph)) {
-                throw std::runtime_error("Apollo shared graph allocation failed");
-            }
-            single_buffer_ = single_buffer;
             graph = created.get();
             graphs_.put(frames, std::move(created));
-            debug::timing_log_scalar("apollo.graph.workspace_bytes", ggml_gallocr_get_buffer_size(allocator_.get(), 0));
+            debug::timing_log_scalar("apollo.graph.workspace_bytes", workspace_->bytes());
         }
         const auto estimated = graph->run(features);
         const auto decode_started = std::chrono::steady_clock::now();
@@ -343,9 +315,8 @@ private:
     core::BackendWeightStore store_;
     TensorMap weights_;
     TensorValue positions_;
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_{nullptr, ggml_gallocr_free};
+    std::unique_ptr<core::GraphWorkspace> workspace_;
     runtime::CacheSlots<int64_t, std::unique_ptr<ApolloGraph>> graphs_{2};
-    bool single_buffer_ = true;
 };
 
 ApolloRuntime::ApolloRuntime(std::shared_ptr<const ApolloAssets> assets, core::ExecutionContext & execution,

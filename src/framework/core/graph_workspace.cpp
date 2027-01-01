@@ -17,10 +17,38 @@ void GraphWorkspace::add(ggml_cgraph * graph) {
 }
 
 void GraphWorkspace::add(PreparedGraph & graph) {
+    if (prepared_) throw std::logic_error("cannot register graphs after workspace preparation");
+    register_graph(graph);
+}
+
+bool GraphWorkspace::try_append(PreparedGraph & graph) {
+    if (!prepared_) throw std::logic_error("appending requires a prepared workspace");
+    for (size_t i = 1; i < graph.graph_count(); ++i) {
+        if (graph.allocation_graph(i) != 0) throw std::logic_error("appending requires one allocation graph");
+    }
+    auto * type = ggml_backend_get_default_buffer_type(backend_);
+    if (bytes() > ggml_backend_buft_get_max_size(type)) return false;
+    // A sizing pass can free an undersized buffer, so never probe the live allocator.
+    decltype(allocator_) planner(ggml_gallocr_new(type), ggml_gallocr_free);
+    if (!planner) throw AllocationError("cannot create graph workspace planner");
+    register_graph(graph);
+    size_t required = 0;
+    ggml_gallocr_reserve_n_size(planner.get(), graph.graph(), nullptr, nullptr, &required);
+    if (required > bytes()) {
+        forget(graph);
+        return false;
+    }
+    if (!ggml_gallocr_reserve(allocator_.get(), graph.graph()) ||
+        !ggml_gallocr_alloc_graph(allocator_.get(), graph.graph()))
+        throw AllocationError("cannot allocate cached graph");
+    graph.prepare_shared_allocation();
+    return true;
+}
+
+void GraphWorkspace::register_graph(PreparedGraph & graph) {
     if (graph.graph_count() == 0 || !graph.graph() || graph.workspace_ || graph.scheduler_ || graph.allocated() || graph.allocation_started_ ||
         graph.execution().backend() != backend_)
         throw std::logic_error("shared graph workspace requires an unallocated, unregistered graph on its backend");
-    if (prepared_) throw std::logic_error("cannot register graphs after workspace preparation");
     if (graph.persistent_context_ && !graph.persistent_buffer_)
         throw std::logic_error("persistent tensors must be allocated before graph registration");
     graph.bind_regions();

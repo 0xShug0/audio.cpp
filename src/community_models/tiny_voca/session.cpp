@@ -66,7 +66,7 @@ TinyVocaSession::TinyVocaSession(
     }
     runtime::validate_spec_backed_session_options(RuntimeSessionBase::options(), *contract_, kFamily, kModelName);
     frontend_ = std::make_unique<TinyVocaFrontend>(*assets_);
-    runtime_ = std::make_unique<TinyVocaRuntime>(assets_, options.backend);
+    runtime_ = std::make_unique<TinyVocaRuntime>(assets_, execution_context());
 }
 
 TinyVocaSession::~TinyVocaSession() = default;

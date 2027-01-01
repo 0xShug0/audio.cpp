@@ -29,6 +29,9 @@ public:
     // Register every graph before preparing; allocation addresses remain fixed
     // afterward. Graphs must stay alive through this call.
     void prepare();
+    // Append one serially executed shape (plus its entry points) only if the
+    // existing single buffer can hold it without moving any cached tensors.
+    bool try_append(PreparedGraph & graph);
     // Start a new graph plan without dropping allocation capacity. Registered
     // PreparedGraphs are drained, invalidated and detached; reset them before
     // rebuilding. Raw graph callers must release their graphs/resources first.
@@ -36,6 +39,7 @@ public:
     size_t bytes() const;
 private:
     friend class PreparedGraph;
+    void register_graph(PreparedGraph & graph);
     void forget(PreparedGraph & graph);
     ggml_backend_t backend_;
     std::unique_ptr<std::remove_pointer_t<ggml_gallocr_t>, decltype(&ggml_gallocr_free)> allocator_;
