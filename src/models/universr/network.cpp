@@ -1,6 +1,7 @@
 #include "engine/models/universr/network.h"
 
 #include "engine/framework/modules/activation_modules.h"
+#include "engine/framework/modules/unet.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/weight_binding.h"
@@ -340,8 +341,10 @@ core::TensorValue build_unet_backbone(core::ModuleBuildContext & ctx,
     x = modules::LayerNormModule({channels, 1e-6f, true, true}).build(ctx, x, weights.input_norm);
     x = modules::TransposeModule({{0, 1, 3, 2}, 4}).build(ctx, x);
     x = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
-    std::vector<core::TensorValue> skips{x};
-    for (const auto & encoder : weights.encoders) {
+    modules::UNetStages stages;
+    stages.encoder = [&](size_t level, core::TensorValue x) {
+        if (level == 0) return x;
+        const auto & encoder = weights.encoders[level - 1];
         for (const auto & block : encoder.blocks) {
             x = build_time_block(ctx, x, time, block);
         }
@@ -354,14 +357,17 @@ core::TensorValue build_unet_backbone(core::ModuleBuildContext & ctx,
         x = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
         x = modules::Conv2dModule({in_channels, out_channels, 2, 2, 2, 2, 0, 0, 1, 1, true})
             .build(ctx, x, encoder.downsample);
-        skips.push_back(x);
-    }
-    for (const auto & block : weights.middle) {
-        x = build_time_block(ctx, x, time, block);
-    }
-    for (const auto & decoder : weights.decoders) {
-        x = modules::AddModule().build(ctx, x, skips.back());
-        skips.pop_back();
+        return x;
+    };
+    stages.middle = [&](core::TensorValue x) {
+        for (const auto & block : weights.middle) {
+            x = build_time_block(ctx, x, time, block);
+        }
+        return x;
+    };
+    stages.decoder = [&](size_t level, core::TensorValue x) {
+        if (level == weights.decoders.size()) return x;
+        const auto & decoder = weights.decoders[level];
         const auto & weight = decoder.upsample_weight;
         const int64_t out_channels = weight.shape.dims[0] / 4;
         const int64_t batch = x.shape.dims[0];
@@ -385,8 +391,9 @@ core::TensorValue build_unet_backbone(core::ModuleBuildContext & ctx,
         for (const auto & block : decoder.blocks) {
             x = build_time_block(ctx, x, time, block);
         }
-    }
-    x = modules::AddModule().build(ctx, x, skips.back());
+        return x;
+    };
+    x = modules::UNetModule({weights.encoders.size() + 1, modules::UNetSkip::Add}).build(ctx, x, stages);
     x = modules::TransposeModule({{0, 2, 1, 3}, 4}).build(ctx, x);
     x = modules::TransposeModule({{0, 1, 3, 2}, 4}).build(ctx, x);
     x = modules::LinearModule({channels, 2, true}).build(ctx, x, weights.output);

@@ -18,6 +18,7 @@
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
+#include "engine/framework/modules/unet.h"
 #include "engine/framework/modules/weight_binding.h"
 
 #include <algorithm>
@@ -204,30 +205,36 @@ struct Network {
             x = AddModule().build(ctx, x, we);
         }
         x = conv_blocks(ctx, transpose_sequence(ctx, x), "cond_encoder", 1);
-        std::vector<TensorValue> skips;
-        for (int64_t i = 0; i < config.down_layers; ++i) {
+        UNetStages stages;
+        stages.encoder = [&](size_t i, TensorValue h) {
             const auto p = "net.net.down.layers." + std::to_string(i);
-            x = residual(ctx, x, p + ".0", 1);
-            x = conv(ctx, x, p + ".1");
-            x = residual(ctx, x, p + ".2", 1);
-            skips.push_back(x);
-            auto * pooled = ggml_pool_2d(ctx.ggml, core::ensure_backend_addressable_layout(ctx, x).tensor,
+            h = residual(ctx, h, p + ".0", 1);
+            h = conv(ctx, h, p + ".1");
+            return residual(ctx, h, p + ".2", 1);
+        };
+        stages.downsample = [&](size_t, TensorValue h) {
+            auto * pooled = ggml_pool_2d(ctx.ggml, core::ensure_backend_addressable_layout(ctx, h).tensor,
                 GGML_OP_POOL_AVG, 2, 1, 2, 1, 0, 0);
-            x = core::wrap_tensor(pooled, TensorShape::from_dims({1, config.hidden_size, x.shape.dims[2] / 2}));
-        }
-        x = conv(ctx, transpose_sequence(ctx, norm(ctx, transpose_sequence(ctx, x), "net.net.down.last_norm", 1e-6f)), "net.net.down.post_net");
-        x = conv(ctx, x, "net.net.mid.pre");
-        x = transpose_sequence(ctx, conformer(ctx, transpose_sequence(ctx, x), position));
-        x = conv(ctx, x, "net.net.mid.post");
-        for (int64_t i = 0; i < config.down_layers; ++i) {
-            const std::string p = "net.net.up.";
-            x = conv(ctx, x, p + "ups." + std::to_string(i) + ".0", true);
-            x = transpose_sequence(ctx, norm(ctx, transpose_sequence(ctx, x), p + "ups." + std::to_string(i) + ".1", 1e-6f));
-            x = LeakyReluModule().build(ctx, x);
-            x = ConcatModule({1}).build(ctx, x, skips[static_cast<size_t>(config.down_layers - i - 1)]);
-            x = conv(ctx, x, p + "layers." + std::to_string(i) + ".0");
-            x = residual(ctx, x, p + "layers." + std::to_string(i) + ".1", 1);
-        }
+            return core::wrap_tensor(pooled, TensorShape::from_dims({1, config.hidden_size, h.shape.dims[2] / 2}));
+        };
+        stages.middle = [&](TensorValue h) {
+            h = norm(ctx, transpose_sequence(ctx, h), "net.net.down.last_norm", 1e-6f);
+            h = conv(ctx, transpose_sequence(ctx, h), "net.net.down.post_net");
+            h = conv(ctx, h, "net.net.mid.pre");
+            h = conformer(ctx, transpose_sequence(ctx, h), position);
+            return conv(ctx, transpose_sequence(ctx, h), "net.net.mid.post");
+        };
+        stages.upsample = [&](size_t i, TensorValue h) {
+            const auto p = "net.net.up.ups." + std::to_string(i);
+            h = conv(ctx, h, p + ".0", true);
+            h = norm(ctx, transpose_sequence(ctx, h), p + ".1", 1e-6f);
+            return LeakyReluModule().build(ctx, transpose_sequence(ctx, h));
+        };
+        stages.decoder = [&](size_t i, TensorValue h) {
+            const auto p = "net.net.up.layers." + std::to_string(i);
+            return residual(ctx, conv(ctx, h, p + ".0"), p + ".1", 1);
+        };
+        x = UNetModule({static_cast<size_t>(config.down_layers)}).build(ctx, x, stages);
         x = conv(ctx, transpose_sequence(ctx, norm(ctx, transpose_sequence(ctx, x), "net.net.up.last_norm", 1e-6f)), "net.net.up.post_net");
         return transpose_sequence(ctx, x);
     }

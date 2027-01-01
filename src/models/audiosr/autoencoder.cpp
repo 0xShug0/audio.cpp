@@ -1,4 +1,5 @@
 #include "engine/models/audiosr/autoencoder.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -36,13 +37,6 @@ constexpr int64_t kVaeDecodeBlocks = 3;
 constexpr int64_t kVaeGroups = 32;
 constexpr float kVaeNormEps = 1.0e-6F;
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 struct VaeResBlockWeights {
     modules::NormWeights norm1;
@@ -417,15 +411,8 @@ struct AudioSRAutoencoderRuntime::Impl {
                 throw std::runtime_error("AudioSR VAE encoder frames must be positive and divisible by 8");
             }
             const auto build_start = Clock::now();
-            ggml_init_params params{1024ull * 1024ull * 1024ull, nullptr, true};
-            ctx.reset(ggml_init(params));
-            ggml_init_params input_params{32ull * 1024ull * 1024ull, nullptr, true};
-            input_ctx.reset(ggml_init(input_params));
-            if (ctx == nullptr || input_ctx == nullptr) {
-                throw std::runtime_error("failed to initialize AudioSR VAE encoder graph context");
-            }
-            core::ModuleBuildContext graph_ctx{ctx.get(), "audiosr.vae.encoder", execution.backend_type()};
-            core::ModuleBuildContext input_build_ctx{input_ctx.get(), "audiosr.vae.encoder.inputs", execution.backend_type()};
+            auto & graph_ctx = graph.build_context();
+            auto & input_build_ctx = graph.persistent_build_context();
             input = core::make_tensor(input_build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, frames, assets->config.n_mels})).tensor;
             ggml_set_input(input);
             auto x = core::wrap_tensor(input, core::TensorShape::from_dims({1, 1, frames, assets->config.n_mels}), GGML_TYPE_F32);
@@ -434,38 +421,12 @@ struct AudioSRAutoencoderRuntime::Impl {
             latent_width = assets->config.n_mels / 8;
             output = core::ensure_backend_addressable_layout(graph_ctx, x).tensor;
             ggml_set_output(output);
-            graph = ggml_new_graph_custom(ctx.get(), 262144, false);
-            ggml_build_forward_expand(graph, output);
-            input_buffer = ggml_backend_alloc_ctx_tensors(input_ctx.get(), execution.backend());
-            gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-            if (input_buffer == nullptr || gallocr == nullptr ||
-                !ggml_gallocr_reserve(gallocr, graph) ||
-                !ggml_gallocr_alloc_graph(gallocr, graph)) {
-                clear();
-                throw std::runtime_error("failed to allocate AudioSR VAE encoder graph");
-            }
+            ggml_build_forward_expand(graph.graph(), output);
+            graph.allocate_persistent();
+            graph.allocate();
             engine::debug::timing_log_scalar(
                 "audiosr.vae.encoder.graph.build_ms",
                 engine::debug::elapsed_ms(build_start, Clock::now()));
-        }
-
-        ~EncoderGraph() {
-            clear();
-        }
-
-        void clear() {
-            if (graph != nullptr) {
-                core::release_backend_graph_resources(execution.backend(), graph);
-                graph = nullptr;
-            }
-            if (gallocr != nullptr) {
-                ggml_gallocr_free(gallocr);
-                gallocr = nullptr;
-            }
-            if (input_buffer != nullptr) {
-                ggml_backend_buffer_free(input_buffer);
-                input_buffer = nullptr;
-            }
         }
 
         AudioSRLatent run(const std::vector<float> & mel, uint32_t seed) {
@@ -480,14 +441,10 @@ struct AudioSRAutoencoderRuntime::Impl {
                 engine::debug::elapsed_ms(start, Clock::now()));
             core::set_backend_threads(execution.backend(), execution.config().threads);
             start = Clock::now();
-            const ggml_status status = core::compute_backend_graph(execution.backend(), graph);
-            ggml_backend_synchronize(execution.backend());
+            graph.compute();
             engine::debug::timing_log_scalar(
                 "audiosr.vae.encoder.graph.compute_ms",
                 engine::debug::elapsed_ms(start, Clock::now()));
-            if (status != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("AudioSR VAE encoder graph compute failed");
-            }
             std::vector<float> moments;
             core::read_tensor_float_into(output, moments);
             AudioSRLatent latent;
@@ -503,13 +460,9 @@ struct AudioSRAutoencoderRuntime::Impl {
         int64_t frames = 0;
         int64_t latent_height = 0;
         int64_t latent_width = 0;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx;
+        core::PreparedGraph graph{execution, {"audiosr.vae.encoder", 64ull << 20, 65536, ggml_tensor_overhead()}};
         ggml_tensor * input = nullptr;
         ggml_tensor * output = nullptr;
-        ggml_cgraph * graph = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_backend_buffer_t input_buffer = nullptr;
     };
 
     struct DecoderGraph {
@@ -530,53 +483,20 @@ struct AudioSRAutoencoderRuntime::Impl {
                 throw std::runtime_error("AudioSR VAE decoder graph requires positive latent shape");
             }
             const auto build_start = Clock::now();
-            ggml_init_params params{1024ull * 1024ull * 1024ull, nullptr, true};
-            ctx.reset(ggml_init(params));
-            ggml_init_params input_params{32ull * 1024ull * 1024ull, nullptr, true};
-            input_ctx.reset(ggml_init(input_params));
-            if (ctx == nullptr || input_ctx == nullptr) {
-                throw std::runtime_error("failed to initialize AudioSR VAE decoder graph context");
-            }
-            core::ModuleBuildContext graph_ctx{ctx.get(), "audiosr.vae.decoder", execution.backend_type()};
-            core::ModuleBuildContext input_build_ctx{input_ctx.get(), "audiosr.vae.decoder.inputs", execution.backend_type()};
+            auto & graph_ctx = graph.build_context();
+            auto & input_build_ctx = graph.persistent_build_context();
             input = core::make_tensor(input_build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width})).tensor;
             ggml_set_input(input);
             auto x = core::wrap_tensor(input, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width}), GGML_TYPE_F32);
             x = build_decoder_graph(graph_ctx, x, assets->config, weights);
             output = core::ensure_backend_addressable_layout(graph_ctx, x).tensor;
             ggml_set_output(output);
-            graph = ggml_new_graph_custom(ctx.get(), 262144, false);
-            ggml_build_forward_expand(graph, output);
-            input_buffer = ggml_backend_alloc_ctx_tensors(input_ctx.get(), execution.backend());
-            gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-            if (input_buffer == nullptr || gallocr == nullptr ||
-                !ggml_gallocr_reserve(gallocr, graph) ||
-                !ggml_gallocr_alloc_graph(gallocr, graph)) {
-                clear();
-                throw std::runtime_error("failed to allocate AudioSR VAE decoder graph");
-            }
+            ggml_build_forward_expand(graph.graph(), output);
+            graph.allocate_persistent();
+            graph.allocate();
             engine::debug::timing_log_scalar(
                 "audiosr.vae.decoder.graph.build_ms",
                 engine::debug::elapsed_ms(build_start, Clock::now()));
-        }
-
-        ~DecoderGraph() {
-            clear();
-        }
-
-        void clear() {
-            if (graph != nullptr) {
-                core::release_backend_graph_resources(execution.backend(), graph);
-                graph = nullptr;
-            }
-            if (gallocr != nullptr) {
-                ggml_gallocr_free(gallocr);
-                gallocr = nullptr;
-            }
-            if (input_buffer != nullptr) {
-                ggml_backend_buffer_free(input_buffer);
-                input_buffer = nullptr;
-            }
         }
 
         std::vector<float> run(const AudioSRLatent & latent) {
@@ -597,14 +517,10 @@ struct AudioSRAutoencoderRuntime::Impl {
                 engine::debug::elapsed_ms(start, Clock::now()));
             core::set_backend_threads(execution.backend(), execution.config().threads);
             start = Clock::now();
-            const ggml_status status = core::compute_backend_graph(execution.backend(), graph);
-            ggml_backend_synchronize(execution.backend());
+            graph.compute();
             engine::debug::timing_log_scalar(
                 "audiosr.vae.decoder.graph.compute_ms",
                 engine::debug::elapsed_ms(start, Clock::now()));
-            if (status != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("AudioSR VAE decoder graph compute failed");
-            }
             std::vector<float> mel_btcf;
             core::read_tensor_float_into(output, mel_btcf);
             const int64_t frames = height * 8;
@@ -626,13 +542,9 @@ struct AudioSRAutoencoderRuntime::Impl {
         std::shared_ptr<const AudioSRAssets> assets;
         int64_t height = 0;
         int64_t width = 0;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx;
+        core::PreparedGraph graph{execution, {"audiosr.vae.decoder", 64ull << 20, 65536, ggml_tensor_overhead()}};
         ggml_tensor * input = nullptr;
         ggml_tensor * output = nullptr;
-        ggml_cgraph * graph = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_backend_buffer_t input_buffer = nullptr;
     };
 
     std::shared_ptr<const AudioSRAssets> assets;

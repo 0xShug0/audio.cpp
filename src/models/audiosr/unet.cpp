@@ -3,7 +3,9 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/modules/unet.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
@@ -30,7 +32,6 @@ namespace {
 namespace binding = engine::modules::binding;
 namespace core = engine::core;
 namespace modules = engine::modules;
-using Clock = std::chrono::steady_clock;
 
 constexpr int64_t kUnetInputBlocks = 12;
 constexpr int64_t kUnetOutputBlocks = 12;
@@ -45,22 +46,6 @@ constexpr size_t kDefaultWeightStoreBytes = 1024ull * 1024ull * 1024ull;
 constexpr size_t kDefaultWeightStoreBytes = 4096ull * 1024ull * 1024ull;
 #endif
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
-
-struct ResBlockWeights {
-    modules::NormWeights in_norm;
-    modules::Conv2dWeights in_conv;
-    modules::LinearWeights emb;
-    modules::NormWeights out_norm;
-    modules::Conv2dWeights out_conv;
-    std::optional<modules::Conv2dWeights> skip;
-};
 
 struct CrossAttentionWeights {
     modules::LinearWeights q;
@@ -87,7 +72,7 @@ struct SpatialTransformerWeights {
 };
 
 struct UnetBlockWeights {
-    ResBlockWeights res;
+    modules::UNetResBlock2dWeights res;
     std::vector<SpatialTransformerWeights> transformers;
     std::optional<modules::Conv2dWeights> sample_conv;
     int64_t in_channels = 0;
@@ -116,17 +101,17 @@ struct BlockSpec {
     bool downsample_only = false;
 };
 
-ResBlockWeights load_resblock(
+modules::UNetResBlock2dWeights load_resblock(
     core::BackendWeightStore & store,
     const engine::assets::TensorSource & source,
     const std::string & prefix,
     engine::assets::TensorStorageType type,
     int64_t in_channels,
     int64_t out_channels) {
-    ResBlockWeights out;
+    modules::UNetResBlock2dWeights out;
     out.in_norm = binding::norm_from_source(store, source, prefix + ".in_layers.0", in_channels);
     out.in_conv = binding::conv2d_from_source(store, source, prefix + ".in_layers.2", type, out_channels, in_channels, 3, 3, true);
-    out.emb = binding::linear_from_source(store, source, prefix + ".emb_layers.1", type, out_channels, kTimeHiddenDim, true);
+    out.projection = binding::linear_from_source(store, source, prefix + ".emb_layers.1", type, out_channels, kTimeHiddenDim, true);
     out.out_norm = binding::norm_from_source(store, source, prefix + ".out_layers.0", out_channels);
     out.out_conv = binding::conv2d_from_source(store, source, prefix + ".out_layers.3", type, out_channels, out_channels, 3, 3, true);
     if (in_channels != out_channels) {
@@ -402,37 +387,13 @@ core::TensorValue spatial_transformer(
     return modules::AddModule().build(ctx, input, x);
 }
 
-core::TensorValue resblock(
-    core::ModuleBuildContext & ctx,
-    const core::TensorValue & input,
-    const core::TensorValue & embedding,
-    const ResBlockWeights & weights,
-    int64_t in_channels,
-    int64_t out_channels) {
-    auto h = modules::GroupNormModule({in_channels, kUnetGroups, kUnetNormEps, true, true}).build(ctx, input, weights.in_norm);
-    h = modules::SiluModule().build(ctx, h);
-    h = modules::Conv2dModule({in_channels, out_channels, 3, 3, 1, 1, 1, 1, 1, 1, true}).build(ctx, h, weights.in_conv);
-    auto emb = modules::SiluModule().build(ctx, embedding);
-    emb = modules::LinearModule({kTimeHiddenDim, out_channels, true}).build(ctx, emb, weights.emb);
-    emb = modules::ReshapeModule({core::TensorShape::from_dims({1, out_channels, 1, 1})}).build(ctx, emb);
-    emb = modules::RepeatModule({h.shape}).build(ctx, emb);
-    h = modules::AddModule().build(ctx, h, emb);
-    h = modules::GroupNormModule({out_channels, kUnetGroups, kUnetNormEps, true, true}).build(ctx, h, weights.out_norm);
-    h = modules::SiluModule().build(ctx, h);
-    h = modules::Conv2dModule({out_channels, out_channels, 3, 3, 1, 1, 1, 1, 1, 1, true}).build(ctx, h, weights.out_conv);
-    auto residual = input;
-    if (weights.skip.has_value()) {
-        residual = modules::Conv2dModule({in_channels, out_channels, 1, 1, 1, 1, 0, 0, 1, 1, true}).build(ctx, input, *weights.skip);
-    }
-    return modules::AddModule().build(ctx, residual, h);
-}
-
 core::TensorValue run_block(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
     const core::TensorValue & embedding,
     const UnetBlockWeights & weights) {
-    auto x = resblock(ctx, input, embedding, weights.res, weights.in_channels, weights.out_channels);
+    auto x = modules::UNetResBlock2dModule({kUnetGroups, kUnetNormEps, modules::UNetConditioning::AddBeforeNorm})
+        .build(ctx, input, embedding, weights.res);
     for (const auto & transformer : weights.transformers) {
         x = spatial_transformer(ctx, x, transformer, weights.out_channels);
     }
@@ -455,7 +416,6 @@ core::TensorValue run_downsample_block(
     if (!weights.is_downsample) {
         return run_block(ctx, input, embedding, weights);
     }
-    (void)embedding;
     return modules::Conv2dModule({weights.in_channels, weights.out_channels, 3, 3, 2, 2, 1, 1, 1, 1, true})
         .build(ctx, input, *weights.sample_conv);
 }
@@ -470,35 +430,29 @@ core::TensorValue build_unet(
     auto emb = modules::LinearModule({kTimeEmbeddingDim, kTimeHiddenDim, true}).build(ctx, timestep_embedding, weights.time0);
     emb = modules::SiluModule().build(ctx, emb);
     emb = modules::LinearModule({kTimeHiddenDim, kTimeHiddenDim, true}).build(ctx, emb, weights.time2);
+    emb = modules::SiluModule().build(ctx, emb);
     auto condition_scaled = core::wrap_tensor(
         ggml_scale(ctx.ggml, condition.tensor, condition_scale),
         condition.shape,
         condition.type);
     auto x = modules::ConcatModule({1}).build(ctx, noisy, condition_scaled);
     x = modules::Conv2dModule({32, 128, 3, 3, 1, 1, 1, 1, 1, 1, true}).build(ctx, x, weights.input_conv);
-    std::vector<core::TensorValue> skips;
-    skips.reserve(kUnetInputBlocks);
-    skips.push_back(x);
-    for (int64_t index = 1; index < kUnetInputBlocks; ++index) {
-        const auto & block = weights.input_blocks[index - 1];
-        x = block.is_downsample
-            ? run_downsample_block(ctx, x, emb, block)
-            : run_block(ctx, x, emb, block);
-        skips.push_back(x);
-    }
-    x = run_block(ctx, x, emb, weights.middle_blocks[0]);
-    x = spatial_transformer(ctx, x, weights.middle_blocks[1].transformers[0], 640);
-    x = spatial_transformer(ctx, x, weights.middle_blocks[2].transformers[0], 640);
-    x = run_block(ctx, x, emb, weights.middle_blocks[3]);
-    for (int64_t index = 0; index < kUnetOutputBlocks; ++index) {
-        if (skips.empty()) {
-            throw std::runtime_error("AudioSR UNet skip stack underflow");
-        }
-        auto skip = skips.back();
-        skips.pop_back();
-        x = modules::ConcatModule({1}).build(ctx, x, skip);
-        x = run_block(ctx, x, emb, weights.output_blocks[index]);
-    }
+    static_assert(kUnetInputBlocks == kUnetOutputBlocks);
+    modules::UNetStages stages;
+    stages.encoder = [&](size_t i, core::TensorValue h) {
+        if (i == 0) return h;
+        return run_downsample_block(ctx, h, emb, weights.input_blocks[i - 1]);
+    };
+    stages.middle = [&](core::TensorValue h) {
+        h = run_block(ctx, h, emb, weights.middle_blocks[0]);
+        h = spatial_transformer(ctx, h, weights.middle_blocks[1].transformers[0], 640);
+        h = spatial_transformer(ctx, h, weights.middle_blocks[2].transformers[0], 640);
+        return run_block(ctx, h, emb, weights.middle_blocks[3]);
+    };
+    stages.decoder = [&](size_t i, core::TensorValue h) {
+        return run_block(ctx, h, emb, weights.output_blocks[i]);
+    };
+    x = modules::UNetModule({kUnetInputBlocks}).build(ctx, x, stages);
     x = modules::GroupNormModule({128, kUnetGroups, kUnetNormEps, true, true}).build(ctx, x, weights.out_norm);
     x = modules::SiluModule().build(ctx, x);
     x = modules::Conv2dModule({128, 16, 3, 3, 1, 1, 1, 1, 1, 1, true}).build(ctx, x, weights.out_conv);
@@ -513,134 +467,44 @@ struct AudioSRUnetRuntime::Impl {
         core::ExecutionContext & execution,
         engine::assets::TensorStorageType weight_type)
         : assets(std::move(assets)),
-          execution(&execution) {
+          execution(execution) {
         if (this->assets == nullptr) {
             throw std::runtime_error("AudioSR UNet requires assets");
         }
         weights = load_weights(*this->assets, execution.backend(), execution.backend_type(), weight_type);
     }
 
-    struct Graph {
-        Graph(
-            core::ExecutionContext & execution,
-            std::shared_ptr<const AudioSRAssets> assets_in,
-            const UnetWeights & weights,
-            int64_t height,
-            int64_t width)
-            : execution(execution),
-              assets(std::move(assets_in)),
-              height(height),
-              width(width) {
-            if (this->assets == nullptr) {
-                throw std::runtime_error("AudioSR UNet graph requires assets");
-            }
-            const auto build_start = Clock::now();
-            ggml_init_params params{2048ull * 1024ull * 1024ull, nullptr, true};
-            ctx.reset(ggml_init(params));
-            ggml_init_params input_params{32ull * 1024ull * 1024ull, nullptr, true};
-            input_ctx.reset(ggml_init(input_params));
-            if (ctx == nullptr || input_ctx == nullptr) {
-                throw std::runtime_error("failed to initialize AudioSR UNet graph context");
-            }
-            core::ModuleBuildContext graph_ctx{ctx.get(), "audiosr.unet", execution.backend_type()};
-            core::ModuleBuildContext input_build_ctx{input_ctx.get(), "audiosr.unet.inputs", execution.backend_type()};
-            noisy = core::make_tensor(input_build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width})).tensor;
-            cond = core::make_tensor(input_build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width})).tensor;
-            time = core::make_tensor(input_build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kTimeEmbeddingDim})).tensor;
-            ggml_set_input(noisy);
-            ggml_set_input(cond);
-            ggml_set_input(time);
-            auto noisy_value = core::wrap_tensor(noisy, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width}), GGML_TYPE_F32);
-            auto cond_value = core::wrap_tensor(cond, core::TensorShape::from_dims({1, assets->config.latent_channels, height, width}), GGML_TYPE_F32);
-            auto time_value = core::wrap_tensor(time, core::TensorShape::from_dims({1, kTimeEmbeddingDim}), GGML_TYPE_F32);
-            auto x = build_unet(graph_ctx, noisy_value, cond_value, time_value, weights, assets->config.vae_scale_factor);
-            output = core::ensure_backend_addressable_layout(graph_ctx, x).tensor;
-            ggml_set_output(output);
-            graph = ggml_new_graph_custom(ctx.get(), 262144, false);
-            ggml_build_forward_expand(graph, output);
-            input_buffer = ggml_backend_alloc_ctx_tensors(input_ctx.get(), execution.backend());
-            gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-            if (input_buffer == nullptr || gallocr == nullptr ||
-                !ggml_gallocr_reserve(gallocr, graph) ||
-                !ggml_gallocr_alloc_graph(gallocr, graph)) {
-                clear();
-                throw std::runtime_error("failed to allocate AudioSR UNet graph");
-            }
-            engine::debug::timing_log_scalar(
-                "audiosr.unet.graph.build_ms",
-                engine::debug::elapsed_ms(build_start, Clock::now()));
-        }
-
-        ~Graph() {
-            clear();
-        }
-
-        void clear() {
-            if (graph != nullptr) {
-                core::release_backend_graph_resources(execution.backend(), graph);
-                graph = nullptr;
-            }
-            if (gallocr != nullptr) {
-                ggml_gallocr_free(gallocr);
-                gallocr = nullptr;
-            }
-            if (input_buffer != nullptr) {
-                ggml_backend_buffer_free(input_buffer);
-                input_buffer = nullptr;
-            }
-        }
-
-        std::vector<float> run(const AudioSRLatent & latent, int64_t timestep, const AudioSRLatent & condition) {
-            const int64_t count = latent.channels * latent.height * latent.width;
-            if (latent.channels != assets->config.latent_channels ||
-                latent.height != height ||
-                latent.width != width ||
-                condition.channels != latent.channels ||
-                condition.height != height ||
-                condition.width != width ||
-                static_cast<int64_t>(latent.values.size()) != count ||
-                static_cast<int64_t>(condition.values.size()) != count) {
-                throw std::runtime_error("AudioSR UNet input shape mismatch");
-            }
-            auto time_values = timestep_embedding(timestep);
-            ggml_backend_tensor_set(noisy, latent.values.data(), 0, latent.values.size() * sizeof(float));
-            ggml_backend_tensor_set(cond, condition.values.data(), 0, condition.values.size() * sizeof(float));
-            ggml_backend_tensor_set(time, time_values.data(), 0, time_values.size() * sizeof(float));
-            core::set_backend_threads(execution.backend(), execution.config().threads);
-            const auto start = Clock::now();
-            const ggml_status status = core::compute_backend_graph(execution.backend(), graph);
-            ggml_backend_synchronize(execution.backend());
-            engine::debug::timing_log_scalar(
-                "audiosr.unet.graph.compute_ms",
-                engine::debug::elapsed_ms(start, Clock::now()));
-            if (status != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("AudioSR UNet graph compute failed");
-            }
-            std::vector<float> out;
-            core::read_tensor_float_into(output, out);
-            return out;
-        }
-
-        core::ExecutionContext & execution;
-        std::shared_ptr<const AudioSRAssets> assets;
-        int64_t height = 0;
-        int64_t width = 0;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
-        std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx;
-        ggml_tensor * noisy = nullptr;
-        ggml_tensor * cond = nullptr;
-        ggml_tensor * time = nullptr;
-        ggml_tensor * output = nullptr;
-        ggml_cgraph * graph = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_backend_buffer_t input_buffer = nullptr;
-    };
-
     std::shared_ptr<const AudioSRAssets> assets;
-    core::ExecutionContext * execution = nullptr;
+    core::ExecutionContext & execution;
     UnetWeights weights;
-    std::unique_ptr<Graph> graph;
+    std::unique_ptr<core::PreparedGraph> graph;
+    core::TensorValue noisy, condition, time, output;
+
+    void ensure_graph(const core::TensorShape & shape);
 };
+
+void AudioSRUnetRuntime::Impl::ensure_graph(const core::TensorShape & shape) {
+    if (graph && noisy.shape.dims == shape.dims) return;
+    graph.reset();
+    const auto start = std::chrono::steady_clock::now();
+    auto next = std::make_unique<core::PreparedGraph>(execution, core::PreparedGraphConfig{"audiosr.unet", 64ull << 20, 65536});
+    auto & ctx = next->build_context();
+    noisy = core::make_tensor(ctx, GGML_TYPE_F32, shape);
+    condition = core::make_tensor(ctx, GGML_TYPE_F32, shape);
+    time = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kTimeEmbeddingDim}));
+    ggml_set_input(noisy.tensor);
+    ggml_set_input(condition.tensor);
+    ggml_set_input(time.tensor);
+    output = build_unet(ctx, noisy, condition, time, weights, assets->config.vae_scale_factor);
+    output = core::ensure_backend_addressable_layout(ctx, output);
+    core::validate_shape(output, shape, "audiosr.unet prediction");
+    if (output.type != GGML_TYPE_F32) throw std::runtime_error("audiosr.unet prediction requires F32 output");
+    ggml_set_output(output.tensor);
+    ggml_build_forward_expand(next->graph(), output.tensor);
+    next->allocate();
+    graph = std::move(next);
+    debug::timing_log_scalar("audiosr.unet.graph.build_ms", debug::elapsed_ms(start));
+}
 
 AudioSRUnetRuntime::AudioSRUnetRuntime(
     std::shared_ptr<const AudioSRAssets> assets,
@@ -654,21 +518,24 @@ std::vector<float> AudioSRUnetRuntime::predict_v(
     const AudioSRLatent & noisy,
     int64_t timestep,
     const AudioSRLatent & condition) {
-    if (impl_->execution == nullptr) {
-        throw std::runtime_error("AudioSR UNet execution context is missing");
+    const auto & config = impl_->assets->config;
+    const auto shape = core::TensorShape::from_dims({1, config.latent_channels, noisy.height, noisy.width});
+    if (noisy.channels != config.latent_channels || condition.channels != noisy.channels ||
+        condition.height != noisy.height || condition.width != noisy.width ||
+        static_cast<int64_t>(noisy.values.size()) != shape.num_elements() ||
+        condition.values.size() != noisy.values.size()) {
+        throw std::runtime_error("AudioSR UNet input shape mismatch");
     }
-    if (impl_->graph == nullptr ||
-        impl_->graph->height != noisy.height ||
-        impl_->graph->width != noisy.width) {
-        impl_->graph.reset();
-        impl_->graph = std::make_unique<Impl::Graph>(
-            *impl_->execution,
-            impl_->assets,
-            impl_->weights,
-            noisy.height,
-            noisy.width);
-    }
-    return impl_->graph->run(noisy, timestep, condition);
+    impl_->ensure_graph(shape);
+    const auto time = timestep_embedding(timestep);
+    core::set_backend_threads(impl_->execution.backend(), impl_->execution.config().threads);
+    core::write_tensor_f32(impl_->noisy, noisy.values);
+    core::write_tensor_f32(impl_->condition, condition.values);
+    core::write_tensor_f32(impl_->time, time);
+    const auto start = std::chrono::steady_clock::now();
+    impl_->graph->compute();
+    debug::timing_log_scalar("audiosr.unet.graph.compute_ms", debug::elapsed_ms(start));
+    return core::read_tensor_f32(impl_->output.tensor);
 }
 
 void AudioSRUnetRuntime::release_runtime_graphs() {

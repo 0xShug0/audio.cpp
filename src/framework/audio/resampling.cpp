@@ -597,6 +597,10 @@ TorchaudioSincHannResampleOptions torchaudio_sinc_hann_float32_options() {
     return options;
 }
 
+// Keep the scalar accumulation loop within a 32-byte fetch block on x86.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+__attribute__((optimize("align-loops=32")))
+#endif
 std::vector<float> resample_mono_torchaudio_sinc_hann(
     const std::vector<float> & mono_samples,
     int source_sample_rate_hz,

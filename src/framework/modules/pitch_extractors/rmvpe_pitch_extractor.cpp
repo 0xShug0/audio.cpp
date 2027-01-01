@@ -3,6 +3,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/unet.h"
 #ifdef ENGINE_HAS_CUDA_RMVPE
 #include "rmvpe_cuda_runtime.h"
 #endif
@@ -318,44 +319,30 @@ TensorValue build_rmvpe_feature_graph(
     x = engine::core::reshape_tensor(ctx, contiguous(ctx, x), TensorShape::from_dims({1, 1, x.shape.dims[1], x.shape.dims[2]}));
     x = batch_norm2d(ctx, x, weights, "unet.encoder.bn");
 
-    std::vector<TensorValue> skips;
-    skips.reserve(5);
-    int64_t channels = 1;
-    int64_t out_channels = 16;
-    for (int layer = 0; layer < 5; ++layer) {
-        const std::string base = "unet.encoder.layers." + std::to_string(layer);
-        for (int block = 0; block < 4; ++block) {
-            x = conv_block_res(ctx, x, weights, base + ".conv." + std::to_string(block), channels, out_channels);
-            channels = out_channels;
+    const auto stack = [&](TensorValue h, const std::string & prefix, int64_t channels) {
+        for (int i = 0; i < 4; ++i) {
+            h = conv_block_res(ctx, h, weights, prefix + std::to_string(i), h.shape.dims[1], channels);
         }
-        skips.push_back(x);
-        x = avg_pool2d_2x2(ctx, x);
-        out_channels *= 2;
-    }
-
-    channels = 256;
-    for (int layer = 0; layer < 4; ++layer) {
-        const std::string base = "unet.intermediate.layers." + std::to_string(layer);
-        for (int block = 0; block < 4; ++block) {
-            x = conv_block_res(ctx, x, weights, base + ".conv." + std::to_string(block), channels, 512);
-            channels = 512;
+        return h;
+    };
+    UNetStages stages;
+    stages.encoder = [&](size_t i, TensorValue h) {
+        return stack(h, "unet.encoder.layers." + std::to_string(i) + ".conv.", 16 << i);
+    };
+    stages.downsample = [&](size_t, TensorValue h) { return avg_pool2d_2x2(ctx, h); };
+    stages.middle = [&](TensorValue h) {
+        for (int i = 0; i < 4; ++i) {
+            h = stack(h, "unet.intermediate.layers." + std::to_string(i) + ".conv.", 512);
         }
-    }
-
-    channels = 512;
-    for (int layer = 0; layer < 5; ++layer) {
-        const int64_t dec_out = channels / 2;
-        const std::string base = "unet.decoder.layers." + std::to_string(layer);
-        x = decoder_upsample(ctx, x, weights, base, dec_out);
-        auto skip = skips.back();
-        skips.pop_back();
-        x = engine::modules::ConcatModule({1}).build(ctx, x, skip);
-        channels = dec_out * 2;
-        for (int block = 0; block < 4; ++block) {
-            x = conv_block_res(ctx, x, weights, base + ".conv2." + std::to_string(block), channels, dec_out);
-            channels = dec_out;
-        }
-    }
+        return h;
+    };
+    stages.upsample = [&](size_t i, TensorValue h) {
+        return decoder_upsample(ctx, h, weights, "unet.decoder.layers." + std::to_string(i), h.shape.dims[1] / 2);
+    };
+    stages.decoder = [&](size_t i, TensorValue h) {
+        return stack(h, "unet.decoder.layers." + std::to_string(i) + ".conv2.", 256 >> i);
+    };
+    x = UNetModule({5}).build(ctx, x, stages);
 
     x = engine::modules::Conv2dModule({16, 3, 3, 3, 1, 1, 1, 1, 1, 1, true})
             .build(ctx, x, conv2d_weights(weights, "cnn", true));
@@ -642,20 +629,8 @@ private:
 #endif
 
 struct RmvpePitchExtractorComponent::State {
-    ~State() {
-        release_feature_graph();
-        release_forward_graph();
-        release_reverse_graph();
-        release_head_graph();
-    }
-
     struct FeatureGraph {
-#ifdef ENGINE_HAS_CUDA_RMVPE
-        std::unique_ptr<engine::core::PreparedGraph> native;
-#endif
-        ggml_context * ctx = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_cgraph * graph = nullptr;
+        std::unique_ptr<core::PreparedGraph> prepared;
         TensorValue input;
         ggml_tensor * output = nullptr;
         int64_t frames = 0;
@@ -666,9 +641,7 @@ struct RmvpePitchExtractorComponent::State {
         std::unique_ptr<engine::core::PreparedGraph> native_projection;
         std::unique_ptr<detail::RmvpeCudaGru> native;
 #endif
-        ggml_context * ctx = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_cgraph * graph = nullptr;
+        std::unique_ptr<core::PreparedGraph> prepared;
         TensorValue input;
         TensorValue keep;
         TensorValue hidden;
@@ -677,100 +650,29 @@ struct RmvpePitchExtractorComponent::State {
     };
 
     struct HeadGraph {
-        ggml_context * ctx = nullptr;
-        ggml_gallocr_t gallocr = nullptr;
-        ggml_cgraph * graph = nullptr;
+        std::unique_ptr<core::PreparedGraph> prepared;
         TensorValue forward;
         TensorValue reverse;
         ggml_tensor * output = nullptr;
     };
 
-    static void release_feature_graph(FeatureGraph & graph) {
-#ifdef ENGINE_HAS_CUDA_RMVPE
-        graph.native.reset();
-#endif
-        if (graph.gallocr != nullptr) {
-            ggml_gallocr_free(graph.gallocr);
-            graph.gallocr = nullptr;
-        }
-        if (graph.ctx != nullptr) {
-            ggml_free(graph.ctx);
-            graph.ctx = nullptr;
-        }
-        graph.graph = nullptr;
-        graph.input = {};
-        graph.output = nullptr;
-        graph.frames = 0;
-    }
-
-    static void release_gru_graph(GruGraph & graph) {
-#ifdef ENGINE_HAS_CUDA_RMVPE
-        graph.native.reset();
-        graph.native_projection.reset();
-#endif
-        if (graph.gallocr != nullptr) {
-            ggml_gallocr_free(graph.gallocr);
-            graph.gallocr = nullptr;
-        }
-        if (graph.ctx != nullptr) {
-            ggml_free(graph.ctx);
-            graph.ctx = nullptr;
-        }
-        graph.graph = nullptr;
-        graph.input = {};
-        graph.keep = {};
-        graph.hidden = {};
-        graph.sequence = nullptr;
-        graph.final_hidden = nullptr;
-    }
-
-    static void release_head_graph(HeadGraph & graph) {
-        if (graph.gallocr != nullptr) {
-            ggml_gallocr_free(graph.gallocr);
-            graph.gallocr = nullptr;
-        }
-        if (graph.ctx != nullptr) {
-            ggml_free(graph.ctx);
-            graph.ctx = nullptr;
-        }
-        graph.graph = nullptr;
-        graph.forward = {};
-        graph.reverse = {};
-        graph.output = nullptr;
-    }
-
-    void release_feature_graph() {
-        release_feature_graph(feature);
-    }
-
-    void release_forward_graph() {
-        release_gru_graph(forward);
-    }
-
-    void release_reverse_graph() {
-        release_gru_graph(reverse);
-    }
-
-    void release_head_graph() {
-        release_head_graph(head);
-    }
-
     void ensure_feature_graph(const RmvpePitchExtractorWeights & weights, int64_t frames) {
         if (frames <= 0 || frames % 32 != 0) {
             throw std::runtime_error("RMVPE feature graph requires positive 32-aligned frame count");
         }
+        if (feature.prepared && feature.frames == frames) return;
+        feature = {};
+        const auto label = config.trace_prefix + (config.cuda_native ? ".native_feature" : ".feature");
+        auto owner = std::make_unique<core::PreparedGraph>(*weights.execution_context,
+            core::PreparedGraphConfig{label, 16ull << 20, 16384});
+        auto & ctx = owner->build_context();
+        auto input = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1, kRmvpeMelBins, frames}));
+        ggml_set_input(input.tensor);
+        auto output = build_rmvpe_feature_graph(ctx, input, weights);
+        ggml_set_output(output.tensor);
+        ggml_build_forward_expand(owner->graph(), output.tensor);
 #ifdef ENGINE_HAS_CUDA_RMVPE
         if (config.cuda_native) {
-            if (feature.native && feature.frames == frames) return;
-            release_feature_graph();
-            auto owner = std::make_unique<engine::core::PreparedGraph>(*weights.execution_context,
-                engine::core::PreparedGraphConfig{config.trace_prefix + ".native_feature", 16ull<<20, 16384});
-            auto & ctx = owner->build_context();
-            auto input = engine::core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1,kRmvpeMelBins,frames}));
-            ggml_set_input(input.tensor);
-            auto output = build_rmvpe_feature_graph(ctx, input, weights);
-            ggml_set_output(output.tensor);
-            ggml_build_forward_expand(owner->graph(), output.tensor);
             for (int i=0;i<ggml_graph_n_nodes(owner->graph());++i) {
                 auto * node=ggml_graph_node(owner->graph(),i);
                 if (node->op==GGML_OP_CONV_TRANSPOSE_2D)
@@ -785,47 +687,10 @@ struct RmvpePitchExtractorComponent::State {
                         ggml_im2col_2d_set_lowering(node, GGML_IM2COL_2D_LOWERING_CUDA_N_K3_PAD1_X8);
                 }
             }
-            owner->allocate();
-            feature.input=input; feature.output=output.tensor; feature.frames=frames;
-            feature.graph=owner->graph(); feature.native=std::move(owner);
-            return;
         }
 #endif
-        if (feature.ctx != nullptr && feature.frames == frames) {
-            return;
-        }
-        release_feature_graph();
-        if (weights.execution_context == nullptr) {
-            throw std::runtime_error("RMVPE requires execution context");
-        }
-        ggml_init_params params{512ull * 1024ull * 1024ull, nullptr, true};
-        feature.ctx = ggml_init(params);
-        if (feature.ctx == nullptr) {
-            throw std::runtime_error("failed to initialize RMVPE feature graph context");
-        }
-        const std::string graph_name = config.trace_prefix + ".feature";
-        engine::core::ModuleBuildContext build_ctx{
-            feature.ctx,
-            graph_name.c_str(),
-            weights.execution_context->backend_type()};
-        feature.input = engine::core::make_tensor(
-            build_ctx,
-            GGML_TYPE_F32,
-            TensorShape::from_dims({1, kRmvpeMelBins, frames}));
-        ggml_set_input(feature.input.tensor);
-        const auto result = build_rmvpe_feature_graph(build_ctx, feature.input, weights);
-        feature.output = result.tensor;
-        ggml_set_output(feature.output);
-        feature.graph = ggml_new_graph_custom(feature.ctx, 16384, false);
-        ggml_build_forward_expand(feature.graph, feature.output);
-        feature.gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights.execution_context->backend()));
-        if (feature.gallocr == nullptr ||
-            !ggml_gallocr_reserve(feature.gallocr, feature.graph) ||
-            !ggml_gallocr_alloc_graph(feature.gallocr, feature.graph)) {
-            release_feature_graph();
-            throw std::runtime_error("failed to allocate RMVPE feature graph tensors");
-        }
-        feature.frames = frames;
+        owner->allocate();
+        feature = {std::move(owner), input, output.tensor, frames};
     }
 
     void ensure_gru_graph(const RmvpePitchExtractorWeights & weights, GruGraph & target, const std::string & suffix, bool reverse_graph) {
@@ -867,22 +732,16 @@ struct RmvpePitchExtractorComponent::State {
             return;
         }
 #endif
-        if (target.ctx != nullptr) {
+        if (target.prepared) {
             return;
         }
         if (weights.execution_context == nullptr) {
             throw std::runtime_error("RMVPE requires execution context");
         }
-        ggml_init_params params{128ull * 1024ull * 1024ull, nullptr, true};
-        target.ctx = ggml_init(params);
-        if (target.ctx == nullptr) {
-            throw std::runtime_error("failed to initialize RMVPE GRU graph context");
-        }
         const std::string graph_name = config.trace_prefix + (reverse_graph ? ".gru_reverse" : ".gru_forward");
-        engine::core::ModuleBuildContext build_ctx{
-            target.ctx,
-            graph_name.c_str(),
-            weights.execution_context->backend_type()};
+        auto owner = std::make_unique<core::PreparedGraph>(*weights.execution_context,
+            core::PreparedGraphConfig{graph_name, 128ull << 20, 40960});
+        auto & build_ctx = owner->build_context();
         target.input = engine::core::make_tensor(
             build_ctx,
             GGML_TYPE_F32,
@@ -910,24 +769,10 @@ struct RmvpePitchExtractorComponent::State {
         target.final_hidden = result.final_hidden.tensor;
         ggml_set_output(target.sequence);
         ggml_set_output(target.final_hidden);
-        target.graph = ggml_new_graph_custom(target.ctx, 40960, false);
-        ggml_build_forward_expand(target.graph, target.sequence);
-        ggml_build_forward_expand(target.graph, target.final_hidden);
-        target.gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights.execution_context->backend()));
-        if (target.gallocr == nullptr ||
-            !ggml_gallocr_reserve(target.gallocr, target.graph) ||
-            !ggml_gallocr_alloc_graph(target.gallocr, target.graph)) {
-            release_gru_graph(target);
-            throw std::runtime_error("failed to allocate RMVPE GRU graph tensors");
-        }
-    }
-
-    void compute_feature() {
-#ifdef ENGINE_HAS_CUDA_RMVPE
-        if (feature.native) { feature.native->compute(); return; }
-#endif
-        if (engine::core::compute_backend_graph(weights.execution_context->backend(), feature.graph) != GGML_STATUS_SUCCESS)
-            throw std::runtime_error("ggml_backend_graph_compute failed for RMVPE feature graph");
+        ggml_build_forward_expand(owner->graph(), target.sequence);
+        ggml_build_forward_expand(owner->graph(), target.final_hidden);
+        owner->allocate();
+        target.prepared = std::move(owner);
     }
 
     void compute_gru(GruGraph & graph) {
@@ -938,27 +783,20 @@ struct RmvpePitchExtractorComponent::State {
             return;
         }
 #endif
-        if (engine::core::compute_backend_graph(weights.execution_context->backend(), graph.graph) != GGML_STATUS_SUCCESS)
-            throw std::runtime_error("ggml_backend_graph_compute failed for RMVPE GRU graph");
+        graph.prepared->compute();
     }
 
     void ensure_head_graph(const RmvpePitchExtractorWeights & weights) {
-        if (head.ctx != nullptr) {
+        if (head.prepared) {
             return;
         }
         if (weights.execution_context == nullptr) {
             throw std::runtime_error("RMVPE requires execution context");
         }
-        ggml_init_params params{64ull * 1024ull * 1024ull, nullptr, true};
-        head.ctx = ggml_init(params);
-        if (head.ctx == nullptr) {
-            throw std::runtime_error("failed to initialize RMVPE head graph context");
-        }
         const std::string graph_name = config.trace_prefix + ".head";
-        engine::core::ModuleBuildContext build_ctx{
-            head.ctx,
-            graph_name.c_str(),
-            weights.execution_context->backend_type()};
+        auto owner = std::make_unique<core::PreparedGraph>(*weights.execution_context,
+            core::PreparedGraphConfig{graph_name, 64ull << 20, 4096});
+        auto & build_ctx = owner->build_context();
         head.forward = engine::core::make_tensor(
             build_ctx,
             GGML_TYPE_F32,
@@ -972,15 +810,9 @@ struct RmvpePitchExtractorComponent::State {
         const auto result = build_rmvpe_head_graph(build_ctx, head.forward, head.reverse, weights);
         head.output = result.tensor;
         ggml_set_output(head.output);
-        head.graph = ggml_new_graph_custom(head.ctx, 4096, false);
-        ggml_build_forward_expand(head.graph, head.output);
-        head.gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights.execution_context->backend()));
-        if (head.gallocr == nullptr ||
-            !ggml_gallocr_reserve(head.gallocr, head.graph) ||
-            !ggml_gallocr_alloc_graph(head.gallocr, head.graph)) {
-            release_head_graph();
-            throw std::runtime_error("failed to allocate RMVPE head graph tensors");
-        }
+        ggml_build_forward_expand(owner->graph(), head.output);
+        owner->allocate();
+        head.prepared = std::move(owner);
     }
 
     void ensure_graphs(const RmvpePitchExtractorWeights & weights, int64_t feature_frames) {
@@ -1052,7 +884,6 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
         engine::debug::elapsed_ms(timing_start, timing_end));
     timing_start = timing_end;
 
-    const auto backend = state_->weights.execution_context->backend();
     std::vector<float> feature_window;
     std::vector<float> features(static_cast<size_t>(mel.padded_frames * kRmvpeFeatureDim), 0.0F);
     for (int64_t active_start = 0; active_start < mel.padded_frames; active_start += feature_step) {
@@ -1072,7 +903,7 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
             context_frames,
             feature_window);
         engine::core::write_tensor_f32(state_->feature.input, feature_window);
-        state_->compute_feature();
+        state_->feature.prepared->compute();
         const auto feature_output = engine::core::read_tensor_f32(state_->feature.output);
         copy_feature_rows(feature_output, active_offset, active_frames, features, active_start);
     }
@@ -1151,9 +982,7 @@ std::vector<float> RmvpePitchExtractorComponent::infer_16k_mono(
             copy_hidden_rows_to_chunk(forward_states, start, chunk_frames, forward_chunk);
             engine::core::write_tensor_f32(state_->head.forward, forward_chunk);
             engine::core::write_tensor_f32(state_->head.reverse, reverse_sequence);
-            if (engine::core::compute_backend_graph(backend, state_->head.graph) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("ggml_backend_graph_compute failed for RMVPE head graph");
-            }
+            state_->head.prepared->compute();
             const auto head_output = engine::core::read_tensor_f32(state_->head.output);
             for (int64_t row = 0; row < salience_rows; ++row) {
                 std::copy_n(
