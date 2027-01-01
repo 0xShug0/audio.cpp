@@ -98,7 +98,9 @@ std::vector<float> trim_mono_librosa_effects(
     }
 
     const int64_t sample_count = static_cast<int64_t>(mono_samples.size());
-    const int64_t frames = 1 + sample_count / options.hop_length;
+    // Librosa pads each end by floor(frame_length / 2), so an odd window
+    // leaves one fewer sample available for the final full frame.
+    const int64_t frames = 1 + (sample_count - options.frame_length % 2) / options.hop_length;
     std::vector<float> rms(static_cast<size_t>(frames), 0.0F);
     float ref = options.amin;
     for (int64_t frame = 0; frame < frames; ++frame) {
