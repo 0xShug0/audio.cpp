@@ -295,6 +295,19 @@ void apply_batched_static_rope(
     if (q.shape.dims[1] != 1 || positions.shape.rank != 1 || positions.shape.dims[0] != q.shape.dims[0]) {
         throw std::runtime_error("Qwen decoder batched static-cache RoPE positions must be [1] or [batch]");
     }
+    if (config.runtime.static_cache.batched_rope_single_op) {
+        // Each batch row holds one step, so the batch can stand in for the step dimension that positions index.
+        const auto rotate = [&](const core::TensorValue & input) {
+            const auto steps = core::reshape_tensor(
+                ctx,
+                core::ensure_backend_addressable_layout(ctx, input),
+                core::TensorShape::from_dims({1, input.shape.dims[0], input.shape.dims[2], input.shape.dims[3]}));
+            return core::reshape_tensor(ctx, RoPEModule(rope).build(ctx, steps, positions, rope_factors), input.shape);
+        };
+        q = rotate(q);
+        k = rotate(k);
+        return;
+    }
     std::vector<core::TensorValue> q_rows;
     std::vector<core::TensorValue> k_rows;
     q_rows.reserve(static_cast<size_t>(q.shape.dims[0]));

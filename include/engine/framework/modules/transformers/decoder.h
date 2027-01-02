@@ -95,6 +95,9 @@ struct DecoderAttentionPolicy {
 struct DecoderStaticCachePolicy {
     DecoderStaticCacheUpdateMode update_mode = DecoderStaticCacheUpdateMode::ScratchTail;
     DecoderStaticCacheSetRowsMode set_rows_mode = DecoderStaticCacheSetRowsMode::Exact;
+    // Rotate all batch rows of a batched static-cache step in one RoPE op with one position per row, instead of
+    // slicing the batch into one RoPE op per row.
+    bool batched_rope_single_op = false;
 };
 
 struct DecoderMLPPolicy {

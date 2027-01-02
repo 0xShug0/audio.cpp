@@ -7,6 +7,7 @@
 #include "engine/framework/runtime/streaming_audio.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,6 +57,13 @@ public:
         const HiggsGenerationRequest & request,
         runtime::StreamingAudioController<int32_t> * stream = nullptr);
 
+    // Decodes up to `lanes` requests per graph pass; a finished lane takes the
+    // next request at once. Results come in the order they finish.
+    void generate_batch(
+        const std::vector<HiggsGenerationRequest> & requests,
+        int64_t lanes,
+        const std::function<void(size_t, HiggsGenerationResult)> & on_result);
+
 private:
     HiggsGenerationResult generate_once(
         const HiggsGenerationRequest & request,
@@ -89,6 +97,8 @@ private:
     // The graph must be destroyed before the cache that it references.
     std::unique_ptr<HiggsQwen3KVCache> spare_kv_cache_;
     std::unique_ptr<HiggsQwen3DecodeGraph> spare_decode_graph_;
+    std::unique_ptr<HiggsQwen3KVCache> batch_prompt_cache_;
+    std::unique_ptr<HiggsQwen3BatchDecodeGraph> batch_graph_;
 };
 
 } // namespace engine::models::higgs_audio_tts

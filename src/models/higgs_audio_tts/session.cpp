@@ -23,6 +23,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int64_t kDefaultTextChunkSize = 1024;
 constexpr int64_t kDefaultReferenceCacheSlots = 1;
+constexpr int64_t kDefaultBatchLanes = 4;
+constexpr int64_t kMaxBatchLanes = 64;
 
 void validate_matmul_weight_storage(assets::TensorStorageType storage_type, const char * option_name) {
     if (storage_type == assets::TensorStorageType::Native ||
@@ -200,6 +202,7 @@ HiggsTTSSession::HiggsTTSSession(
             key != "higgs_audio_tts.codec_decode_graph_arena_mb" &&
             key != "higgs_audio_tts.codec_encode_graph_arena_mb" &&
             key != "higgs_audio_tts.reference_cache_slots" &&
+            key != "higgs_audio_tts.batch_lanes" &&
             key != "higgs_audio_tts.attention" &&
             key != "higgs_audio_tts.reference_prefill_mode" &&
             key != "higgs_audio_tts.weight_type" &&
@@ -209,6 +212,11 @@ HiggsTTSSession::HiggsTTSSession(
         }
     }
 
+    batch_lanes_ = runtime::parse_i64_option(options.options, {"higgs_audio_tts.batch_lanes"})
+        .value_or(kDefaultBatchLanes);
+    if (batch_lanes_ < 1 || batch_lanes_ > kMaxBatchLanes) {
+        throw std::runtime_error("higgs_audio_tts.batch_lanes must be from 1 to 64");
+    }
     const auto attention_preference = resolve_attention_preference(options);
     const auto reference_prefill_mode =
         runtime::find_option(options.options, {"higgs_audio_tts.reference_prefill_mode"}).value_or("auto");
@@ -265,6 +273,71 @@ void HiggsTTSSession::prepare(const runtime::SessionPreparationRequest & request
 
 runtime::TaskResult HiggsTTSSession::run(const runtime::TaskRequest & request) {
     return synthesize(request, false);
+}
+
+std::vector<runtime::TaskResult> HiggsTTSSession::run_batch(const std::vector<runtime::TaskRequest> & requests) {
+    std::vector<runtime::TaskResult> results(requests.size());
+    run_batch(requests, [&](size_t index, runtime::TaskResult result) { results[index] = std::move(result); });
+    return results;
+}
+
+void HiggsTTSSession::run_batch(
+    const std::vector<runtime::TaskRequest> & requests,
+    const ResultCallback & on_result) {
+    require_prepared("Higgs TTS run_batch()");
+    if (task_.mode != runtime::RunMode::Offline) {
+        throw std::runtime_error("Higgs TTS batching requires an offline session");
+    }
+    const auto wall_start = Clock::now();
+
+    // Chunks of a request that brings its own reference do not depend on each other, so each is a batch item.
+    struct Pending {
+        std::vector<runtime::AudioBuffer> chunks;
+        size_t missing = 0;
+    };
+    std::vector<Pending> pending(requests.size());
+    std::vector<HiggsGenerationRequest> items;
+    std::vector<std::pair<size_t, size_t>> item_chunks;
+    std::vector<size_t> sequential;
+    for (size_t index = 0; index < requests.size(); ++index) {
+        const auto & request = requests[index];
+        const auto chunk_requests = runtime::chunk_text_request(
+            request,
+            engine::text::parse_text_chunk_size_override(request.options).value_or(kDefaultTextChunkSize),
+            engine::text::parse_text_chunk_mode_override(request.options)
+                .value_or(engine::text::TextChunkMode::Default));
+        if (requests.size() == 1 || (chunk_requests.size() > 1 && find_reference_audio(request) == nullptr)) {
+            sequential.push_back(index);
+            continue;
+        }
+        pending[index].chunks.resize(chunk_requests.size());
+        pending[index].missing = chunk_requests.size();
+        for (size_t chunk = 0; chunk < chunk_requests.size(); ++chunk) {
+            items.push_back(make_generation_request(chunk_requests[chunk]));
+            item_chunks.emplace_back(index, chunk);
+        }
+    }
+    generator_->generate_batch(items, batch_lanes_, [&](size_t item, HiggsGenerationResult result) {
+        const auto [index, chunk] = item_chunks[item];
+        auto & request = pending[index];
+        request.chunks[chunk] = runtime::AudioBuffer{
+            result.audio.sample_rate, result.audio.channels, std::move(result.audio.values)};
+        if (--request.missing > 0) {
+            return;
+        }
+        runtime::TaskResult out;
+        out.audio_output.emplace();
+        for (const auto & audio : request.chunks) {
+            runtime::append_audio_buffer(*out.audio_output, audio);
+        }
+        request.chunks.clear();
+        on_result(index, std::move(out));
+    });
+    // Without a reference, later chunks follow the voice of the first one.
+    for (const size_t index : sequential) {
+        on_result(index, synthesize(requests[index], false));
+    }
+    debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
 }
 
 runtime::TaskResult HiggsTTSSession::generate_stream(const runtime::TaskRequest & request) {

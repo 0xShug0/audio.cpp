@@ -14,12 +14,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace engine::models::higgs_audio_tts {
 
 class HiggsTTSSession final
     : public runtime::RuntimeSessionBase
     , public runtime::IOfflineVoiceTaskSession
+    , public runtime::IBatchedOfflineVoiceTaskSession
     , public runtime::StreamingTtsSessionBase {
 public:
     HiggsTTSSession(
@@ -27,6 +29,9 @@ public:
         runtime::SessionOptions options,
         std::shared_ptr<const HiggsAssets> assets);
 
+    using runtime::IBatchedOfflineVoiceTaskSession::run_batch;
+    std::vector<runtime::TaskResult> run_batch(const std::vector<runtime::TaskRequest> & requests) override;
+    void run_batch(const std::vector<runtime::TaskRequest> & requests, const ResultCallback & on_result) override;
     std::string family() const override;
     runtime::VoiceTaskKind task_kind() const override;
     runtime::RunMode run_mode() const override;
@@ -81,6 +86,7 @@ private:
     std::unique_ptr<HiggsGenerator> generator_;
     runtime::CacheSlots<ReferenceCacheKey, ReferenceCacheEntry, ReferenceCacheKeyEqual> reference_cache_;
     std::optional<ReferenceCacheEntry> uncached_reference_;
+    int64_t batch_lanes_ = 0;
     runtime::StreamingAudioController<int32_t> stream_audio_;
 };
 

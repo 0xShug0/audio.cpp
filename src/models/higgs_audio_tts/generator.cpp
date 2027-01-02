@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -633,6 +634,233 @@ HiggsGenerationResult HiggsGenerator::generate_once(
         codec_->release_runtime_graphs();
     }
     return result;
+}
+
+void HiggsGenerator::generate_batch(
+    const std::vector<HiggsGenerationRequest> & requests,
+    int64_t lanes,
+    const std::function<void(size_t, HiggsGenerationResult)> & on_result) {
+    if (requests.empty()) {
+        return;
+    }
+    const auto & config = assets_->config;
+    const int64_t books = config.audio.num_codebooks;
+    lanes = std::min<int64_t>(lanes, static_cast<int64_t>(requests.size()));
+
+    std::vector<HiggsPreparedPrompt> prompts;
+    prompts.reserve(requests.size());
+    int64_t prompt_steps = 0;
+    int64_t initial_steps = 0;
+    int64_t max_steps = 0;
+    for (const auto & request : requests) {
+        validate_generation_options(request.options);
+        std::vector<int32_t> delayed;
+        int64_t delayed_frames = 0;
+        if (request.reference_frames > 0) {
+            delayed = apply_higgs_delay_pattern(
+                request.reference_codes, request.reference_frames, request.reference_codebooks);
+            delayed_frames = higgs_delayed_frame_count(request.reference_frames, request.reference_codebooks);
+        }
+        prompts.push_back(make_prepared_prompt(
+            tokenizer_.encode_prompt({request.text, request.reference_text, delayed_frames}),
+            delayed, delayed_frames, config));
+        const int64_t steps = prompts.back().ar_input.steps;
+        prompt_steps = std::max(prompt_steps, steps);
+        initial_steps = std::max<int64_t>(
+            initial_steps, engine::runtime::bucketed_cache_steps(steps, request.options.max_tokens));
+        max_steps = std::max<int64_t>(max_steps, steps + request.options.max_tokens);
+    }
+    if (max_steps > config.text.max_position_embeddings) {
+        throw std::runtime_error("Higgs TTS generation exceeds text model max_position_embeddings");
+    }
+    if (batch_graph_ == nullptr || batch_graph_->lanes() != lanes || batch_graph_->cache_steps() < initial_steps) {
+        batch_graph_.reset();
+        batch_graph_ = std::make_unique<HiggsQwen3BatchDecodeGraph>(
+            ar_, lanes, initial_steps, ar_decode_graph_arena_bytes_);
+    }
+    for (int64_t lane = 0; lane < lanes; ++lane) {
+        // A batch that failed midway leaves its lanes busy.
+        batch_graph_->clear_lane(lane);
+    }
+    if (batch_prompt_cache_ == nullptr || batch_prompt_cache_->cache_steps() < prompt_steps) {
+        batch_prompt_cache_.reset();
+        batch_prompt_cache_ = std::make_unique<HiggsQwen3KVCache>(ar_, (prompt_steps + 255) / 256 * 256);
+    }
+
+    struct Attempt {
+        size_t request = 0;
+        bool retry = false;
+    };
+    std::deque<Attempt> waiting;
+    for (size_t index = 0; index < requests.size(); ++index) {
+        waiting.push_back({index, false});
+    }
+    struct Lane {
+        std::optional<Attempt> attempt;
+        HiggsSamplerState state;
+        HiggsSamplingOptions sampling;
+        HiggsGenerationResult result;
+    };
+    HiggsCodebookSampler sampler(books, config.audio.vocab_size);
+    std::vector<Lane> running(static_cast<size_t>(lanes));
+    std::vector<int32_t> codes(static_cast<size_t>(lanes * books), 0);
+    const HiggsPreparedPrompt * previous = nullptr;
+    double prefill_ms = 0.0;
+    double decode_ms = 0.0;
+    double sampler_ms = 0.0;
+    double codec_ms = 0.0;
+    int64_t steps = 0;
+    int64_t lane_steps = 0;
+
+    const auto take = [&](Lane & lane, const std::vector<int32_t> & sampled) {
+        lane.result.delayed_codes.insert(lane.result.delayed_codes.end(), sampled.begin(), sampled.end());
+        lane.result.delayed_frames += 1;
+    };
+    const auto admit = [&](int64_t index) {
+        auto & lane = running[static_cast<size_t>(index)];
+        const auto attempt = waiting.front();
+        waiting.pop_front();
+        const auto & request = requests[attempt.request];
+        const auto & prompt = prompts[attempt.request];
+        const auto started = Clock::now();
+        // The voice reference comes first in the prompt, so its KV serves every request with the same one.
+        const int64_t prefix = prompt.prefix_steps;
+        // A retry recomputes it, as in generate().
+        const bool reuse =
+            reuse_reference_kv_ && !attempt.retry && previous != nullptr && prefix > 0 &&
+            previous->prefix_steps == prefix &&
+            std::equal(prompt.ar_input.text_tokens.begin(), prompt.ar_input.text_tokens.begin() + prefix,
+                       previous->ar_input.text_tokens.begin()) &&
+            std::equal(prompt.ar_input.fused_code_ids.begin(),
+                       prompt.ar_input.fused_code_ids.begin() + prefix * books,
+                       previous->ar_input.fused_code_ids.begin());
+        if (reuse) {
+            batch_prompt_cache_->retain_prefix(prefix);
+        } else {
+            batch_prompt_cache_->reset();
+        }
+        const int64_t start = reuse ? prefix : 0;
+        HiggsQwen3PrefillGraph graph(
+            ar_, prompt.ar_input.steps, start, batch_prompt_cache_.get(), ar_decode_graph_arena_bytes_);
+        auto prefilled = graph.run(prompt.ar_input, start);
+        if (!prefilled.wrote_cache) {
+            batch_prompt_cache_->import_state(prefilled.kv_state);
+        }
+        previous = &prompt;
+        batch_graph_->load_lane(index, *batch_prompt_cache_);
+        lane.attempt = attempt;
+        lane.state = sampler.make_state();
+        lane.sampling = {};
+        lane.sampling.temperature = request.options.temperature;
+        lane.sampling.top_p = request.options.top_p;
+        lane.sampling.top_k = request.options.top_k;
+        lane.sampling.filter_nan_logits = request.options.filter_nan_logits;
+        lane.sampling.has_seed = true;
+        lane.sampling.seed = request.options.seed.has_value()
+            ? *request.options.seed + (attempt.retry ? 1 : 0)
+            : runtime::random_u64_seed();
+        lane.result = {};
+        take(lane, sampler.step(prefilled.output.codebook_logits.data(),
+                                static_cast<int64_t>(prefilled.output.codebook_logits.size()), lane.state, lane.sampling));
+        prefill_ms += engine::debug::elapsed_ms(started, Clock::now());
+    };
+    const auto finish = [&](int64_t index) {
+        auto & lane = running[static_cast<size_t>(index)];
+        const auto attempt = *lane.attempt;
+        const size_t request = attempt.request;
+        const auto & options = requests[request].options;
+        batch_graph_->clear_lane(index);
+        lane.attempt.reset();
+        if (!lane.state.generation_done) {
+            if (options.retry_on_token_limit && !attempt.retry) {
+                engine::debug::trace_log_scalar("higgs_audio_tts.generator.retry_on_token_limit", true);
+                waiting.push_back({request, true});
+                return;
+            }
+            const std::string message =
+                "Higgs TTS generation reached max_tokens (" + std::to_string(options.max_tokens) +
+                ") before EOC for batch item " + std::to_string(request);
+            if (!options.allow_incomplete_generation) {
+                throw TokenLimitError(message);
+            }
+            const std::string warning = message +
+                "; returning incomplete audio because allow_incomplete_generation=true.";
+            engine::debug::log_message(engine::debug::LogLevel::Warning, "higgs_audio_tts", warning);
+            if (!engine::debug::log_enabled()) {
+                std::cerr << "[warning][higgs_audio_tts] " << warning << '\n';
+            }
+        }
+        auto result = std::move(lane.result);
+        const auto started = Clock::now();
+        result.raw_codes = reverse_higgs_delay_pattern(result.delayed_codes, result.delayed_frames, books);
+        result.raw_frames = result.delayed_frames - (books - 1);
+        for (auto & code : result.raw_codes) {
+            code = code >= config.audio.vocab_size - 2 ? 0 : code;
+        }
+        result.audio = codec_->decode_codes(result.raw_codes, result.raw_frames, books);
+        codec_->release_runtime_graphs();
+        codec_ms += engine::debug::elapsed_ms(started, Clock::now());
+        on_result(request, std::move(result));
+    };
+
+    const auto ended = [&](const Lane & lane) {
+        return lane.state.generation_done ||
+               lane.result.delayed_frames >= requests[lane.attempt->request].options.max_tokens;
+    };
+
+    while (true) {
+        int64_t busy = 0;
+        for (int64_t index = 0; index < lanes; ++index) {
+            auto & lane = running[static_cast<size_t>(index)];
+            while (!lane.attempt.has_value() && !waiting.empty()) {
+                admit(index);
+                if (ended(lane)) {
+                    finish(index);
+                }
+            }
+            if (lane.attempt.has_value()) {
+                std::copy(lane.state.last_codes.begin(), lane.state.last_codes.end(), codes.begin() + index * books);
+                ++busy;
+            }
+        }
+        if (busy == 0) {
+            break;
+        }
+        if (batch_graph_->used_steps() >= batch_graph_->cache_steps()) {
+            auto grown = std::make_unique<HiggsQwen3BatchDecodeGraph>(
+                ar_, lanes, std::min(max_steps, batch_graph_->cache_steps() * 2), ar_decode_graph_arena_bytes_);
+            grown->load_lanes(*batch_graph_);
+            batch_graph_ = std::move(grown);
+            engine::debug::trace_log_scalar("higgs_audio_tts.batch.kv_cache_grown_steps", batch_graph_->cache_steps());
+        }
+        auto started = Clock::now();
+        const auto & logits = batch_graph_->step(codes);
+        decode_ms += engine::debug::elapsed_ms(started, Clock::now());
+        ++steps;
+        lane_steps += busy;
+        const int64_t row = books * config.audio.vocab_size;
+        for (int64_t index = 0; index < lanes; ++index) {
+            auto & lane = running[static_cast<size_t>(index)];
+            if (!lane.attempt.has_value()) {
+                continue;
+            }
+            started = Clock::now();
+            const auto & sampled = sampler.step(logits.data() + index * row, row, lane.state, lane.sampling);
+            if (!sampled.empty() && sampled.front() != kHiggsStopCode) {
+                take(lane, sampled);
+            }
+            sampler_ms += engine::debug::elapsed_ms(started, Clock::now());
+            if (ended(lane)) {
+                finish(index);
+            }
+        }
+    }
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.steps", static_cast<double>(steps));
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.lane_steps", static_cast<double>(lane_steps));
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.prefill_ms", prefill_ms);
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.decode_ms", decode_ms);
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.sampler_ms", sampler_ms);
+    engine::debug::timing_log_scalar("higgs_audio_tts.batch.codec_ms", codec_ms);
 }
 
 } // namespace engine::models::higgs_audio_tts
