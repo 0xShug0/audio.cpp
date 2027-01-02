@@ -212,7 +212,8 @@ bool backend_takes_strided_input(ggml_backend_t backend, ggml_tensor * weight) {
     return ggml_backend_supports_op(backend, strided_matmul(ctx.get(), weight));
 }
 
-void test_linear_layout(ggml_backend_t backend, const engine::assets::TensorSource & source, bool pack) {
+// packed: the name of the packed buffer type, nullptr where the weight stays ordinary.
+void test_linear_layout(ggml_backend_t backend, const engine::assets::TensorSource & source, const char * packed) {
     namespace binding = engine::modules::binding;
     using Store = core::BackendWeightStore;
     const auto cpu = ggml_backend_get_default_buffer_type(backend);
@@ -240,7 +241,8 @@ void test_linear_layout(ggml_backend_t backend, const engine::assets::TensorSour
                                       "mixed store ordinary matrix", 0.f);
             }
             require(store.uploaded(), "linear upload");
-            require((ggml_backend_buffer_get_type(linear.weight.tensor->buffer) != cpu) == pack, "linear layout");
+            const auto layout = ggml_backend_buffer_get_type(linear.weight.tensor->buffer);
+            require(packed ? std::string(ggml_backend_buft_name(layout)) == packed : layout == cpu, "linear layout");
             for (int steps : {2, 7})
                 require_close_outputs(run(backend, linear.weight.tensor, steps), run(backend, plain.weight.tensor, steps),
                                       "Q8 linear", 1e-5f);
@@ -249,7 +251,7 @@ void test_linear_layout(ggml_backend_t backend, const engine::assets::TensorSour
             require(!store.uploaded() && !linear.weight.tensor->data && !linear.weight.tensor->extra, "linear release");
         }
     }
-    std::cout << "Q8 linear packed=" << pack << '\n';
+    std::cout << "Q8 linear packed=" << (packed ? packed : "no") << '\n';
 }
 
 void test_matmul_store(const engine::assets::TensorSource & source) {
@@ -360,21 +362,26 @@ int main() {
             try {
                 test_extra_buffers(backend, *source);
                 test_matmul_store(*source);
-                test_linear_layout(backend, *source, false);
+                test_linear_layout(backend, *source, nullptr);
                 for (auto impl = ggml_backend_dev_get_impls(ggml_backend_get_device(backend)); impl && *impl; ++impl) {
                     if (std::string(*impl) != "optimized_v1") continue;
                     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> optimized(
                         core::init_backend({core::BackendType::Cpu, 0, 2, *impl}), ggml_backend_free);
                     core::set_backend_threads(optimized.get(), 2);
-                    const bool vnni = core::cpu_backend_has_feature(backend, "AVX512_VNNI");
-                    test_linear_layout(optimized.get(), *source, vnni && core::cpu_backend_has_feature(backend, "REPACK"));
+                    // VNNI and AVX2 CPUs each have a packed Q8 layout, chosen at run time.
+                    bool pack = false, vnni = false;
+#if defined(__x86_64__) || defined(__i386__)
+                    pack = __builtin_cpu_supports("f16c") && core::cpu_backend_has_feature(backend, "REPACK");
+                    vnni = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vnni");
+#endif
+                    test_linear_layout(optimized.get(), *source, !pack ? nullptr : vnni ? "CPU_V1_Q8" : "CPU_V1_Q8_AVX2");
                     if (vnni) {
                         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> avx2(
                             ggml_backend_dev_init_with_impl(ggml_backend_get_device(backend), *impl, "isa=avx2"),
                             ggml_backend_free);
                         require(avx2 != nullptr, "AVX2 override");
                         core::set_backend_threads(avx2.get(), 2);
-                        test_linear_layout(avx2.get(), *source, false);
+                        test_linear_layout(avx2.get(), *source, pack ? "CPU_V1_Q8_AVX2" : nullptr);
                     }
                 }
             } catch (...) {

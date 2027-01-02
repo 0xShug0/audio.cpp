@@ -76,6 +76,13 @@ Hadamard-hinted products retain their native implementation.
   and so does the environment variable `GGML_OPTIMIZED_AMX=0` (for comparisons in
   applications that pass no backend parameters). It uses the tile
   configuration of GGML's AMX matrix products, so both can run in one thread.
+- Models can opt whole Q8_0 weight matrices into packing once at upload
+  (`BackendWeightStore::upload` with a matrix list). The packed layout has the size of
+  the original weights and holds 32 output channels per panel. With AVX-512
+  VNNI the kernel uses tiles of six columns. CPUs without it, and `isa=avx2`, use tiles of
+  four columns (AVX2, FMA and F16C) with VPMADDUBSW on weight magnitudes and sign-adjusted
+  activations, which cannot saturate. Both sum every 32-value quantization block in
+  integers. Each layout has its own buffer type, which selects the kernel.
 - F16 products with reduction widths not divisible by 16 use depth-blocked half-precision panels
   and FP32 accumulation on AVX-512. Native SGEMM retains SIMD-aligned products.
   Activations keep native FP16 rounding, and their converted storage is shared
@@ -121,9 +128,9 @@ allocating a hash table or recursively walking sources on each call. Fixed-layou
 explicit plans refresh tensor allocation addresses
 on execution. Input and weight values may change between executions.
 
-Weight and patch panels are refreshed during execution. No packed weight values
-are retained between calls. GEMM scratch is bounded by `threads * K * SIMD_width`
-floats per prepared operation. Packed convolution uses one padded weight panel and
+Weight and patch panels are refreshed during execution. Except for the matrices
+a model packs at upload, no packed weight values are retained between calls. GEMM
+scratch is bounded by `threads * K * SIMD_width` floats per prepared operation. Packed convolution uses one padded weight panel and
 `threads * K * 6` patch floats. Normalization uses `2 * threads + 2` doubles.
 BF16 weight scratch uses `threads * padded_K * 16` two-byte elements per operation;
 the shared BF16 activation buffer holds the largest `padded_K * input_rows` required

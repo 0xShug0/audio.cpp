@@ -9,6 +9,7 @@
 #include "vec.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -444,6 +445,10 @@ static void gemv_q8(ggml_tensor * dst, kernel & state, int ith, int nth) {
 #ifdef GGML_USE_CPU_REPACK
 // An upload-time layout for 32 output channels. It has exactly the original
 // Q8_0 byte size; set_tensor repacks each upload, so weight updates stay coherent.
+// The VNNI kernel stores weight bytes offset by 128, the AVX2 kernel stores them signed:
+// each has its own buffer type, and the buffer type selects the kernel.
+static ggml_backend_buffer_type_t packed_q8_type(bool vnni);
+
 namespace packed_q8 {
     struct packed_block { ggml_half d[32]; uint8_t qs[8][128]; };
     struct column_scale { float d; int32_t correction; };
@@ -493,6 +498,50 @@ namespace packed_q8 {
         }
     }
 
+    // Without VNNI: |weight| * (input with the sign of the weight) keeps every pair sum of VPMADDUBSW
+    // within 16 bits (2 * 128 * 127), so the integer block sums are exact, as in the VNNI kernel.
+    // Two halves of 16 channels: eight accumulators for four columns fit the 16 registers.
+    template<int N>
+    __attribute__((target("avx2,fma,f16c"))) static void tile_avx2(const packed_block * weights, const block_q8_0 * inputs,
+                                     const column_scale * scales, int64_t blocks, int64_t column,
+                                     char * dst, size_t stride, int64_t row) {
+        const auto ones = _mm256_set1_epi16(1);
+        for (int half = 0; half < 2; ++half) {
+            __m256 sums[N][2];
+            for (int c = 0; c < N; ++c) sums[c][0] = sums[c][1] = _mm256_setzero_ps();
+            for (int64_t k = 0; k < blocks; ++k) {
+                __m256i dots[N][2];
+                for (int c = 0; c < N; ++c) dots[c][0] = dots[c][1] = _mm256_setzero_si256();
+                for (int group = 0; group < 8; ++group) {
+                    const auto * w = weights[k].qs[group] + half * 64;
+                    const auto left = _mm256_loadu_si256((const __m256i *) w), right = _mm256_loadu_si256((const __m256i *) (w + 32));
+                    const auto left_abs = _mm256_abs_epi8(left), right_abs = _mm256_abs_epi8(right);
+                    #pragma GCC unroll 4
+                    for (int c = 0; c < N; ++c) {
+                        int32_t value;
+                        memcpy(&value, inputs[(column + c) * blocks + k].qs + group * 4, sizeof(value));
+                        const auto x = _mm256_set1_epi32(value);
+                        dots[c][0] = _mm256_add_epi32(dots[c][0], _mm256_madd_epi16(_mm256_maddubs_epi16(left_abs, _mm256_sign_epi8(x, left)), ones));
+                        dots[c][1] = _mm256_add_epi32(dots[c][1], _mm256_madd_epi16(_mm256_maddubs_epi16(right_abs, _mm256_sign_epi8(x, right)), ones));
+                    }
+                }
+                const auto d0 = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (weights[k].d + half * 16)));
+                const auto d1 = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (weights[k].d + half * 16 + 8)));
+                #pragma GCC unroll 4
+                for (int c = 0; c < N; ++c) {
+                    const auto d = _mm256_set1_ps(scales[(column + c) * blocks + k].d);
+                    sums[c][0] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dots[c][0]), _mm256_mul_ps(d0, d), sums[c][0]);
+                    sums[c][1] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dots[c][1]), _mm256_mul_ps(d1, d), sums[c][1]);
+                }
+            }
+            for (int c = 0; c < N; ++c) {
+                auto * out = (float *) (dst + (column + c) * stride) + row + half * 16;
+                _mm256_storeu_ps(out, sums[c][0]);
+                _mm256_storeu_ps(out + 8, sums[c][1]);
+            }
+        }
+    }
+
     static size_t input_stride(const ggml_tensor * b) {
         const size_t count = ggml_nelements(b) / QK8_0;
         return GGML_PAD(GGML_PAD(count * sizeof(block_q8_0), 64) + count * sizeof(column_scale), 64);
@@ -503,6 +552,8 @@ namespace packed_q8 {
         if (ith == 0) state.executions->fetch_add(1, std::memory_order_relaxed);
         const auto * a = op->src[0];
         const auto * b = op->src[1];
+        const bool vnni = a->buffer->buft == packed_q8_type(true);
+        const int64_t width = vnni ? 6 : 4;  // columns per tile
         const int64_t blocks = a->ne[0] / QK8_0, columns = ggml_nrows(b), panels = a->ne[1] / 32;
         // Small decode batches are cheaper to quantize independently than to
         // synchronize all workers. Larger batches keep shared quantization.
@@ -519,22 +570,30 @@ namespace packed_q8 {
             for (int64_t k = 0; k < blocks; ++k) {
                 const auto & block = inputs[col * blocks + k];
                 int sum = 0;
-                for (int i = 0; i < QK8_0; ++i) sum += block.qs[i];
+                if (vnni) for (int i = 0; i < QK8_0; ++i) sum += block.qs[i];
                 scales[col * blocks + k] = {GGML_FP16_TO_FP32(block.d), -128 * sum};
             }
         }
         if (!private_inputs) ggml_barrier(state.pool);
         // Broadcast only the weight matrix; each activation batch retains its strides.
-        const int64_t chunks = (b->ne[1] + 5) / 6;
+        const int64_t chunks = (b->ne[1] + width - 1) / width;
         const int64_t jobs = panels * chunks * b->ne[2] * b->ne[3];
         for (int64_t job = ith; job < jobs; job += nth) {
             const int64_t panel = job % panels, chunk = job / panels % chunks;
-            const int64_t batch = job / (panels * chunks), col = chunk * 6;
+            const int64_t batch = job / (panels * chunks), col = chunk * width;
             const int64_t i2 = batch % b->ne[2], i3 = batch / b->ne[2];
             auto * out = (char *) op->data + i2 * op->nb[2] + i3 * op->nb[3];
             const auto * w = (const packed_block *) a->data + panel * blocks;
             const auto * x = inputs + batch * b->ne[1] * blocks;
             const auto * s = scales + batch * b->ne[1] * blocks;
+            if (!vnni) {
+                switch (std::min<int64_t>(4, b->ne[1] - col)) {
+#define Q8_TILE(N) case N: tile_avx2<N>(w, x, s, blocks, col, out, op->nb[1], panel * 32); break;
+                    Q8_TILE(1) Q8_TILE(2) Q8_TILE(3) Q8_TILE(4)
+#undef Q8_TILE
+                }
+                continue;
+            }
             switch (std::min<int64_t>(6, b->ne[1] - col)) {
 #define Q8_TILE(N) case N: tile<N>(w, x, s, blocks, col, out, op->nb[1], panel * 32); break;
                 Q8_TILE(1) Q8_TILE(2) Q8_TILE(3) Q8_TILE(4) Q8_TILE(5) Q8_TILE(6)
@@ -543,12 +602,13 @@ namespace packed_q8 {
         }
     }
 
-    static void upload(ggml_backend_buffer_t, ggml_tensor * tensor, const void * data, size_t offset, size_t data_size) {
+    static void upload(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t data_size) {
         GGML_ASSERT(offset == 0);
         GGML_ASSERT(data_size == ggml_nbytes(tensor));
         const auto * original = (const block_q8_0 *) data;
         auto * packed = (packed_block *) tensor->data;
         const int64_t blocks = tensor->ne[0] / QK8_0;
+        const uint8_t offset_bit = buffer->buft == packed_q8_type(true) ? 0x80 : 0;
         for (int64_t panel = 0; panel < tensor->ne[1] / 32; ++panel) {
             for (int64_t k = 0; k < blocks; ++k) {
                 auto & out = packed[panel * blocks + k];
@@ -557,7 +617,7 @@ namespace packed_q8 {
                     out.d[row] = in.d;
                     for (int group = 0; group < 8; ++group)
                         for (int j = 0; j < 4; ++j)
-                            out.qs[group][row * 4 + j] = (uint8_t) in.qs[group * 4 + j] ^ 0x80;
+                            out.qs[group][row * 4 + j] = (uint8_t) in.qs[group * 4 + j] ^ offset_bit;
                 }
             }
         }
@@ -566,18 +626,20 @@ namespace packed_q8 {
 
 // Private to optimized_v1. Never advertise this layout through the CPU
 // extra-buffer list, which is probed by models using ordinary repacking.
-static ggml_backend_buffer_type_t packed_q8_type() {
-    static auto type = [] {
+static ggml_backend_buffer_type_t packed_q8_type(bool vnni) {
+    static auto types = [] {
         auto t = *ggml_backend_cpu_buffer_type();
-        t.iface.get_name = [](ggml_backend_buffer_type_t) { return "CPU_V1_Q8"; };
         t.iface.is_host = nullptr;
-        return t;
+        std::array<ggml_backend_buffer_type, 2> out{t, t};
+        out[0].iface.get_name = [](ggml_backend_buffer_type_t) { return "CPU_V1_Q8_AVX2"; };
+        out[1].iface.get_name = [](ggml_backend_buffer_type_t) { return "CPU_V1_Q8"; };
+        return out;
     }();
-    return &type;
+    return &types[vnni];
 }
 
 bool is_packed_q8(const ggml_tensor * w) {
-    return w->buffer && w->buffer->buft == packed_q8_type();
+    return w->buffer && (w->buffer->buft == packed_q8_type(true) || w->buffer->buft == packed_q8_type(false));
 }
 
 void prepare_packed_q8(ggml_tensor * node, kernel & state, int threads, std::vector<uint8_t> & scratch) {
@@ -593,8 +655,8 @@ void prepare_packed_q8(ggml_tensor * node, kernel & state, int threads, std::vec
 
 // The context allocator skips tensors that already have storage.
 ggml_backend_buffer_t alloc_weights(ggml_backend_t backend, ggml_context * ctx,
-                                    ggml_tensor * const * weights, size_t count) {
-    auto * type = packed_q8_type();
+                                    ggml_tensor * const * weights, size_t count, bool vnni) {
+    auto * type = packed_q8_type(vnni);
     const auto alignment = ggml_backend_buft_get_alignment(type);
     std::vector<ggml_tensor *> packed;
     size_t bytes = 0;
