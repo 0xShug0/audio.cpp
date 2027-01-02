@@ -30,8 +30,9 @@ audiocpp_cli \
 Channels are processed independently. RE-USE does not resample the input or
 provide streaming inference.
 
-Use the F32 package on Vulkan. Native F16 and Q8 storage currently produces
-incorrect Vulkan output; the reduced-storage packages are validated on CUDA.
+F32, F16, and Q8 packages work on CUDA and Vulkan. Vulkan expands the Mamba
+projection weights to F32 at load, so reduced-storage packages save disk space
+there but little GPU memory.
 
 ## Convert Weights
 

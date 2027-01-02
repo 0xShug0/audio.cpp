@@ -43,3 +43,18 @@ C++ request options are `audio_chunk_duration_sec` and
 `test_reuse_scan` exercises Mamba-1 state, batch, and strided B/C layouts without
 model weights. Build it with model tests enabled and select `--backend vulkan`.
 This does not replace final-waveform checks or validate Mamba-2 regressions.
+
+## Weight Storage
+
+`test_reuse_weight_storage` restores one recording with a reduced-storage
+package and with the F32 package on the same backend, then compares the
+waveforms. Build it with model tests enabled and run it from the repository
+root, once for each package:
+
+```bash
+test_reuse_weight_storage --backend vulkan \
+  --model /path/to/RE-USE-GGUF/reuse-q8_0.gguf \
+  --reference /path/to/RE-USE-GGUF/reuse-f32.gguf \
+  --audio /path/to/noisy.wav \
+  --log --log-file build/logs/reuse/weight-storage.log
+```
