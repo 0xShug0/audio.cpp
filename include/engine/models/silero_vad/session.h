@@ -26,6 +26,7 @@ public:
     runtime::RunMode run_mode() const override;
     void prepare(const runtime::SessionPreparationRequest & request) override;
     runtime::TaskResult run(const runtime::TaskRequest & request) override;
+    void start_stream(const runtime::TaskRequest & request) override;
     void reset() override;
     runtime::StreamEvent process_audio_chunk(const runtime::AudioChunk & chunk) override;
     runtime::TaskResult finalize() override;
@@ -33,6 +34,7 @@ public:
 private:
     runtime::TaskSpec task_;
     SileroVADConfig default_config_;
+    SileroVADConfig stream_config_;
     engine::assets::TensorStorageType weight_storage_type_;
     SileroRuntime runtime_;
 };

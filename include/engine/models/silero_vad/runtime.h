@@ -44,7 +44,7 @@ public:
     void reset(int64_t batch_size = 1);
     runtime::TaskResult run_offline(const runtime::AudioBuffer & audio, const SileroVADConfig & config);
     runtime::StreamEvent process_chunk(const runtime::AudioChunk & chunk, const SileroVADConfig & config);
-    runtime::TaskResult finalize_stream(const SileroVADConfig & config) const;
+    runtime::TaskResult finalize_stream(const SileroVADConfig & config);
 
 private:
     struct ChunkGraph;
@@ -82,6 +82,7 @@ private:
     int64_t temp_end_ = 0;
     int64_t current_sample_ = 0;
     int64_t current_speech_start_ = 0;
+    std::vector<float> pending_;
     std::vector<SileroSpeechTimestamp> streamed_segments_;
 };
 
