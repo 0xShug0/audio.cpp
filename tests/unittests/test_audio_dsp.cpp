@@ -22,6 +22,35 @@
 
 namespace {
 
+void test_trim_centered_frame_count() {
+    using engine::audio::trim_mono_librosa_effects;
+    engine::audio::LibrosaEffectsTrimOptions options;
+    options.frame_length = 5;
+    options.hop_length = 4;
+    options.top_db = 30.0F;
+
+    // With two zeros of padding on each side, the last full frame is centered at
+    // sample 12. A partial frame centered at 16 would raise the reference RMS
+    // enough to discard the quieter signal at sample 8.
+    std::vector<float> samples(16, 0.0F);
+    samples[8] = 0.01F;
+    samples[15] = 1.0F;
+    if (trim_mono_librosa_effects(samples, options) != std::vector<float>{0.01F, 0.0F, 0.0F, 0.0F}) {
+        throw std::runtime_error("librosa trim included a partial odd-length frame");
+    }
+
+    options.frame_length = 6;
+    if (!trim_mono_librosa_effects(samples, options).empty()) {
+        throw std::runtime_error("librosa trim missed the final even-length frame");
+    }
+
+    options.frame_length = 5;
+    samples.push_back(1.0F);
+    if (trim_mono_librosa_effects(samples, options) != std::vector<float>{1.0F}) {
+        throw std::runtime_error("librosa trim missed a complete odd-length frame");
+    }
+}
+
 void test_finite_samples() {
     using engine::audio::validate_finite_samples;
     validate_finite_samples({}, "decoder");
@@ -641,6 +670,7 @@ int main(int argc, char ** argv) {
             return 0;
         }
         test_finite_samples();
+        test_trim_centered_frame_count();
         test_probability_segments();
         test_log_mel_matches_reference_pipeline();
         test_hann_window_modes_and_cache();
