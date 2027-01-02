@@ -10618,7 +10618,8 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
         packed_buffer.reset(allocate(backend, weight_ctx.get(), &a, 1));
         if (!packed_buffer || !a->extra) return false;
     }
-    auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
+    // The packed kernel takes input batches: 35 columns are five batches of seven.
+    auto * b = repacked && n == 35 ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, k, 7, 5) : ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, k, n);
     auto * out = ggml_mul_mat(ctx.get(), a, b);
     ggml_tensor * bias = nullptr;
     if (bias_activation) {
@@ -10662,6 +10663,8 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
         }
         if (type == GGML_TYPE_Q8_0) {
             ggml_quantize_chunk(type, av.data(), aq.data(), 0, m, k, nullptr);
+            // The quantizer never writes -128, a file may: one in every row, at every position of a block.
+            if (repacked) for (int64_t row = 0; row < m; ++row) aq[row * ggml_row_size(type, k) + sizeof(ggml_fp16_t) + row % ggml_blck_size(type)] = 0x80;
             ggml_get_type_traits(type)->to_float(aq.data(), av.data(), k * m);
             ggml_quantize_chunk(type, bv.data(), bq.data(), 0, n, k, nullptr);
             ggml_get_type_traits(type)->to_float(bq.data(), reference_b.data(), k * n);
@@ -10764,7 +10767,7 @@ static bool test_optimized_plan_reuse(ggml_backend_t backend, ggml_type type = G
 }
 
 static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op_names_filter, const char * params_filter,
-                         printer * output_printer, const char * test_file_path, bool gfx1151_v1_suite, bool optimized_v1_suite, bool log_impl, bool bavx512_isa, bool vnni_isa, bool avx512_isa) {
+                         printer * output_printer, const char * test_file_path, bool gfx1151_v1_suite, bool optimized_v1_suite, bool log_impl, bool bavx512_isa, bool vnni_isa, bool avx512_isa, bool f16c_isa) {
     auto filter_test_cases = [](std::vector<std::unique_ptr<test_case>> & test_cases, const char * params_filter) {
         if (params_filter == nullptr) {
             return;
@@ -10865,7 +10868,7 @@ static bool test_backend(ggml_backend_t backend, test_mode mode, const char * op
             reuse_ok &= test_optimized_plan_reuse(backend);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_F32, false, GGML_UNARY_OP_COUNT, true);
             reuse_ok &= test_optimized_plan_reuse(backend, GGML_TYPE_Q8_0);
-            if (vnni_isa && backend_has_feature(backend, "REPACK") &&
+            if (f16c_isa && backend_has_feature(backend, "REPACK") &&
                 strcmp(ggml_backend_get_impl(backend), "optimized_v1") == 0) {
                 for (int64_t depth : {128, 512, 2048})
                     for (int64_t columns : {1, 2, 3, 4, 5, 6, 7, 35})
@@ -11211,17 +11214,18 @@ int main(int argc, char ** argv) {
             probe_pool = new_pool(&parameters);
             set_pool(backend, probe_pool);
         }
-        bool bavx512_isa = false, vnni_isa = false, avx512_isa = false;
+        bool bavx512_isa = false, vnni_isa = false, avx512_isa = false, f16c_isa = false;
 #if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED)
         avx512_isa = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
             __builtin_cpu_supports("avx512vl") && (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
         vnni_isa = __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw") &&
             __builtin_cpu_supports("f16c") &&
             (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
+        f16c_isa = __builtin_cpu_supports("f16c");
         bavx512_isa = __builtin_cpu_supports("avx512bf16") &&
             (!backend_params || strcmp(backend_params, "isa=avx2") != 0);
 #endif
-        bool ok = test_backend(backend, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, gfx1151_v1_suite, optimized_v1_suite, log_impl, bavx512_isa, vnni_isa, avx512_isa);
+        bool ok = test_backend(backend, mode, op_names_filter, params_filter, output_printer.get(), test_file_path, gfx1151_v1_suite, optimized_v1_suite, log_impl, bavx512_isa, vnni_isa, avx512_isa, f16c_isa);
 #if !(defined(__APPLE__) && defined(__aarch64__))
         if (optimized_v1_suite && mode == MODE_TEST && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU)
             ok = test_optimized_amx_bitwise(dev, backend_threads) && ok;

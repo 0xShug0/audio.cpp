@@ -44,9 +44,9 @@ struct ggml_cpu_optimized {
 ggml_backend_buffer_t ggml_cpu_optimized_alloc_weights(const ggml_cpu_optimized * impl,
         ggml_backend_t backend, ggml_context * ctx, ggml_tensor * const * weights, size_t count) {
 #if defined(GGML_CPU_OPTIMIZED_V1_SUPPORTED) && defined(GGML_USE_CPU_REPACK)
-    if (impl && impl->avx512 && __builtin_cpu_supports("avx512vnni") &&
-        __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("f16c")) {
-        return ggml_optimized_v1::alloc_weights(backend, ctx, weights, count);
+    if (impl && __builtin_cpu_supports("f16c")) {
+        const bool vnni = impl->avx512 && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512bw");
+        return ggml_optimized_v1::alloc_weights(backend, ctx, weights, count, vnni);
     }
 #else
     GGML_UNUSED(impl);
