@@ -1,4 +1,5 @@
 #include "engine/models/citrinet_asr/runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/dsp.h"
@@ -81,13 +82,6 @@ using Clock = std::chrono::steady_clock;
 
 using FeaturePack = CitrinetFrontendFeatures;
 
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
 
 core::TensorValue store_weight(
     core::BackendWeightStore & store,
@@ -350,6 +344,7 @@ class CitrinetRuntime::Graph {
         : weights_(std::move(weights)),
           backend_weights_(std::move(backend_weights)),
           frames_(frames),
+          graph_(execution_context, {"citrinet_asr", 512ULL * 1024 * 1024, 16384}),
           backend_(execution_context.backend()),
           compute_threads_(std::max(1, execution_context.config().threads)) {
         const auto build_start = Clock::now();
@@ -359,47 +354,16 @@ class CitrinetRuntime::Graph {
         if (backend_ == nullptr) {
             throw std::runtime_error("Citrinet execution backend is not initialized");
         }
-        ggml_init_params params{512ull * 1024ull * 1024ull, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize ggml context");
-        }
-        core::ModuleBuildContext build_ctx{
-            ctx_.get(),
-            "citrinet_asr",
-            execution_context.backend_type(),
-        };
+        auto & build_ctx = graph_.build_context();
         auto input = core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, weights_->config.n_mels, frames_}));
         input_ = input.tensor;
         ggml_set_input(input_);
         output_ = build_citrinet_graph(build_ctx, input, *backend_weights_).tensor;
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 16384, false);
-        ggml_build_forward_expand(graph_, output_);
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate graph");
-        }
-        if (engine::core::uses_host_graph_plan(backend_)) {
-            const auto plan_start = Clock::now();
-            plan_ = engine::core::create_backend_graph_plan_if_host(backend_, graph_);
-            plan_create_ms_ = engine::debug::elapsed_ms(plan_start, Clock::now());
-            if (plan_ == nullptr) {
-                throw std::runtime_error("failed to create Citrinet graph plan");
-            }
-        }
+        ggml_build_forward_expand(graph_.graph(), output_);
+        graph_.allocate();
         const auto build_end = Clock::now();
         debug::timing_log_scalar("citrinet.graph.build_ms", engine::debug::elapsed_ms(build_start, build_end));
-        debug::timing_log_scalar("citrinet.graph.plan_create_ms", plan_create_ms_);
-    }
-
-    ~Graph() {
-        if (plan_ != nullptr) {
-            engine::core::free_backend_graph_plan(backend_, plan_);
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
     }
 
     bool matches(const CitrinetWeights & weights, int64_t frames, ggml_backend_t backend, int threads) const {
@@ -422,12 +386,9 @@ class CitrinetRuntime::Graph {
         ggml_backend_tensor_set(input_, channels_first_.data(), 0, channels_first_.size() * sizeof(float));
         core::set_backend_threads(backend_, compute_threads_);
         const auto compute_start = Clock::now();
-        const ggml_status status = core::compute_backend_graph(backend_, graph_, plan_);
+        graph_.compute();
         ggml_backend_synchronize(backend_);
         const auto compute_end = Clock::now();
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("Citrinet graph compute failed");
-        }
         const size_t values = ggml_nelements(output_);
         if (raw_output_.size() != values) {
             raw_output_.resize(values);
@@ -458,15 +419,11 @@ class CitrinetRuntime::Graph {
     std::shared_ptr<const CitrinetWeights> weights_;
     std::shared_ptr<const CitrinetBackendWeights> backend_weights_;
     int64_t frames_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph graph_;
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
     ggml_backend_t backend_ = nullptr;
     int compute_threads_ = 1;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_backend_graph_plan_t plan_ = nullptr;
-    double plan_create_ms_ = 0.0;
     std::vector<float> channels_first_;
     std::vector<float> raw_output_;
     std::vector<float> row_major_output_;

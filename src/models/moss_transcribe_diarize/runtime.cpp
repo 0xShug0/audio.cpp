@@ -4,6 +4,7 @@
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/audio/resampling.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/modules/activation_modules.h"
@@ -15,8 +16,6 @@
 #include "engine/framework/runtime/partial_text.h"
 #include "engine/framework/sampling/hf_sampler.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
-
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -39,13 +38,6 @@ const char * const kDefaultPrompt =
     "请将音频转写为文本，每一段需以起始时间戳和说话人编号"
     "（[S01]、[S02]、[S03]…）开头，正文为对应的语音内容，"
     "并在段末标注结束时间戳，以清晰标明该段语音范围。";
-
-struct ContextDeleter {
-    void operator()(ggml_context * value) const { ggml_free(value); }
-};
-struct AllocatorDeleter {
-    void operator()(ggml_gallocr_t value) const { ggml_gallocr_free(value); }
-};
 
 }  // namespace
 
@@ -147,11 +139,9 @@ public:
         source_->release_storage();
         qwen3_runtime_ = std::make_unique<modules::CausalDecoderRuntime>(execution_, ar_config, ar_weights);
 
-        ctx_.reset(ggml_init({2 * 1024 * 1024, nullptr, true}));
-        if (!ctx_) {
-            throw std::runtime_error("MOSS-Transcribe-Diarize adaptor context allocation failed");
-        }
-        core::ModuleBuildContext ctx{ctx_.get(), "moss_transcribe_diarize", execution.backend_type()};
+        adaptor_graph_ = std::make_unique<core::PreparedGraph>(execution_,
+            core::PreparedGraphConfig{"moss_transcribe_diarize", 2 * 1024 * 1024, 256});
+        auto & ctx = adaptor_graph_->build_context();
         adaptor_input_ = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kAudioFrames, 4096}));
         ggml_set_input(adaptor_input_.tensor);
         auto projected = modules::LinearModule({4096, kHidden, true}).build(ctx, adaptor_input_, first);
@@ -159,29 +149,17 @@ public:
         projected = modules::LinearModule({kHidden, kHidden, true}).build(ctx, projected, second);
         adaptor_output_ = modules::LayerNormModule({kHidden, 1e-6f, true, true}).build(ctx, projected, norm);
         ggml_set_output(adaptor_output_.tensor);
-        adaptor_graph_ = ggml_new_graph_custom(ctx_.get(), 256, false);
-        ggml_build_forward_expand(adaptor_graph_, adaptor_output_.tensor);
-        adaptor_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-        if (!ggml_gallocr_alloc_graph(adaptor_allocator_.get(), adaptor_graph_)) {
-            throw std::runtime_error("MOSS-Transcribe-Diarize adaptor allocation failed");
-        }
-        core::prepare_host_graph_plan(execution_, adaptor_graph_, adaptor_plan_);
-        lookup_input_ = core::make_tensor(ctx, GGML_TYPE_I32, core::TensorShape::from_dims({kLookupSteps}));
-        ggml_set_input(lookup_input_.tensor);
-        lookup_output_ = modules::EmbeddingModule({vocab_, kHidden}).build(ctx, lookup_input_, ar_weights.token_embedding);
-        ggml_set_output(lookup_output_.tensor);
-        lookup_graph_ = ggml_new_graph_custom(ctx_.get(), 32, false);
-        ggml_build_forward_expand(lookup_graph_, lookup_output_.tensor);
-        lookup_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-        if (!ggml_gallocr_alloc_graph(lookup_allocator_.get(), lookup_graph_)) {
-            throw std::runtime_error("MOSS-Transcribe-Diarize embedding allocation failed");
-        }
-        core::prepare_host_graph_plan(execution_, lookup_graph_, lookup_plan_);
-    }
+        ggml_build_forward_expand(adaptor_graph_->graph(), adaptor_output_.tensor);
 
-    ~Impl() {
-        core::release_backend_graph_resources(execution_.backend(), adaptor_graph_, true);
-        core::release_backend_graph_resources(execution_.backend(), lookup_graph_, true);
+        adaptor_graph_->allocate();
+        lookup_ = std::make_unique<core::PreparedGraph>(execution_, core::PreparedGraphConfig{"lookup", 128 * 1024, 32});
+        auto & lookup_ctx = lookup_->build_context();
+        lookup_input_ = core::make_tensor(lookup_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({kLookupSteps}));
+        ggml_set_input(lookup_input_.tensor);
+        lookup_output_ = modules::EmbeddingModule({vocab_, kHidden}).build(lookup_ctx, lookup_input_, ar_weights.token_embedding);
+        ggml_set_output(lookup_output_.tensor);
+        ggml_build_forward_expand(lookup_->graph(), lookup_output_.tensor);
+        lookup_->allocate();
     }
 
     void start(const runtime::AudioBuffer & audio, const GenerationOptions & generation) {
@@ -232,9 +210,7 @@ public:
             const size_t count = std::min<size_t>(kLookupSteps, ids.size() - offset);
             std::copy_n(ids.begin() + offset, count, block.begin());
             core::write_tensor_i32(lookup_input_, block);
-            if (core::compute_graph(execution_, lookup_graph_, lookup_plan_) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("MOSS-Transcribe-Diarize embedding compute failed");
-            }
+            lookup_->compute();
             const auto values = core::read_tensor_f32(lookup_output_.tensor);
             std::copy_n(values.begin(), count * kHidden, embeddings.begin() + offset * kHidden);
         }
@@ -247,9 +223,7 @@ public:
             auto mel = mel_.compute(chunk, execution_.config().threads);
             const auto encoded = whisper_.encode_log_mel(mel.values);
             core::write_tensor_f32(adaptor_input_, encoded);
-            if (core::compute_graph(execution_, adaptor_graph_, adaptor_plan_) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("MOSS-Transcribe-Diarize adaptor compute failed");
-            }
+            adaptor_graph_->compute();
             const auto adapted = core::read_tensor_f32(adaptor_output_.tensor);
             const size_t tokens = (count + 1279) / 1280;
             for (size_t t = 0; t < tokens; ++t) {
@@ -327,14 +301,9 @@ private:
     float audio_rate_ = 12.5f;
     int64_t marker_seconds_ = 0;
     bool time_markers_ = false;
-    std::unique_ptr<ggml_context, ContextDeleter> ctx_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> adaptor_allocator_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> lookup_allocator_;
-    core::HostGraphPlan adaptor_plan_;
-    core::HostGraphPlan lookup_plan_;
+    std::unique_ptr<core::PreparedGraph> adaptor_graph_;
+    std::unique_ptr<core::PreparedGraph> lookup_;
     core::TensorValue adaptor_input_, adaptor_output_, lookup_input_, lookup_output_;
-    ggml_cgraph * adaptor_graph_ = nullptr;
-    ggml_cgraph * lookup_graph_ = nullptr;
 };
 
 TranscribeRuntime::TranscribeRuntime(const assets::ResourceBundle & resources, core::ExecutionContext & execution)

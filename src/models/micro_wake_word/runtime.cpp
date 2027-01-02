@@ -4,13 +4,12 @@
 #endif
 
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/structural_modules.h"
-
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -106,22 +105,16 @@ core::TensorValue apply_activation(
 }  // namespace
 
 struct Runtime::Impl {
-    struct ContextDeleter { void operator()(ggml_context * value) const { ggml_free(value); } };
-    struct AllocatorDeleter { void operator()(ggml_gallocr_t value) const { ggml_gallocr_free(value); } };
-
     ModelConfig model;
     core::ExecutionContext & execution;
     core::BackendWeightStore store;
-    std::unique_ptr<ggml_context, ContextDeleter> context;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> allocator;
-    core::HostGraphPlan plan;
+    std::optional<core::PreparedGraph> graph;
     core::TensorValue input;
     core::TensorValue output;
     std::vector<core::TensorValue> state_inputs;
     std::vector<core::TensorValue> state_outputs;
     float input_scale = 0.0F;
     int64_t input_zero_point = 0;
-    ggml_cgraph * graph = nullptr;
 #ifdef ENGINE_HAVE_NEON
     std::unique_ptr<NeonNetwork> neon_network;
 #endif
@@ -185,9 +178,8 @@ struct Runtime::Impl {
             throw std::runtime_error("microWakeWord neon network requires ENGINE_ENABLE_NEON=ON");
 #endif
         }
-        context.reset(ggml_init({8 * 1024 * 1024, nullptr, true}));
-        if (!context) throw std::runtime_error("microWakeWord graph context allocation failed");
-        core::ModuleBuildContext ctx{context.get(), "micro_wake_word", execution.backend_type()};
+        graph.emplace(execution, core::PreparedGraphConfig{"micro_wake_word", 8 * 1024 * 1024, 2048});
+        auto & ctx = graph->build_context();
         input = core::make_tensor(ctx, GGML_TYPE_F32, native_shape(infos[input_index].tflite_shape));
         ggml_set_input(input.tensor);
         std::unordered_map<int, core::TensorValue> values;
@@ -353,23 +345,15 @@ struct Runtime::Impl {
             ggml_set_output(value.tensor);
         }
         store.upload();
-        graph = ggml_new_graph_custom(context.get(), 2048, false);
-        ggml_build_forward_expand(graph, output.tensor);
-        for (const auto & value : state_outputs) ggml_build_forward_expand(graph, value.tensor);
+        ggml_build_forward_expand(graph->graph(), output.tensor);
+        for (const auto & value : state_outputs) ggml_build_forward_expand(graph->graph(), value.tensor);
         // Update recurrent state only after every consumer of the old state.
         for (size_t i = 0; i < state_inputs.size(); ++i) {
-            ggml_build_forward_expand(graph, ggml_cpy(ctx.ggml, state_outputs[i].tensor, state_inputs[i].tensor));
+            ggml_build_forward_expand(graph->graph(), ggml_cpy(ctx.ggml, state_outputs[i].tensor, state_inputs[i].tensor));
         }
-        core::validate_backend_graph_supported(execution.backend(), graph, "micro_wake_word");
-        allocator.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-        if (!allocator || !ggml_gallocr_alloc_graph(allocator.get(), graph)) {
-            throw std::runtime_error("microWakeWord graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution, graph, plan);
+        graph->allocate();
         clear();
     }
-
-    ~Impl() { if (graph) core::release_backend_graph_resources(execution.backend(), graph, true); }
 
     float run(const std::vector<float> & features) {
         if (features.size() != static_cast<size_t>(model.input_frames * model.feature_dim)) {
@@ -395,9 +379,7 @@ struct Runtime::Impl {
         } else
 #endif
         {
-            if (core::compute_graph(execution, graph, plan, "micro_wake_word") != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("microWakeWord graph compute failed");
-            }
+            graph->compute();
         }
         debug::timing_log_scalar("micro_wake_word.network_ms", debug::elapsed_ms(started));
         if (graph) result = core::read_tensor_f32(output.tensor);

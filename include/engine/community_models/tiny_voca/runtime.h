@@ -2,7 +2,7 @@
 
 #include "engine/community_models/tiny_voca/assets.h"
 #include "engine/community_models/tiny_voca/graph_cache.h"
-#include "engine/framework/core/backend.h"
+#include "engine/framework/core/execution_context.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -46,7 +46,7 @@ class TinyVocaRuntime {
 public:
     TinyVocaRuntime(
         std::shared_ptr<const TinyVocaAssets> assets,
-        core::BackendConfig backend_config,
+        core::ExecutionContext & execution,
         TinyVocaGraphCacheLimits graph_cache = {});
     ~TinyVocaRuntime();
 

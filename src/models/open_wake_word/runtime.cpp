@@ -4,6 +4,7 @@
 #include "engine/models/open_wake_word/neon_embedding.h"
 #endif
 #include "engine/framework/core/backend.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -13,7 +14,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <ggml-alloc.h>
 #include <limits>
 #include <stdexcept>
 
@@ -22,53 +22,28 @@ namespace {
 #ifdef ENGINE_HAVE_NEON
 namespace cpu = engine::neon;
 #endif
-class Graph {
-public:
-    explicit Graph(const core::ExecutionContext &execution)
-        : execution_(execution), context_(ggml_init({2 * 1024 * 1024, nullptr, true}), ggml_free),
-          allocator_(nullptr, ggml_gallocr_free) {
-        if (!context_) {
-            throw std::runtime_error("OpenWakeWord graph context allocation failed");
-        }
-    }
-    ~Graph() {
-        if (graph_) {
-            core::release_backend_graph_resources(execution_.backend(), graph_);
-        }
-    }
-    core::ModuleBuildContext context() {
-        return {context_.get(), "open_wake_word", execution_.backend_type()};
-    }
+struct Graph {
+    explicit Graph(const core::ExecutionContext & execution)
+        : prepared(execution, {"open_wake_word", 2 * 1024 * 1024, 4096}) {}
+
     void prepare() {
         ggml_set_output(output.tensor);
-        graph_ = ggml_new_graph_custom(context_.get(), 4096, false);
-        ggml_build_forward_expand(graph_, output.tensor);
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (!ggml_gallocr_alloc_graph(allocator_.get(), graph_)) {
-            throw std::runtime_error("OpenWakeWord graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution_, graph_, plan_);
+        ggml_build_forward_expand(prepared.graph(), output.tensor);
+        prepared.allocate();
     }
+
     std::vector<float> run(const std::vector<float> &values) {
         core::write_tensor_f32(input, values);
-        if (core::compute_graph(execution_, graph_, plan_, "open_wake_word") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("OpenWakeWord graph failed");
-        }
-        ggml_backend_synchronize(execution_.backend());
+        prepared.compute();
         return core::read_tensor_f32(output.tensor);
     }
-    core::TensorValue input, output;
 
-private:
-    const core::ExecutionContext &execution_;
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> context_;
-    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator_;
-    core::HostGraphPlan plan_;
-    ggml_cgraph *graph_ = nullptr;
+    core::PreparedGraph prepared;
+    core::TensorValue input, output;
 };
 
 void build_graph_embedding(Graph &graph, const Weights &weights, const GraphWeights &bound) {
-    auto ctx = graph.context();
+    auto &ctx = graph.prepared.build_context();
     graph.input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, 76, 32}));
     ggml_set_input(graph.input.tensor);
     auto value = graph.input;
@@ -112,7 +87,7 @@ void build_graph_embedding(Graph &graph, const Weights &weights, const GraphWeig
 }
 
 void build_graph_classifier(Graph &graph, const Weights &weights, const GraphWeights &bound) {
-    auto ctx = graph.context();
+    auto &ctx = graph.prepared.build_context();
     graph.input = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, 1536}));
     ggml_set_input(graph.input.tensor);
     auto value = graph.input;

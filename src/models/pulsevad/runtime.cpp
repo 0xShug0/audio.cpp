@@ -3,13 +3,12 @@
 
 #include "engine/framework/audio/dsp.h"
 #include "engine/framework/core/backend_weight_store.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/primitive_modules.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
-
-#include <ggml-alloc.h>
 
 #include <array>
 #include <cmath>
@@ -23,13 +22,9 @@ class PulseVADRuntime::Graph {
 public:
     Graph(const assets::TensorSource & source, core::ExecutionContext & execution,
           assets::TensorStorageType storage)
-        : execution_(execution), store_(execution.backend(), execution.backend_type(),
-                                       "pulsevad.weights", 128 * 1024) {
-        ctx_.reset(ggml_init({2 * 1024 * 1024, nullptr, true}));
-        if (!ctx_) {
-            throw std::runtime_error("PulseVAD graph context allocation failed");
-        }
-        core::ModuleBuildContext ctx{ctx_.get(), "pulsevad", execution.backend_type()};
+        : store_(execution.backend(), execution.backend_type(),
+                 "pulsevad.weights", 128 * 1024), graph_(execution, {"pulsevad", 2 * 1024 * 1024, 512}) {
+        auto & ctx = graph_.build_context();
         input_ = core::make_tensor(ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 64, 21}));
         ggml_set_input(input_.tensor);
         auto x = input_;
@@ -100,8 +95,7 @@ public:
         output_ = modules::LinearModule({channels, 2, true, GGML_PREC_F32}).build(ctx, x, classifier);
         ggml_set_output(output_.tensor);
         store_.upload();
-        graph_ = ggml_new_graph_custom(ctx_.get(), 512, false);
-        ggml_build_forward_expand(graph_, output_.tensor);
+        ggml_build_forward_expand(graph_.graph(), output_.tensor);
         // Fold explicit module broadcasts without changing other graph lowerings.
         runtime::GraphOptimizationOptions optimization;
         optimization.fold_commutative_lhs_repeats = false;
@@ -110,17 +104,8 @@ public:
         optimization.fold_identity_materializations = false;
         optimization.elide_noop_nodes = false;
         optimization.elide_metadata_only_ops = false;
-        runtime::optimize_graph(*graph_, optimization);
-        core::validate_backend_graph_supported(execution.backend(), graph_, "pulsevad");
-        allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend())));
-        if (!allocator_ || !ggml_gallocr_alloc_graph(allocator_.get(), graph_)) {
-            throw std::runtime_error("PulseVAD graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution, graph_, plan_);
-    }
-
-    ~Graph() {
-        core::release_backend_graph_resources(execution_.backend(), graph_, true);
+        runtime::optimize_graph(*graph_.graph(), optimization);
+        graph_.allocate();
     }
 
     std::vector<float> run(const std::vector<float> & features) {
@@ -128,27 +113,15 @@ public:
             throw std::runtime_error("PulseVAD features must have shape [1, 64, 21]");
         }
         core::write_tensor_f32(input_, features);
-        if (core::compute_graph(execution_, graph_, plan_, "pulsevad") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("PulseVAD graph compute failed");
-        }
+        graph_.compute();
         return core::read_tensor_f32(output_.tensor);
     }
 
 private:
-    struct ContextDeleter {
-        void operator()(ggml_context * value) const { ggml_free(value); }
-    };
-    struct AllocatorDeleter {
-        void operator()(ggml_gallocr_t value) const { ggml_gallocr_free(value); }
-    };
-    core::ExecutionContext & execution_;
     core::BackendWeightStore store_;
-    std::unique_ptr<ggml_context, ContextDeleter> ctx_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> allocator_;
-    core::HostGraphPlan plan_;
+    core::PreparedGraph graph_;
     core::TensorValue input_;
     core::TensorValue output_;
-    ggml_cgraph * graph_ = nullptr;
 };
 
 PulseVADRuntime::PulseVADRuntime(std::shared_ptr<const assets::TensorSource> source,

@@ -1,4 +1,5 @@
 #include "engine/models/samsone/runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/audio/mel_spectrogram_frontend.h"
@@ -20,7 +21,6 @@
 #include "engine/framework/modules/weight_binding.h"
 #include "engine/framework/tokenizers/llama_bpe.h"
 
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -44,14 +44,6 @@ constexpr int64_t kWhisperChannels = 384;
 constexpr int64_t kAudioTokens = 50;
 constexpr int64_t kPoolSize = kWhisperFrames / kAudioTokens;
 constexpr int64_t kLookupCapacity = 512;
-
-struct ContextDeleter {
-    void operator()(ggml_context * value) const { ggml_free(value); }
-};
-
-struct AllocatorDeleter {
-    void operator()(ggml_gallocr_t value) const { ggml_gallocr_free(value); }
-};
 
 std::string normalize_prompt(std::string prompt) {
     std::transform(prompt.begin(), prompt.end(), prompt.begin(), [](unsigned char value) {
@@ -186,10 +178,6 @@ public:
         assets_->weights->release_storage();
     }
 
-    ~Impl() {
-        release_auxiliary_graphs();
-    }
-
     std::string generate(
         const runtime::AudioBuffer & audio,
         const std::string & prompt,
@@ -289,11 +277,7 @@ private:
     }
 
     void build_auxiliary_graphs() {
-        projector_ggml_.reset(ggml_init({8 * 1024 * 1024, nullptr, true}));
-        if (!projector_ggml_) {
-            throw std::runtime_error("SAMSONE projector graph context allocation failed");
-        }
-        core::ModuleBuildContext projector_ctx{projector_ggml_.get(), "samsone.projector", execution_.backend_type()};
+        auto & projector_ctx = projector_graph_.build_context();
         auto projector_input = core::make_tensor(projector_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({kAudioTokens, kWhisperChannels}));
         projector_input_ = projector_input;
         auto residual = modules::LinearModule({kWhisperChannels, assets_->config.hidden_size, false}).build(projector_ctx, projector_input, projector_linear1_);
@@ -303,40 +287,24 @@ private:
         projector_output_ = modules::LayerNormModule({assets_->config.hidden_size, 1.0e-5F, true, true}).build(projector_ctx, hidden, projector_norm_).tensor;
         ggml_set_input(projector_input_.tensor);
         ggml_set_output(projector_output_);
-        projector_graph_ = ggml_new_graph_custom(projector_ggml_.get(), 512, false);
-        ggml_build_forward_expand(projector_graph_, projector_output_);
-        projector_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (!projector_allocator_ || !ggml_gallocr_alloc_graph(projector_allocator_.get(), projector_graph_)) {
-            throw std::runtime_error("SAMSONE projector graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution_, projector_graph_, projector_plan_);
+        ggml_build_forward_expand(projector_graph_.graph(), projector_output_);
+        projector_graph_.allocate();
 
-        lookup_ggml_.reset(ggml_init({8 * 1024 * 1024, nullptr, true}));
-        if (!lookup_ggml_) {
-            throw std::runtime_error("SAMSONE embedding graph context allocation failed");
-        }
-        core::ModuleBuildContext lookup_ctx{lookup_ggml_.get(), "samsone.embedding", execution_.backend_type()};
+        auto & lookup_ctx = lookup_graph_.build_context();
         auto ids = core::make_tensor(lookup_ctx, GGML_TYPE_I32, core::TensorShape::from_dims({kLookupCapacity}));
         lookup_input_ = ids;
         lookup_output_ = modules::EmbeddingModule({assets_->config.vocab_size, assets_->config.hidden_size}).build(lookup_ctx, ids, token_embedding_).tensor;
         ggml_set_input(lookup_input_.tensor);
         ggml_set_output(lookup_output_);
-        lookup_graph_ = ggml_new_graph_custom(lookup_ggml_.get(), 512, false);
-        ggml_build_forward_expand(lookup_graph_, lookup_output_);
-        lookup_allocator_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_.backend())));
-        if (!lookup_allocator_ || !ggml_gallocr_alloc_graph(lookup_allocator_.get(), lookup_graph_)) {
-            throw std::runtime_error("SAMSONE embedding graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution_, lookup_graph_, lookup_plan_);
+        ggml_build_forward_expand(lookup_graph_.graph(), lookup_output_);
+        lookup_graph_.allocate();
 
         separator_values_ = core::read_tensor_f32(separator_.tensor);
     }
 
     std::vector<float> project(const std::vector<float> & pooled) {
         core::write_tensor_f32(projector_input_, pooled);
-        if (core::compute_graph(execution_, projector_graph_, projector_plan_, "samsone.projector") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("SAMSONE projector graph compute failed");
-        }
+        projector_graph_.compute();
         return core::read_tensor_f32(projector_output_);
     }
 
@@ -347,29 +315,10 @@ private:
         std::vector<int32_t> padded(kLookupCapacity, 0);
         std::copy(ids.begin(), ids.end(), padded.begin());
         core::write_tensor_i32(lookup_input_, padded);
-        if (core::compute_graph(execution_, lookup_graph_, lookup_plan_, "samsone.embed") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("SAMSONE token embedding graph compute failed");
-        }
+        lookup_graph_.compute();
         auto values = core::read_tensor_f32(lookup_output_);
         values.resize(ids.size() * static_cast<size_t>(assets_->config.hidden_size));
         return values;
-    }
-
-    void release_auxiliary_graphs() {
-        if (lookup_graph_) {
-            core::release_backend_graph_resources(execution_.backend(), lookup_graph_, true);
-        }
-        lookup_allocator_.reset();
-        lookup_ggml_.reset();
-        lookup_plan_.reset();
-        lookup_graph_ = nullptr;
-        if (projector_graph_) {
-            core::release_backend_graph_resources(execution_.backend(), projector_graph_, true);
-        }
-        projector_allocator_.reset();
-        projector_ggml_.reset();
-        projector_plan_.reset();
-        projector_graph_ = nullptr;
     }
 
     std::shared_ptr<const SamsoneAssets> assets_;
@@ -387,16 +336,10 @@ private:
     modules::LinearWeights projector_linear1_;
     modules::LinearWeights projector_linear2_;
     modules::NormWeights projector_norm_;
-    std::unique_ptr<ggml_context, ContextDeleter> projector_ggml_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> projector_allocator_;
-    core::HostGraphPlan projector_plan_;
-    ggml_cgraph * projector_graph_ = nullptr;
+    core::PreparedGraph projector_graph_{execution_, {"samsone.projector", 8 * 1024 * 1024, 512}};
     core::TensorValue projector_input_;
     ggml_tensor * projector_output_ = nullptr;
-    std::unique_ptr<ggml_context, ContextDeleter> lookup_ggml_;
-    std::unique_ptr<ggml_gallocr, AllocatorDeleter> lookup_allocator_;
-    core::HostGraphPlan lookup_plan_;
-    ggml_cgraph * lookup_graph_ = nullptr;
+    core::PreparedGraph lookup_graph_{execution_, {"samsone.embedding", 8 * 1024 * 1024, 512}};
     core::TensorValue lookup_input_;
     ggml_tensor * lookup_output_ = nullptr;
 };

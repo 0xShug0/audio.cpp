@@ -1,4 +1,5 @@
 #include "engine/models/ast_audioset/runtime.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/core/backend_weight_store.h"
@@ -14,7 +15,6 @@
 #include "engine/framework/modules/transformers/transformer_blocks.h"
 #include "engine/framework/modules/weight_binding.h"
 
-#include "ggml-alloc.h"
 
 #include <algorithm>
 #include <chrono>
@@ -27,12 +27,6 @@ namespace engine::models::ast_audioset {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-struct ContextDeleter {
-    void operator()(ggml_context * context) const noexcept {
-        if (context != nullptr) ggml_free(context);
-    }
-};
 
 struct BackendWeights {
     std::unique_ptr<core::BackendWeightStore> store;
@@ -121,18 +115,17 @@ struct Runtime::Impl {
             core::ExecutionContext & execution,
             bool use_flash_attention)
             : config_(config), weights_(std::move(weights)), backend_(execution.backend()),
-              threads_(std::max(1, execution.config().threads)) {
+              threads_(std::max(1, execution.config().threads)),
+              graph_(execution, {"ast_audioset", 64ULL * 1024 * 1024, 8192}) {
             if (backend_ == nullptr) {
                 throw std::runtime_error("invalid AST graph configuration");
             }
-            ggml_init_params params{64ULL * 1024ULL * 1024ULL, nullptr, true};
-            context_.reset(ggml_init(params));
-            if (!context_) throw std::runtime_error("failed to create AST graph context");
-            core::ModuleBuildContext build{context_.get(), "ast_audioset", execution.backend_type()};
+            auto & build = graph_.build_context();
             auto input = core::make_tensor(
                 build, GGML_TYPE_F32,
                 core::TensorShape::from_dims({1, 1, config_.num_mel_bins, config_.max_length}));
             input_ = input.tensor;
+            ggml_set_input(input_);
 
             const int64_t frequency_patches =
                 (config_.num_mel_bins - config_.patch_size) / config_.frequency_stride + 1;
@@ -178,17 +171,8 @@ struct Runtime::Impl {
             }).build(build, pooled, weights_->classifier);
             output_ = output.tensor;
             ggml_set_output(output_);
-            graph_ = ggml_new_graph_custom(context_.get(), 8192, false);
-            ggml_build_forward_expand(graph_, output_);
-            allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-            if (allocator_ == nullptr || !ggml_gallocr_reserve(allocator_, graph_) ||
-                !ggml_gallocr_alloc_graph(allocator_, graph_)) {
-                throw std::runtime_error("failed to allocate AST graph");
-            }
-        }
-
-        ~Graph() {
-            if (allocator_ != nullptr) ggml_gallocr_free(allocator_);
+            ggml_build_forward_expand(graph_.graph(), output_);
+            graph_.allocate();
         }
 
         std::vector<float> run(const std::vector<float> & input) {
@@ -197,9 +181,7 @@ struct Runtime::Impl {
             ggml_backend_tensor_set(input_, input.data(), 0, input.size() * sizeof(float));
             core::set_backend_threads(backend_, threads_);
             const auto started = Clock::now();
-            const auto status = core::compute_backend_graph(backend_, graph_);
-            ggml_backend_synchronize(backend_);
-            if (status != GGML_STATUS_SUCCESS) throw std::runtime_error("AST graph compute failed");
+            graph_.compute();
             std::vector<float> output(config_.labels.size());
             ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
             debug::timing_log_scalar("ast_audioset.graph_ms", debug::elapsed_ms(started));
@@ -211,11 +193,9 @@ struct Runtime::Impl {
         std::shared_ptr<const BackendWeights> weights_;
         ggml_backend_t backend_ = nullptr;
         int threads_ = 1;
-        std::unique_ptr<ggml_context, ContextDeleter> context_;
+        core::PreparedGraph graph_;
         ggml_tensor * input_ = nullptr;
         ggml_tensor * output_ = nullptr;
-        ggml_cgraph * graph_ = nullptr;
-        ggml_gallocr_t allocator_ = nullptr;
     };
 
     Impl(

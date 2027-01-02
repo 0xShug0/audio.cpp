@@ -1,4 +1,5 @@
 #include "engine/models/owsm_ctc/model.h"
+#include "engine/framework/core/prepared_graph.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
@@ -13,7 +14,6 @@
 #include "engine/framework/sampling/greedy_decode.h"
 #include "engine/framework/runtime/graph_optimizer.h"
 
-#include <ggml-alloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,60 +30,10 @@ using core::TensorValue;
 constexpr size_t kGraphNodes = 65536;
 constexpr float kLayerNormEps = 1.0e-12F;
 
-struct Graph {
-    core::ExecutionContext & execution;
-    ggml_context * context = nullptr;
-    ggml_cgraph * graph = nullptr;
-    ggml_gallocr_t allocator = nullptr;
-    core::HostGraphPlan plan;
-
-    Graph(core::ExecutionContext & execution, size_t context_bytes) : execution(execution) {
-        context = ggml_init({context_bytes, nullptr, true});
-        if (!context) {
-            throw std::runtime_error("OWSM-CTC v4 graph context allocation failed");
-        }
-        graph = ggml_new_graph_custom(context, kGraphNodes, false);
-        allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution.backend()));
-    }
-    ~Graph() {
-        plan.reset();
-        core::release_backend_graph_resources(execution.backend(), graph, true);
-        ggml_gallocr_free(allocator);
-        ggml_free(context);
-    }
-    void allocate() {
-        if (execution.backend_type() == core::BackendType::Cpu) {
-            // Broadcast biases and scales without materializing full activation-sized copies.
-            runtime::GraphOptimizationOptions options;
-            options.backend = runtime::GraphOptimizationBackend::Cpu;
-            options.fold_commutative_lhs_repeats = false;
-            options.fold_two_sided_broadcast_repeats = false;
-            options.fold_unary_broadcast_repeats = false;
-            options.fold_identity_materializations = false;
-            options.elide_noop_nodes = false;
-            options.elide_metadata_only_ops = false;
-            runtime::optimize_graph(*graph, options);
-        }
-        core::validate_backend_graph_supported(execution.backend(), graph, "OWSM-CTC v4");
-        if (!ggml_gallocr_alloc_graph(allocator, graph)) {
-            throw std::runtime_error("OWSM-CTC v4 graph allocation failed");
-        }
-        core::prepare_host_graph_plan(execution, graph, plan);
-    }
-    void compute() {
-        if (core::compute_graph(execution, graph, plan, "OWSM-CTC v4") != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("OWSM-CTC v4 graph execution failed");
-        }
-    }
-};
-
 }  // namespace
 
 struct OWSMCTCV4EBranchformerRuntime::Graphs {
-    std::unique_ptr<ggml_context, decltype(&ggml_free)> state_context{nullptr, ggml_free};
-    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> state_buffer{
-        nullptr, ggml_backend_buffer_free};
-    Graph encoder;
+    core::PreparedGraph encoder;
     TensorValue features;
     TensorValue prefix;
     TensorValue prompt;
@@ -93,33 +43,24 @@ struct OWSMCTCV4EBranchformerRuntime::Graphs {
     TensorValue tokens;
 
     Graphs(core::ExecutionContext & execution, const OWSMCTCV4Config & config,
-           const OWSMCTCV4Weights & weights) : encoder(execution, 32 * 1024 * 1024) {
-        state_context.reset(ggml_init({4 * 1024 * 1024, nullptr, true}));
-        if (!state_context) {
-            throw std::runtime_error("OWSM-CTC v4 state context allocation failed");
-        }
-        core::ModuleBuildContext ctx{};
-        ctx.ggml = state_context.get();
-        ctx.backend_type = execution.backend_type();
-        ctx.module_instance_name = "owsm_ctc.ctc_encoder";
+           const OWSMCTCV4Weights & weights)
+        : encoder(execution, {"owsm_ctc.ctc_encoder", 32 * 1024 * 1024, kGraphNodes, 4 * 1024 * 1024}) {
+        auto & state = encoder.persistent_build_context();
         const auto d = config.hidden_size;
         const auto p = config.prompt_hidden_size;
         const auto frames = config.encoder_frames + 2;
-        features = core::make_tensor(ctx, GGML_TYPE_F32,
+        features = core::make_tensor(state, GGML_TYPE_F32,
             TensorShape::from_dims({1, config.frontend_frames, 128}));
-        prefix = core::make_tensor(ctx, GGML_TYPE_I32, TensorShape::from_dims({1, 2}));
-        prompt = core::make_tensor(ctx, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
-        positions = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1, frames, d}));
-        prompt_position = core::make_tensor(ctx, GGML_TYPE_F32, TensorShape::from_dims({1, 1, p}));
-        memory_mask = core::make_tensor(ctx, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
+        prefix = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, 2}));
+        prompt = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
+        positions = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, frames, d}));
+        prompt_position = core::make_tensor(state, GGML_TYPE_F32, TensorShape::from_dims({1, 1, p}));
+        memory_mask = core::make_tensor(state, GGML_TYPE_I32, TensorShape::from_dims({1, 1}));
         for (auto input : {features, prefix, prompt, positions, prompt_position, memory_mask}) {
             ggml_set_input(input.tensor);
         }
-        state_buffer.reset(ggml_backend_alloc_ctx_tensors(state_context.get(), execution.backend()));
-        if (!state_buffer) {
-            throw std::runtime_error("OWSM-CTC v4 state allocation failed");
-        }
-        ctx.ggml = encoder.context;
+        encoder.allocate_persistent();
+        auto & ctx = encoder.build_context();
 
         const modules::EmbeddingModule embedding({config.vocabulary_size, p});
         auto memory = embedding.build(ctx, prompt, {weights.embedding});
@@ -187,7 +128,19 @@ struct OWSMCTCV4EBranchformerRuntime::Graphs {
         }
         tokens = sampling::GreedyDecodeModule().build(ctx, logits);
         ggml_set_output(tokens.tensor);
-        ggml_build_forward_expand(encoder.graph, tokens.tensor);
+        ggml_build_forward_expand(encoder.graph(), tokens.tensor);
+        if (execution.backend_type() == core::BackendType::Cpu) {
+            // Broadcast biases and scales without materializing full activation-sized copies.
+            runtime::GraphOptimizationOptions options;
+            options.backend = runtime::GraphOptimizationBackend::Cpu;
+            options.fold_commutative_lhs_repeats = false;
+            options.fold_two_sided_broadcast_repeats = false;
+            options.fold_unary_broadcast_repeats = false;
+            options.fold_identity_materializations = false;
+            options.elide_noop_nodes = false;
+            options.elide_metadata_only_ops = false;
+            runtime::optimize_graph(*encoder.graph(), options);
+        }
         encoder.allocate();
         std::vector<float> pe(static_cast<size_t>(frames * d));
         for (int64_t t = 0; t < frames; ++t) {
