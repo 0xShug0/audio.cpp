@@ -305,7 +305,7 @@ std::string batch_manifest_to_json(const AppBatchResult & batch) {
         if (item.result.audio_output.has_value()) {
             out << ",\"sample_rate\":" << item.result.audio_output->sample_rate
                 << ",\"channels\":" << item.result.audio_output->channels
-                << ",\"samples\":" << item.result.audio_output->samples.size();
+                << ",\"samples\":" << item.released_audio_samples.value_or(item.result.audio_output->samples.size());
         }
         out << "}";
     }

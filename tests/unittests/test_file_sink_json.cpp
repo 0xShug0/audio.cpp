@@ -116,6 +116,8 @@ void test_emit_task_result_serializes_all_file_outputs() {
     minitts::app::AppBatchResult batch;
     minitts::app::AppRequestResult item;
     item.id = value;
+    item.result.audio_output = engine::runtime::AudioBuffer{24000, 1, {}};
+    item.released_audio_samples = 17;
     batch.results.push_back(std::move(item));
     batch.chapters.push_back({"chapter\"1", 7, 9});
     const auto manifest_path = root / "batch.json";
@@ -125,6 +127,8 @@ void test_emit_task_result_serializes_all_file_outputs() {
     const std::string manifest_json = read_file(manifest_path);
     const auto manifest = engine::io::json::parse(manifest_json);
     require(manifest.require("requests").as_array().size() == 1, "batch request schema");
+    require(manifest.require("requests").as_array()[0].require("samples").as_i64() == 17,
+            "manifest keeps released audio sample count");
     require(manifest.require("chapters").as_array()[0].require("start_sample").as_i64() == 7,
             "batch chapter start number");
     require(manifest.require("requests").as_array()[0].require("id").as_string() == value,

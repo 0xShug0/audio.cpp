@@ -23,6 +23,7 @@ struct Record {
     size_t loads = 0, created = 0, live = 0;
     std::vector<size_t> live_at_load;
     bool fail_prepare = false, fail_run = false;
+    bool output_audio = false;
 };
 
 class RecordingSession final : public rt::IOfflineVoiceTaskSession,
@@ -46,6 +47,7 @@ public:
         record_->executed.push_back(request.options);
         if (record_->fail_run) throw std::runtime_error("controlled execution failure");
         rt::TaskResult out;
+        if (record_->output_audio) out.audio_output = rt::AudioBuffer{24000, 1, {0.25f, -0.5f}};
         if (record_->forward) {
             const rt::AudioBuffer audio{24000, 1, {0.1234567f, -0.7654321f}};
             if (record_->executed.size() == 1) {
@@ -257,6 +259,31 @@ void application_dispatch(const std::filesystem::path & root) {
     minitts::app::run_json_workflow(registry, options);
     resolved(record->executed.back());
     require(record->prepared.back() == record->executed.back(), "workflow preparation aligned");
+}
+
+void batch_audio_lifetime() {
+    auto record = std::make_shared<Record>();
+    record->output_audio = true;
+    RecordingSession session(record, rt::RunMode::Offline);
+    minitts::app::AppBatchRequest batch;
+    batch.requests.push_back({"one", {}});
+    batch.requests.push_back({"two", {}});
+    const auto complete = minitts::app::run_offline_batch(session, session, batch, minitts::app::AudioMergeMode::None);
+    require_eq(complete.results[0].result.audio_output->samples.size(), size_t{2}, "default retains samples");
+    const auto no_callback = minitts::app::run_offline_batch(session, session, batch, minitts::app::AudioMergeMode::None, {}, true);
+    require_eq(no_callback.results[0].result.audio_output->samples.size(), size_t{2}, "no callback retains samples");
+    size_t callbacks = 0;
+    const auto callback = [&](size_t, const minitts::app::AppRequestResult & item) {
+        require_eq(item.result.audio_output->samples.size(), size_t{2}, "callback sees complete samples");
+        ++callbacks;
+    };
+    const auto released = minitts::app::run_offline_batch(session, session, batch, minitts::app::AudioMergeMode::None, callback, true);
+    require_eq(callbacks, size_t{2}, "callback sees both items");
+    require(released.results[0].result.audio_output->samples.empty(), "completed samples released");
+    require_eq(*released.results[0].released_audio_samples, size_t{2}, "sample count retained");
+    const auto merged = minitts::app::run_offline_batch(session, session, batch, minitts::app::AudioMergeMode::Concat, callback, true);
+    require_eq(merged.merged_audio->samples.size(), size_t{4}, "concatenation retains audio");
+    require_eq(merged.chapters[1].start_sample, int64_t{2}, "chapter boundaries retained");
 }
 void mixed_batch_seed_restoration(const std::filesystem::path & root) {
     for (const auto & seeds : {std::vector<std::string>{"42", "42", "42"},
@@ -583,6 +610,7 @@ int main(int argc, char ** argv) {
             workflow_bounded_batches(root);
         }
         mixed_batch_seed_restoration(root);
+        batch_audio_lifetime();
         std::filesystem::remove_all(root);
         engine::debug::timing_log_scalar("session.wall_ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         std::cout << "request seed dispatch passed\n";

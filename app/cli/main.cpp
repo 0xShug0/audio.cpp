@@ -1077,7 +1077,8 @@ int audiocpp_cli_main(int argc, char ** argv) {
                                           (text_out->stem().string() + "_" + request_id + text_out->extension().string());
                         write_text_output(item.result, path, "text_out[" + request_id + "]", status_out);
                     }
-                });
+                },
+                true);
             minitts::app::emit_batch_summary(batch_result, outputs, &status_out);
             return 0;
         }
