@@ -73,6 +73,23 @@ private:
     bool finalized_ = false;
 };
 
+class SecondsPolicySession final : public RecordingSession {
+public:
+    explicit SecondsPolicySession(double chunk_seconds)
+        : RecordingSession(0), chunk_seconds_(chunk_seconds) {}
+
+    engine::runtime::StreamingPolicy streaming_policy() const override {
+        engine::runtime::StreamingPolicy policy;
+        policy.input = engine::runtime::StreamingInputKind::AudioChunks;
+        policy.output = engine::runtime::StreamingOutputKind::FinalResult;
+        policy.preferred_audio_chunk_seconds = chunk_seconds_;
+        return policy;
+    }
+
+private:
+    double chunk_seconds_ = 0.0;
+};
+
 class PullSession : public RecordingSession {
 public:
     PullSession() : RecordingSession(0) {}
@@ -329,6 +346,116 @@ void test_format_parsing_and_validation() {
     require(bad_format_rejected, "non-positive sample rate must be rejected");
 }
 
+void test_multichannel_start_sample_counts_frames_and_scales_chunk_size() {
+    constexpr int kChannels = 2;
+    constexpr int64_t kFrames = 1000;
+    std::vector<int16_t> pcm(static_cast<size_t>(kFrames * kChannels));
+    for (int64_t frame = 0; frame < kFrames; ++frame) {
+        pcm[static_cast<size_t>(frame * kChannels)] = static_cast<int16_t>(frame + 1);
+        pcm[static_cast<size_t>(frame * kChannels + 1)] = static_cast<int16_t>(-(frame + 1));
+    }
+    auto buffer = audio_format(kChannels);
+    buffer.samples.reserve(pcm.size());
+    for (const int16_t value : pcm) {
+        buffer.samples.push_back(static_cast<float>(value) / 32768.0F);
+    }
+
+    // preferred_audio_chunk_samples is in frames: 400 stereo frames = 800 interleaved samples.
+    RecordingSession buffered(400);
+    minitts::app::run_streaming_task(buffered, audio_request(buffer), nullptr);
+    RecordingSession streamed(400);
+    std::istringstream input(s16le_bytes(pcm));
+    const auto stream = pcm_stream(input, kChannels);
+    minitts::app::run_streaming_task(streamed, audio_request(buffer), nullptr, stream);
+
+    for (const RecordingSession * session : {&buffered, &streamed}) {
+        require_eq(session->chunks.size(), size_t{3}, "stereo chunk count");
+        require_eq(session->chunks[0].samples.size(), size_t{800}, "stereo chunk 0 samples");
+        require_eq(session->chunks[1].samples.size(), size_t{800}, "stereo chunk 1 samples");
+        require_eq(session->chunks[2].samples.size(), size_t{400}, "stereo chunk 2 samples");
+        require_eq(session->chunks[0].start_sample, int64_t{0}, "stereo chunk 0 start_sample");
+        require_eq(session->chunks[1].start_sample, int64_t{400}, "stereo chunk 1 start_sample");
+        require_eq(session->chunks[2].start_sample, int64_t{800}, "stereo chunk 2 start_sample");
+        require(flatten(session->chunks) == buffer.samples, "stereo samples preserved");
+    }
+
+    // preferred_audio_chunk_seconds also advances start_sample in frames (0, 400, 800), not 2x.
+    SecondsPolicySession by_seconds(0.025);
+    minitts::app::run_streaming_task(by_seconds, audio_request(buffer), nullptr);
+    require_eq(by_seconds.chunks.size(), size_t{3}, "stereo seconds chunk count");
+    require_eq(by_seconds.chunks[0].start_sample, int64_t{0}, "stereo seconds chunk 0 start_sample");
+    require_eq(by_seconds.chunks[1].start_sample, int64_t{400}, "stereo seconds chunk 1 start_sample");
+    require_eq(by_seconds.chunks[2].start_sample, int64_t{800}, "stereo seconds chunk 2 start_sample");
+}
+
+void test_multichannel_non_divisible_chunk_samples_preserves_all_frames() {
+    constexpr int kChannels = 3;
+    constexpr int64_t kFrames = 1200;
+    std::vector<int16_t> pcm(static_cast<size_t>(kFrames * kChannels));
+    for (int64_t frame = 0; frame < kFrames; ++frame) {
+        pcm[static_cast<size_t>(frame * kChannels + 0)] = static_cast<int16_t>(frame + 1);
+        pcm[static_cast<size_t>(frame * kChannels + 1)] = static_cast<int16_t>(frame + 5001);
+        pcm[static_cast<size_t>(frame * kChannels + 2)] = static_cast<int16_t>(-(frame + 1));
+    }
+    auto buffer = audio_format(kChannels);
+    buffer.samples.reserve(pcm.size());
+    for (const int16_t value : pcm) {
+        buffer.samples.push_back(static_cast<float>(value) / 32768.0F);
+    }
+
+    // 512 is not divisible by 3: both buffered and live PCM must scale by channels and keep all frames.
+    RecordingSession buffered(512);
+    minitts::app::run_streaming_task(buffered, audio_request(buffer), nullptr);
+    RecordingSession streamed(512);
+    std::istringstream input(s16le_bytes(pcm));
+    const auto stream = pcm_stream(input, kChannels);
+    minitts::app::run_streaming_task(streamed, audio_request(buffer), nullptr, stream);
+
+    for (const RecordingSession * session : {&buffered, &streamed}) {
+        require_eq(session->chunks.size(), size_t{3}, "3ch chunk count");
+        require_eq(session->chunks[0].samples.size(), size_t{512 * 3}, "3ch chunk 0 samples");
+        require_eq(session->chunks[1].samples.size(), size_t{512 * 3}, "3ch chunk 1 samples");
+        require_eq(session->chunks[2].samples.size(), size_t{176 * 3}, "3ch chunk 2 samples");
+        require_eq(session->chunks[0].start_sample, int64_t{0}, "3ch chunk 0 start_sample");
+        require_eq(session->chunks[1].start_sample, int64_t{512}, "3ch chunk 1 start_sample");
+        require_eq(session->chunks[2].start_sample, int64_t{1024}, "3ch chunk 2 start_sample");
+        require(flatten(session->chunks) == buffer.samples, "3ch samples preserved without channel shift");
+    }
+}
+
+void test_pcm_stream_unaligned_max_samples_preserves_alignment() {
+    const std::vector<int16_t> pcm{10, -10, 20, -20, 30, -30, 40, -40, 50, -50};
+    std::istringstream input(s16le_bytes(pcm));
+    auto stream = pcm_stream(input, 2);
+
+    std::vector<float> all;
+    std::vector<float> block;
+    while (true) {
+        block.clear();
+        const bool more = stream.read(5, block);  // odd max_samples on stereo must round down to 2 frames (4 samples)
+        require(block.size() % 2 == 0, "stereo read must yield whole frames");
+        all.insert(all.end(), block.begin(), block.end());
+        if (!more) {
+            break;
+        }
+    }
+    require_eq(all.size(), pcm.size(), "unaligned stereo read must not drop samples");
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        require(all[i] == static_cast<float>(pcm[i]) / 32768.0F,
+                "unaligned stereo sample " + std::to_string(i) + " misaligned");
+    }
+
+    std::istringstream tiny(s16le_bytes({10, -10}));
+    auto tiny_stream = pcm_stream(tiny, 2);
+    bool rejected = false;
+    try {
+        (void)tiny_stream.read(1, block);
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    require(rejected, "max_samples smaller than one multi-channel frame must be rejected");
+}
+
 }  // namespace
 
 int main() {
@@ -342,6 +469,9 @@ int main() {
         test_live_format_contract_is_not_mistaken_for_empty_audio();
         test_malformed_buffer_is_rejected_before_any_chunk();
         test_format_parsing_and_validation();
+        test_multichannel_start_sample_counts_frames_and_scales_chunk_size();
+        test_multichannel_non_divisible_chunk_samples_preserves_all_frames();
+        test_pcm_stream_unaligned_max_samples_preserves_alignment();
     } catch (const std::exception & error) {
         std::cerr << "streaming_audio_input_test failed: " << error.what() << '\n';
         return 1;
