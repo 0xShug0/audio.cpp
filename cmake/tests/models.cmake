@@ -1609,6 +1609,9 @@ if (reuse IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_reuse_scan tests/reuse/test_scan.cpp app/cli/args.cpp)
     target_link_libraries(test_reuse_scan PRIVATE engine_runtime ggml)
     target_include_directories(test_reuse_scan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(test_reuse_weight_storage tests/reuse/test_weight_storage.cpp app/cli/args.cpp)
+    target_link_libraries(test_reuse_weight_storage PRIVATE engine_runtime ggml)
+    target_include_directories(test_reuse_weight_storage PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 # reverb

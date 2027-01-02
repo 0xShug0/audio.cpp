@@ -469,6 +469,10 @@ public:
         : assets_(std::move(assets)), execution_(execution),
           store_(execution.backend(), execution.backend_type(), "reuse.weights", 4 * 1024 * 1024) {
         const auto & source = *assets_->tensors;
+        // Mamba activations can exceed FP16 range, and VULKAN_F32_INPUTS keeps them in F32
+        // only for F32 weights. Every 2-D tensor other than A_log is a Mamba projection.
+        const auto projection_storage = execution.backend_type() == core::BackendType::Vulkan
+            ? assets::TensorStorageType::F32 : storage;
         for (const auto & metadata : source.tensors()) {
             const auto & name = metadata.name;
             const auto & shape = metadata.shape;
@@ -481,6 +485,8 @@ public:
             } else if (shape.size() == 3) {
                 weights_.emplace(name, store_.load_tensor_as_shape(source, name, assets::TensorStorageType::F32,
                     shape, TensorShape::from_dims({256, 4})));
+            } else if (shape.size() == 2) {
+                weights_.emplace(name, store_.load_tensor(source, name, projection_storage, shape));
             } else {
                 weights_.emplace(name, store_.load_tensor(source, name,
                     shape.size() == 1 ? assets::TensorStorageType::F32 : storage, shape));
