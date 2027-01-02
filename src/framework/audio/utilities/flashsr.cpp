@@ -1,7 +1,7 @@
 #include "engine/framework/audio/utilities/flashsr.h"
 
 #include "engine/framework/assets/tensor_source.h"
-#include "engine/framework/core/backend.h"
+#include "engine/framework/core/prepared_graph.h"
 #include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/activation_modules.h"
 #include "engine/framework/modules/conv_modules.h"
@@ -34,20 +34,6 @@ constexpr int kFlashSrChannels = 32;
 constexpr int kFlashSrActivationKernel = 12;
 constexpr int kFlashSrActivationRatio = 2;
 constexpr float kFlashSrOutputScale = 0.9990000128746033f;
-
-struct GgmlContextDeleter {
-    void operator()(ggml_context * ctx) const noexcept {
-        if (ctx != nullptr) {
-            ggml_free(ctx);
-        }
-    }
-};
-
-struct BackendDeleter {
-    void operator()(ggml_backend * backend) const noexcept {
-        core::free_backend(backend);
-    }
-};
 
 std::string shape_string(const engine::assets::TensorDataF32 & tensor) {
     std::ostringstream oss;
@@ -178,8 +164,8 @@ std::vector<float> make_diagonal_filter_weights(const std::vector<float> & filte
 }  // namespace
 
 struct FlashSrWeights {
-    std::unique_ptr<ggml_backend, BackendDeleter> backend;
-    core::BackendType backend_type = core::BackendType::Cpu;
+    explicit FlashSrWeights(const core::BackendConfig & config) : execution(config) {}
+    core::ExecutionContext execution;
     int threads = 1;
     std::shared_ptr<core::BackendWeightStore> store;
     Conv1dLayer conv_pre;
@@ -321,7 +307,7 @@ std::vector<float> normalize_output(const std::vector<float> & input) {
 }
 
 // ---------------------------------------------------------------------------
-// CPU fast path for the FlashSR U-Net (enabled by default; set
+// CPU fast path for the FlashSR residual network (enabled by default; set
 // AUDIOCPP_FLASHSR_DSP=0 to compare against the generic graph).
 //
 // The generic ggml graph expresses every convolution as im2col + mul_mat and
@@ -420,6 +406,9 @@ inline void conv1d_direct(
                     // without aliasing the input or changing the reduction order.
                     float * ap = acc + (begin - p0);
                     const float * xp = row + begin + shift;
+                    #if defined(__GNUC__) && __GNUC__ >= 8 && defined(__x86_64__)
+                    #pragma GCC unroll 4
+                    #endif
                     for (int64_t i = 0; i < end - begin; ++i) {
                         ap[i] += weight * xp[i];
                     }
@@ -620,6 +609,9 @@ public:
                     }
                     float * ap = acc + (begin - p0);
                     const float * xp = row + begin + shift;
+                    #if defined(__GNUC__) && __GNUC__ >= 8 && defined(__x86_64__)
+                    #pragma GCC unroll 4
+                    #endif
                     for (int64_t i = 0; i < end - begin; ++i) {
                         ap[i] += w * xp[i];
                     }
@@ -670,14 +662,10 @@ public:
         if (input_samples_ <= 0) {
             throw std::runtime_error("FlashSR graph input length must be positive");
         }
-        ggml_init_params params{64ull * 1024ull * 1024ull, nullptr, true};
-        ctx_.reset(ggml_init(params));
-        if (ctx_ == nullptr) {
-            throw std::runtime_error("failed to initialize FlashSR GGML context");
-        }
-        core::ModuleBuildContext build_ctx{ctx_.get(), "flashsr", weights.backend_type};
+        auto & build_ctx = graph_.build_context();
         auto input = core::make_tensor(build_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, 1, input_samples_}));
         input_ = input.tensor;
+        ggml_set_input(input_);
         auto x = conv1d(build_ctx, input, weights.conv_pre, 3, 1);
         x = modules::Interpolate1dModule({input_samples_ * 3, modules::Interpolate1dMode::Linear}).build(build_ctx, x);
         auto xs = resblock(build_ctx, x, weights.resblock2, weights, 11);
@@ -688,31 +676,8 @@ public:
         output = core::wrap_tensor(ggml_tanh(build_ctx.ggml, output.tensor), output.shape, GGML_TYPE_F32);
         output_ = output.tensor;
         ggml_set_output(output_);
-        graph_ = ggml_new_graph_custom(ctx_.get(), 65536, false);
-        ggml_build_forward_expand(graph_, output_);
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(weights.backend.get()));
-        if (gallocr_ == nullptr ||
-            !ggml_gallocr_reserve(gallocr_, graph_) ||
-            !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate FlashSR GGML graph");
-        }
-        if (core::uses_host_graph_plan(weights.backend.get())) {
-            plan_ = core::create_backend_graph_plan_if_host(weights.backend.get(), graph_);
-            if (plan_ == nullptr) {
-                throw std::runtime_error("failed to create FlashSR graph plan");
-            }
-        }
-    }
-
-    ~FlashSrGraph() {
-        core::release_backend_graph_resources(weights_.backend.get(), graph_);
-        if (plan_ != nullptr) {
-            auto * backend = weights_.backend.get();
-            core::free_backend_graph_plan(backend, plan_);
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
+        ggml_build_forward_expand(graph_.graph(), output_);
+        graph_.allocate();
     }
 
     bool matches(int64_t input_samples) const noexcept {
@@ -724,12 +689,8 @@ public:
             throw std::runtime_error("FlashSR input size changed without rebuilding graph");
         }
         ggml_backend_tensor_set(input_, waveform.data(), 0, waveform.size() * sizeof(float));
-        core::set_backend_threads(weights_.backend.get(), weights_.threads);
-        const auto status = core::compute_backend_graph(weights_.backend.get(), graph_, plan_, "FlashSR");
-        ggml_backend_synchronize(weights_.backend.get());
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("FlashSR GGML graph compute failed");
-        }
+        core::set_backend_threads(weights_.execution.backend(), weights_.threads);
+        graph_.compute();
         std::vector<float> output(ggml_nelements(output_));
         ggml_backend_tensor_get(output_, output.data(), 0, output.size() * sizeof(float));
         return output;
@@ -738,12 +699,9 @@ public:
 private:
     const FlashSrWeights & weights_;
     int64_t input_samples_ = 0;
-    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    core::PreparedGraph graph_{weights_.execution, {"flashsr", 64ull << 20, 65536}};
     ggml_tensor * input_ = nullptr;
     ggml_tensor * output_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_backend_graph_plan_t plan_ = nullptr;
 };
 
 FlashSrModel::FlashSrModel() = default;
@@ -775,11 +733,9 @@ FlashSrModel FlashSrModel::load_from_tensor_source(
     if (!source) {
         throw std::runtime_error("FlashSR tensor source is missing");
     }
-    auto weights = std::make_shared<FlashSrWeights>();
-    weights->backend.reset(core::init_backend(backend_config));
-    weights->backend_type = core::backend_type(weights->backend.get());
+    auto weights = std::make_shared<FlashSrWeights>(backend_config);
     weights->threads = std::max(1, backend_config.threads);
-    weights->store = std::make_shared<core::BackendWeightStore>(weights->backend.get(), weights->backend_type, "FlashSR", 32ull * 1024ull * 1024ull);
+    weights->store = std::make_shared<core::BackendWeightStore>(weights->execution.backend(), weights->execution.backend_type(), "FlashSR", 32ull * 1024ull * 1024ull);
     auto & store = *weights->store;
     weights->conv_pre = load_conv(store, *source, "conv_pre.weight", "conv_pre.bias", kFlashSrChannels, 1, 7);
     weights->conv_post = load_conv(store, *source, "conv_post.weight", "", 1, kFlashSrChannels, 7);
@@ -805,7 +761,7 @@ FlashSrModel FlashSrModel::load_from_tensor_source(
 // graph. It is CPU-only and enabled by default; set AUDIOCPP_FLASHSR_DSP=0 to
 // retain the generic graph for comparison or diagnostics.
 bool flashsr_dsp_enabled(const FlashSrWeights & weights) {
-    if (weights.backend_type != core::BackendType::Cpu) {
+    if (weights.execution.backend_type() != core::BackendType::Cpu) {
         return false;
     }
     const char * value = std::getenv("AUDIOCPP_FLASHSR_DSP");

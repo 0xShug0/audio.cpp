@@ -9,7 +9,8 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include "ggml.h"
-#include "ggml-alloc.h"
+#include "engine/framework/core/prepared_graph.h"
+#include "engine/framework/modules/unet.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -339,42 +340,6 @@ void copy_backend_tensor(
     const engine::core::TensorValue & src,
     const engine::core::TensorValue & dst) {
     ggml_backend_tensor_copy(src.tensor, dst.tensor);
-}
-
-void release_graph_resources(
-    const engine::core::ExecutionContext * execution_context,
-    ggml_cgraph *& graph,
-    ggml_context *& ggml,
-    ggml_gallocr_t & gallocr) {
-    if (execution_context != nullptr && graph != nullptr) {
-        engine::core::release_backend_graph_resources(execution_context->backend(), graph);
-        graph = nullptr;
-    }
-    if (gallocr != nullptr) {
-        ggml_gallocr_free(gallocr);
-        gallocr = nullptr;
-    }
-    if (ggml != nullptr) {
-        ggml_free(ggml);
-        ggml = nullptr;
-    }
-}
-
-void allocate_graph_resources(
-    const engine::core::ExecutionContext & execution_context,
-    ggml_cgraph * graph,
-    ggml_gallocr_t & gallocr,
-    const char * label) {
-    gallocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_context.backend()));
-    if (gallocr == nullptr ||
-        !ggml_gallocr_reserve(gallocr, graph) ||
-        !ggml_gallocr_alloc_graph(gallocr, graph)) {
-        if (gallocr != nullptr) {
-            ggml_gallocr_free(gallocr);
-            gallocr = nullptr;
-        }
-        throw std::runtime_error(std::string("failed to allocate backend tensors for ") + label);
-    }
 }
 
 int64_t valid_frames_from_mask(const std::vector<float> & mask, int64_t batch, int64_t frames) {
@@ -816,16 +781,6 @@ engine::core::TensorValue repeat_spks_bct(
     return engine::core::wrap_tensor(ggml_repeat(ctx.ggml, spks_bct.tensor, target.tensor), target.shape, GGML_TYPE_F32);
 }
 
-engine::core::TensorValue cat_channels_bct(
-    engine::core::ModuleBuildContext & ctx,
-    const engine::core::TensorValue & a,
-    const engine::core::TensorValue & b) {
-    return engine::core::wrap_tensor(
-        ggml_concat(ctx.ggml, a.tensor, b.tensor, engine::core::logical_axis_to_ggml_axis(3, 1)),
-        engine::core::TensorShape::from_dims({a.shape.dims[0], a.shape.dims[1] + b.shape.dims[1], a.shape.dims[2]}),
-        GGML_TYPE_F32);
-}
-
 engine::core::TensorValue add_time_bias_bct(
     engine::core::ModuleBuildContext & ctx,
     const engine::core::TensorValue & input_bct,
@@ -1144,20 +1099,8 @@ private:
             int64_t frames,
             int64_t hidden_size,
             const engine::core::BackendConfig &)
-            : execution_context_(weights.execution_context) {
-            ggml_init_params params = {};
-            params.mem_size = 32ull * 1024ull * 1024ull;
-            params.mem_buffer = nullptr;
-            params.no_alloc = true;
-            ggml_ = ggml_init(params);
-            if (ggml_ == nullptr) {
-                throw std::runtime_error("failed to initialize ggml context for S3 flow encoder embed/prelook");
-            }
-
-            engine::core::ModuleBuildContext ctx = {};
-            ctx.ggml = ggml_;
-            ctx.module_instance_name = "s3_flow_encoder_embed_prelook";
-            ctx.backend_type = execution_context_->backend_type();
+            : graph_(*weights.execution_context, {"s3_flow_encoder_embed_prelook", 32ull << 20, 16384}) {
+            auto & ctx = graph_.build_context();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
@@ -1178,15 +1121,10 @@ private:
                 weights.prelook_conv2,
                 writer_);
 
-            graph_ = ggml_new_graph_custom(ggml_, 16384, false);
-            ggml_build_forward_expand(graph_, output_.tensor);
-            allocate_graph_resources(*execution_context_, graph_, gallocr_, "S3 flow encoder embed/prelook");
+            ggml_set_output(output_.tensor);
+            ggml_build_forward_expand(graph_.graph(), output_.tensor);
+            graph_.allocate();
             writer_.flush();
-            engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-        }
-
-        ~FlowEncoderEmbedPrelookBackendRunner() {
-            release_graph_resources(execution_context_, graph_, ggml_, gallocr_);
         }
 
         void write_input(const std::vector<float> & input) {
@@ -1194,9 +1132,7 @@ private:
         }
 
         void compute() {
-            if (engine::core::compute_graph(*execution_context_, graph_, cpu_plan_) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow encoder embed/prelook");
-            }
+            graph_.compute();
         }
 
         const engine::core::TensorValue & output_tensor() const {
@@ -1204,13 +1140,9 @@ private:
         }
 
     private:
-        const engine::core::ExecutionContext * execution_context_ = nullptr;
-        ggml_context * ggml_ = nullptr;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_cgraph * graph_ = nullptr;
+        core::PreparedGraph graph_;
         engine::core::TensorValue input_tensor_;
         engine::core::TensorValue output_;
-        engine::core::HostGraphPlan cpu_plan_;
         engine::core::DeferredTensorWriter writer_;
     };
 
@@ -1252,20 +1184,8 @@ private:
                 int64_t frames,
                 int64_t hidden_size,
                 const engine::core::BackendConfig &)
-                : execution_context_(&execution_context) {
-                ggml_init_params params = {};
-                params.mem_size = 32ull * 1024ull * 1024ull;
-                params.mem_buffer = nullptr;
-                params.no_alloc = true;
-                ggml_ = ggml_init(params);
-                if (ggml_ == nullptr) {
-                    throw std::runtime_error("failed to initialize ggml context for S3 flow encoder attention");
-                }
-
-                engine::core::ModuleBuildContext ctx = {};
-                ctx.ggml = ggml_;
-                ctx.module_instance_name = "s3_flow_encoder_attention";
-                ctx.backend_type = execution_context_->backend_type();
+                : graph_(execution_context, {"s3_flow_encoder_attention", 32ull << 20, 24576}) {
+                auto & ctx = graph_.build_context();
                 input_tensor_ = engine::core::make_tensor(
                     ctx,
                     GGML_TYPE_F32,
@@ -1291,15 +1211,10 @@ private:
                     attention_mask_);
                 output_ = add_tensor_values(ctx, input_tensor_, attn);
 
-                graph_ = ggml_new_graph_custom(ggml_, 24576, false);
-                ggml_build_forward_expand(graph_, output_.tensor);
-                allocate_graph_resources(*execution_context_, graph_, gallocr_, "S3 flow encoder attention");
+                ggml_set_output(output_.tensor);
+                ggml_build_forward_expand(graph_.graph(), output_.tensor);
+                graph_.allocate();
                 writer_.flush();
-                engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-            }
-
-            ~FlowEncoderAttentionBackendRunner() {
-                release_graph_resources(execution_context_, graph_, ggml_, gallocr_);
             }
 
             engine::core::TensorValue & input_tensor() {
@@ -1315,20 +1230,14 @@ private:
             }
 
             void compute() {
-                if (engine::core::compute_graph(*execution_context_, graph_, cpu_plan_) != GGML_STATUS_SUCCESS) {
-                    throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow encoder attention");
-                }
+                graph_.compute();
             }
 
         private:
-            const engine::core::ExecutionContext * execution_context_ = nullptr;
-            ggml_context * ggml_ = nullptr;
-            ggml_gallocr_t gallocr_ = nullptr;
-            ggml_cgraph * graph_ = nullptr;
+            core::PreparedGraph graph_;
             engine::core::TensorValue input_tensor_;
             engine::core::TensorValue attention_mask_;
             engine::core::TensorValue output_;
-            engine::core::HostGraphPlan cpu_plan_;
             engine::core::DeferredTensorWriter writer_;
         };
 
@@ -1340,20 +1249,8 @@ private:
                 int64_t frames,
                 int64_t hidden_size,
                 const engine::core::BackendConfig &)
-                : execution_context_(&execution_context) {
-                ggml_init_params params = {};
-                params.mem_size = 32ull * 1024ull * 1024ull;
-                params.mem_buffer = nullptr;
-                params.no_alloc = true;
-                ggml_ = ggml_init(params);
-                if (ggml_ == nullptr) {
-                    throw std::runtime_error("failed to initialize ggml context for S3 flow encoder feed-forward");
-                }
-
-                engine::core::ModuleBuildContext ctx = {};
-                ctx.ggml = ggml_;
-                ctx.module_instance_name = "s3_flow_encoder_ff";
-                ctx.backend_type = execution_context_->backend_type();
+                : graph_(execution_context, {"s3_flow_encoder_ff", 32ull << 20, 16384}) {
+                auto & ctx = graph_.build_context();
                 input_tensor_ = engine::core::make_tensor(
                     ctx,
                     GGML_TYPE_F32,
@@ -1364,15 +1261,10 @@ private:
                 ff = linear_lastdim(ctx, ff, weights.ff.w2, writer_);
                 output_ = add_tensor_values(ctx, input_tensor_, ff);
 
-                graph_ = ggml_new_graph_custom(ggml_, 16384, false);
-                ggml_build_forward_expand(graph_, output_.tensor);
-                allocate_graph_resources(*execution_context_, graph_, gallocr_, "S3 flow encoder feed-forward");
+                ggml_set_output(output_.tensor);
+                ggml_build_forward_expand(graph_.graph(), output_.tensor);
+                graph_.allocate();
                 writer_.flush();
-                engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-            }
-
-            ~FlowEncoderFeedForwardBackendRunner() {
-                release_graph_resources(execution_context_, graph_, ggml_, gallocr_);
             }
 
             engine::core::TensorValue & input_tensor() {
@@ -1384,19 +1276,13 @@ private:
             }
 
             void compute() {
-                if (engine::core::compute_graph(*execution_context_, graph_, cpu_plan_) != GGML_STATUS_SUCCESS) {
-                    throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow encoder feed-forward");
-                }
+                graph_.compute();
             }
 
         private:
-            const engine::core::ExecutionContext * execution_context_ = nullptr;
-            ggml_context * ggml_ = nullptr;
-            ggml_gallocr_t gallocr_ = nullptr;
-            ggml_cgraph * graph_ = nullptr;
+            core::PreparedGraph graph_;
             engine::core::TensorValue input_tensor_;
             engine::core::TensorValue output_;
-            engine::core::HostGraphPlan cpu_plan_;
             engine::core::DeferredTensorWriter writer_;
         };
 
@@ -1411,20 +1297,8 @@ private:
             int64_t frames,
             int64_t hidden_size,
             const engine::core::BackendConfig &)
-            : execution_context_(weights.execution_context) {
-            ggml_init_params params = {};
-            params.mem_size = 32ull * 1024ull * 1024ull;
-            params.mem_buffer = nullptr;
-            params.no_alloc = true;
-            ggml_ = ggml_init(params);
-            if (ggml_ == nullptr) {
-                throw std::runtime_error("failed to initialize ggml context for S3 flow encoder upsample");
-            }
-
-            engine::core::ModuleBuildContext ctx = {};
-            ctx.ggml = ggml_;
-            ctx.module_instance_name = "s3_flow_encoder_upsample";
-            ctx.backend_type = execution_context_->backend_type();
+            : graph_(*weights.execution_context, {"s3_flow_encoder_upsample", 32ull << 20, 16384}) {
+            auto & ctx = graph_.build_context();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
@@ -1444,15 +1318,10 @@ private:
                 x.shape,
                 GGML_TYPE_F32);
 
-            graph_ = ggml_new_graph_custom(ggml_, 16384, false);
-            ggml_build_forward_expand(graph_, output_.tensor);
-            allocate_graph_resources(*execution_context_, graph_, gallocr_, "S3 flow encoder upsample");
+            ggml_set_output(output_.tensor);
+            ggml_build_forward_expand(graph_.graph(), output_.tensor);
+            graph_.allocate();
             writer_.flush();
-            engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-        }
-
-        ~FlowEncoderUpsampleBackendRunner() {
-            release_graph_resources(execution_context_, graph_, ggml_, gallocr_);
         }
 
         engine::core::TensorValue & input_tensor() {
@@ -1464,19 +1333,13 @@ private:
         }
 
         void compute() {
-            if (engine::core::compute_graph(*execution_context_, graph_, cpu_plan_) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow encoder upsample");
-            }
+            graph_.compute();
         }
 
     private:
-        const engine::core::ExecutionContext * execution_context_ = nullptr;
-        ggml_context * ggml_ = nullptr;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_cgraph * graph_ = nullptr;
+        core::PreparedGraph graph_;
         engine::core::TensorValue input_tensor_;
         engine::core::TensorValue output_;
-        engine::core::HostGraphPlan cpu_plan_;
         engine::core::DeferredTensorWriter writer_;
     };
 
@@ -1488,35 +1351,18 @@ private:
             int64_t frames,
             int64_t hidden_size,
             const engine::core::BackendConfig &)
-            : execution_context_(&execution_context) {
-            ggml_init_params params = {};
-            params.mem_size = 16ull * 1024ull * 1024ull;
-            params.mem_buffer = nullptr;
-            params.no_alloc = true;
-            ggml_ = ggml_init(params);
-            if (ggml_ == nullptr) {
-                throw std::runtime_error("failed to initialize ggml context for S3 flow encoder after norm");
-            }
-
-            engine::core::ModuleBuildContext ctx = {};
-            ctx.ggml = ggml_;
-            ctx.module_instance_name = "s3_flow_encoder_after_norm";
-            ctx.backend_type = execution_context_->backend_type();
+            : graph_(execution_context, {"s3_flow_encoder_after_norm", 16ull << 20, 4096}) {
+            auto & ctx = graph_.build_context();
             input_tensor_ = engine::core::make_tensor(
                 ctx,
                 GGML_TYPE_F32,
                 engine::core::TensorShape::from_dims({1, frames, hidden_size}));
             output_ = layer_norm_lastdim(ctx, input_tensor_, weights, writer_);
 
-            graph_ = ggml_new_graph_custom(ggml_, 4096, false);
-            ggml_build_forward_expand(graph_, output_.tensor);
-            allocate_graph_resources(*execution_context_, graph_, gallocr_, "S3 flow encoder after norm");
+            ggml_set_output(output_.tensor);
+            ggml_build_forward_expand(graph_.graph(), output_.tensor);
+            graph_.allocate();
             writer_.flush();
-            engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-        }
-
-        ~FlowEncoderAfterNormBackendRunner() {
-            release_graph_resources(execution_context_, graph_, ggml_, gallocr_);
         }
 
         engine::core::TensorValue & input_tensor() {
@@ -1524,9 +1370,7 @@ private:
         }
 
         void compute() {
-            if (engine::core::compute_graph(*execution_context_, graph_, cpu_plan_) != GGML_STATUS_SUCCESS) {
-                throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow encoder after norm");
-            }
+            graph_.compute();
         }
 
         std::vector<float> read_output() const {
@@ -1534,13 +1378,9 @@ private:
         }
 
     private:
-        const engine::core::ExecutionContext * execution_context_ = nullptr;
-        ggml_context * ggml_ = nullptr;
-        ggml_gallocr_t gallocr_ = nullptr;
-        ggml_cgraph * graph_ = nullptr;
+        core::PreparedGraph graph_;
         engine::core::TensorValue input_tensor_;
         engine::core::TensorValue output_;
-        engine::core::HostGraphPlan cpu_plan_;
         engine::core::DeferredTensorWriter writer_;
     };
 
@@ -1569,21 +1409,6 @@ public:
         }
     }
 
-    ~FlowDecoderBackendRunner() {
-        if (graph_ != nullptr) {
-            engine::core::release_backend_graph_resources(backend_, graph_);
-            graph_ = nullptr;
-        }
-        if (graph_ggml_ != nullptr) {
-            ggml_free(graph_ggml_);
-            graph_ggml_ = nullptr;
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-            gallocr_ = nullptr;
-        }
-    }
-
     void ensure_active_graph(
         const S3FlowDecoderWeights & weights,
         int64_t frames,
@@ -1596,44 +1421,13 @@ public:
         if (graph_ != nullptr && active_frames_ == frames) {
             return;
         }
-        if (graph_ != nullptr) {
-            engine::core::release_backend_graph_resources(backend_, graph_);
-            graph_ = nullptr;
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-            gallocr_ = nullptr;
-        }
-        if (graph_ggml_ != nullptr) {
-            ggml_free(graph_ggml_);
-            graph_ggml_ = nullptr;
-        }
-        output_tensor_ = {};
-        attention_mask_ = {};
-        skip_tensor_ = {};
-        cpu_plan_.reset();
-        active_frames_ = frames;
+        graph_.reset();
         cached_attention_mask_valid_frames_ = -1;
         cached_attention_mask_values_.clear();
-
-        ggml_init_params params = {};
-        params.mem_size = 32ull * 1024ull * 1024ull;
-        params.mem_buffer = nullptr;
-        params.no_alloc = true;
-        graph_ggml_ = ggml_init(params);
-        if (graph_ggml_ == nullptr) {
-            throw std::runtime_error("failed to initialize ggml graph context for S3 flow decoder");
-        }
-        engine::core::ModuleBuildContext ctx = {};
-        ctx.ggml = graph_ggml_;
-        ctx.module_instance_name = "s3_flow_decoder";
-        ctx.backend_type = execution_context_->backend_type();
-        engine::core::DeferredTensorWriter writer;
-        backend_ = execution_context_->backend();
-        if (!backend_) {
-            throw std::runtime_error("S3 flow decoder backend is not initialized");
-        }
-
+        auto graph = std::make_unique<core::PreparedGraph>(*execution_context_,
+            core::PreparedGraphConfig{"s3_flow_decoder", 32ull << 20, 262144});
+        auto & ctx = graph->build_context();
+        core::DeferredTensorWriter writer;
         x_in_ = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({batch_, mel_channels, frames}));
         mu_in_ = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({batch_, mel_channels, frames}));
         time_in_ = engine::core::make_tensor(ctx, GGML_TYPE_F32, engine::core::TensorShape::from_dims({batch_, weights.config.time_embedding_size}));
@@ -1670,52 +1464,42 @@ public:
             time_hidden = linear_lastdim(ctx, concat_te, weights.time_embed_mixer, writer);
         }
 
-        auto hidden_bct = cat_channels_bct(ctx, x_in_, mu_in_);
-        auto repeat_spks = repeat_spks_bct(ctx, spks_in_, frames);
-        hidden_bct = cat_channels_bct(ctx, hidden_bct, repeat_spks);
-        hidden_bct = cat_channels_bct(ctx, hidden_bct, cond_in_);
-        hidden_bct = resnet_block_forward(ctx, hidden_bct, time_hidden, weights.down_blocks[0].resnet, writer);
-        auto hidden_btc = transpose_bct_btc(ctx, hidden_bct);
-        for (const auto & transformer : weights.down_blocks[0].transformers) {
-            hidden_btc = transformer_block_forward(ctx, hidden_btc, transformer, writer, attention_mask_);
-        }
-        skip_tensor_ = contiguous(ctx, transpose_bct_btc(ctx, hidden_btc));
-        hidden_bct = causal_conv1d_bct(ctx, skip_tensor_, weights.down_blocks[0].downsample, writer);
-
-        for (const auto & mid : weights.mid_blocks) {
-            hidden_bct = resnet_block_forward(ctx, hidden_bct, time_hidden, mid.resnet, writer);
-            hidden_btc = transpose_bct_btc(ctx, hidden_bct);
-            for (const auto & transformer : mid.transformers) {
-                hidden_btc = transformer_block_forward(ctx, hidden_btc, transformer, writer, attention_mask_);
+        const modules::ConcatModule concat({1});
+        auto hidden_bct = concat.build(ctx, x_in_, mu_in_);
+        hidden_bct = concat.build(ctx, hidden_bct, repeat_spks_bct(ctx, spks_in_, frames));
+        hidden_bct = concat.build(ctx, hidden_bct, cond_in_);
+        const auto block = [&](core::TensorValue input, const auto & layer) {
+            auto h = resnet_block_forward(ctx, input, time_hidden, layer.resnet, writer);
+            h = transpose_bct_btc(ctx, h);
+            for (const auto & transformer : layer.transformers) {
+                h = transformer_block_forward(ctx, h, transformer, writer, attention_mask_);
             }
-            hidden_bct = contiguous(ctx, transpose_bct_btc(ctx, hidden_btc));
-        }
-
-        hidden_bct = cat_channels_bct(ctx, hidden_bct, skip_tensor_);
-        hidden_bct = resnet_block_forward(ctx, hidden_bct, time_hidden, weights.up_blocks[0].resnet, writer);
-        hidden_btc = transpose_bct_btc(ctx, hidden_bct);
-        for (const auto & transformer : weights.up_blocks[0].transformers) {
-            hidden_btc = transformer_block_forward(ctx, hidden_btc, transformer, writer, attention_mask_);
-        }
-        hidden_bct = contiguous(ctx, transpose_bct_btc(ctx, hidden_btc));
-        hidden_bct = causal_conv1d_bct(ctx, hidden_bct, weights.up_blocks[0].upsample, writer);
+            return contiguous(ctx, transpose_bct_btc(ctx, h));
+        };
+        modules::UNetStages stages;
+        stages.encoder = [&](size_t i, core::TensorValue h) { return block(h, weights.down_blocks[i]); };
+        stages.downsample = [&](size_t i, core::TensorValue h) {
+            return causal_conv1d_bct(ctx, h, weights.down_blocks[i].downsample, writer);
+        };
+        stages.middle = [&](core::TensorValue h) {
+            for (const auto & mid : weights.mid_blocks) h = block(h, mid);
+            return h;
+        };
+        stages.decoder = [&](size_t i, core::TensorValue h) {
+            const auto & up = weights.up_blocks[i];
+            return causal_conv1d_bct(ctx, block(h, up), up.upsample, writer);
+        };
+        hidden_bct = modules::UNetModule({weights.down_blocks.size()}).build(ctx, hidden_bct, stages);
         hidden_bct = causal_block_forward(ctx, hidden_bct, weights.final_block, writer);
         output_tensor_ = causal_conv1d_bct(ctx, hidden_bct, weights.final_proj, writer);
         ggml_set_output(output_tensor_.tensor);
 
-        graph_ = ggml_new_graph_custom(graph_ggml_, 262144, false);
-        ggml_build_forward_expand(graph_, output_tensor_.tensor);
-        engine::debug::timing_log_context_reservation("s3gen.decoder.graph", graph_ggml_);
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
-        if (gallocr_ == nullptr ||
-            !ggml_gallocr_reserve(gallocr_, graph_) ||
-            !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            throw std::runtime_error("failed to allocate backend graph tensors for S3 flow decoder");
-        }
-        if (execution_context_->uses_host_graph_plan()) {
-            engine::core::prepare_host_graph_plan(*execution_context_, graph_, cpu_plan_);
-        }
+        ggml_build_forward_expand(graph->graph(), output_tensor_.tensor);
+        engine::debug::timing_log_context_reservation("s3gen.decoder.graph", ctx.ggml);
+        graph->allocate();
         writer.flush();
+        active_frames_ = frames;
+        graph_ = std::move(graph);
     }
 
     void set_conditioning(
@@ -1771,10 +1555,7 @@ public:
             timing->input_write_ms += engine::debug::elapsed_ms(started);
         }
         started = Clock::now();
-        const ggml_status status = engine::core::compute_graph(*execution_context_, graph_, cpu_plan_);
-        if (status != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("ggml_backend_graph_compute failed for S3 flow decoder");
-        }
+        graph_->compute();
         if (timing != nullptr) {
             timing->graph_compute_ms += engine::debug::elapsed_ms(started);
         }
@@ -1805,10 +1586,7 @@ private:
     int64_t capacity_frames_ = 0;
     int64_t active_frames_ = 0;
     const engine::core::ExecutionContext * execution_context_ = nullptr;
-    ggml_backend_t backend_ = nullptr;
-    ggml_context * graph_ggml_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
+    std::unique_ptr<core::PreparedGraph> graph_;
     engine::core::TensorValue x_in_;
     engine::core::TensorValue mu_in_;
     engine::core::TensorValue time_in_;
@@ -1816,9 +1594,7 @@ private:
     engine::core::TensorValue spks_in_;
     engine::core::TensorValue cond_in_;
     engine::core::TensorValue attention_mask_;
-    engine::core::TensorValue skip_tensor_;
     engine::core::TensorValue output_tensor_;
-    engine::core::HostGraphPlan cpu_plan_;
     int64_t cached_attention_mask_valid_frames_ = -1;
     std::vector<float> cached_attention_mask_values_;
 };
@@ -2390,20 +2166,8 @@ public:
         int64_t token_count,
         const engine::core::ExecutionContext & execution_context)
         : token_count_(token_count),
-          execution_context_(&execution_context) {
-        ggml_init_params params = {};
-        params.mem_size = 32ull * 1024ull * 1024ull;
-        params.mem_buffer = nullptr;
-        params.no_alloc = true;
-        ggml_ = ggml_init(params);
-        if (ggml_ == nullptr) {
-            throw std::runtime_error("failed to initialize S3 token embedding graph");
-        }
-
-        engine::core::ModuleBuildContext ctx = {};
-        ctx.ggml = ggml_;
-        ctx.module_instance_name = "s3_token_embedding";
-        ctx.backend_type = execution_context.backend_type();
+          graph_(execution_context, {"s3_token_embedding", 32ull << 20, 1024}) {
+        auto & ctx = graph_.build_context();
         token_ids_ = engine::core::make_tensor(
             ctx,
             GGML_TYPE_I32,
@@ -2413,49 +2177,24 @@ public:
             engine::core::TensorShape::from_dims({token_count_, weights.config.hidden_size}),
             GGML_TYPE_F32);
 
-        graph_ = ggml_new_graph_custom(ggml_, 1024, false);
-        ggml_build_forward_expand(graph_, embedding_out_.tensor);
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_context_->backend()));
-        if (gallocr_ == nullptr ||
-            !ggml_gallocr_reserve(gallocr_, graph_) ||
-            !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            if (gallocr_ != nullptr) {
-                ggml_gallocr_free(gallocr_);
-                gallocr_ = nullptr;
-            }
-            throw std::runtime_error("failed to allocate S3 token embedding graph tensors");
-        }
+        ggml_set_output(embedding_out_.tensor);
+        ggml_build_forward_expand(graph_.graph(), embedding_out_.tensor);
+        graph_.allocate();
     }
 
-    ~S3TokenEmbeddingGraph() {
-        if (execution_context_ != nullptr && graph_ != nullptr) {
-            engine::core::release_backend_graph_resources(execution_context_->backend(), graph_);
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
-        if (ggml_ != nullptr) {
-            ggml_free(ggml_);
-        }
-    }
 
     std::vector<float> run(const std::vector<int32_t> & ids) {
         if (static_cast<int64_t>(ids.size()) != token_count_) {
             throw std::runtime_error("S3 token embedding graph token count mismatch");
         }
         engine::core::write_tensor_i32(token_ids_, ids);
-        if (engine::core::compute_backend_graph(execution_context_->backend(), graph_) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("S3 token embedding graph compute failed");
-        }
+        graph_.compute();
         return engine::core::read_tensor_f32(embedding_out_.tensor);
     }
 
 private:
     int64_t token_count_ = 0;
-    const engine::core::ExecutionContext * execution_context_ = nullptr;
-    ggml_context * ggml_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
+    core::PreparedGraph graph_;
     engine::core::TensorValue token_ids_;
     engine::core::TensorValue embedding_out_;
 };
@@ -2472,20 +2211,8 @@ public:
         int64_t frames,
         const engine::core::ExecutionContext & execution_context)
         : frames_(frames),
-          execution_context_(&execution_context) {
-        ggml_init_params params = {};
-        params.mem_size = 16ull * 1024ull * 1024ull;
-        params.mem_buffer = nullptr;
-        params.no_alloc = true;
-        ggml_ = ggml_init(params);
-        if (ggml_ == nullptr) {
-            throw std::runtime_error("failed to initialize S3 token2mel prepare graph");
-        }
-
-        engine::core::ModuleBuildContext ctx = {};
-        ctx.ggml = ggml_;
-        ctx.module_instance_name = "s3_token2mel_prepare";
-        ctx.backend_type = execution_context.backend_type();
+          graph_(execution_context, {"s3_token2mel_prepare", 16ull << 20, 4096}) {
+        auto & ctx = graph_.build_context();
         encoded_in_ = engine::core::make_tensor(
             ctx,
             GGML_TYPE_F32,
@@ -2514,42 +2241,20 @@ public:
             GGML_TYPE_F32);
         speaker_out_ = linear_rows_graph(ctx, speaker_norm, weights.speaker_affine);
 
-        graph_ = ggml_new_graph_custom(ggml_, 4096, false);
-        ggml_build_forward_expand(graph_, mu_bct_.tensor);
-        ggml_build_forward_expand(graph_, speaker_out_.tensor);
-        gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(execution_context_->backend()));
-        if (gallocr_ == nullptr ||
-            !ggml_gallocr_reserve(gallocr_, graph_) ||
-            !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
-            if (gallocr_ != nullptr) {
-                ggml_gallocr_free(gallocr_);
-                gallocr_ = nullptr;
-            }
-            throw std::runtime_error("failed to allocate S3 token2mel prepare graph tensors");
-        }
-
+        ggml_set_output(mu_bct_.tensor);
+        ggml_build_forward_expand(graph_.graph(), mu_bct_.tensor);
+        ggml_set_output(speaker_out_.tensor);
+        ggml_build_forward_expand(graph_.graph(), speaker_out_.tensor);
+        graph_.allocate();
     }
 
-    ~S3Token2MelPrepareGraph() {
-        if (execution_context_ != nullptr && graph_ != nullptr) {
-            engine::core::release_backend_graph_resources(execution_context_->backend(), graph_);
-        }
-        if (gallocr_ != nullptr) {
-            ggml_gallocr_free(gallocr_);
-        }
-        if (ggml_ != nullptr) {
-            ggml_free(ggml_);
-        }
-    }
 
     Outputs run(
         const std::vector<float> & encoded,
         const std::vector<float> & speaker_embedding) {
         engine::core::write_tensor_f32(encoded_in_, encoded);
         engine::core::write_tensor_f32(speaker_in_, speaker_embedding);
-        if (engine::core::compute_backend_graph(execution_context_->backend(), graph_) != GGML_STATUS_SUCCESS) {
-            throw std::runtime_error("S3 token2mel prepare graph compute failed");
-        }
+        graph_.compute();
         Outputs outputs;
         outputs.mu_bct = engine::core::read_tensor_f32(mu_bct_.tensor);
         outputs.speaker = engine::core::read_tensor_f32(speaker_out_.tensor);
@@ -2558,10 +2263,7 @@ public:
 
 private:
     int64_t frames_ = 0;
-    const engine::core::ExecutionContext * execution_context_ = nullptr;
-    ggml_context * ggml_ = nullptr;
-    ggml_gallocr_t gallocr_ = nullptr;
-    ggml_cgraph * graph_ = nullptr;
+    core::PreparedGraph graph_;
     engine::core::TensorValue encoded_in_;
     engine::core::TensorValue speaker_in_;
     engine::core::TensorValue mu_bct_;

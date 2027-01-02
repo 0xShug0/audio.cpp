@@ -199,6 +199,9 @@ add_engine_test(dit_runtime_test
     tests/unittests/test_dit_runtime.cpp
     --log ${CMAKE_CURRENT_BINARY_DIR}/dit_runtime_test.log)
 
+add_engine_test(unet_test tests/unittests/test_unet.cpp
+    --log ${CMAKE_CURRENT_BINARY_DIR}/unet_test.log)
+
 # encoder_module
 
 add_engine_test(encoder_module_test tests/unittests/test_encoder_modules.cpp)

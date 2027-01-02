@@ -731,6 +731,7 @@ add_library(engine_core OBJECT
     src/framework/modules/transformers/causal_decoder_runtime.cpp
     src/framework/modules/transformers/dit.cpp
     src/framework/modules/transformers/dit_runtime.cpp
+    src/framework/modules/unet.cpp
     src/framework/modules/speech_encoders/lfm3_audio_encoder_runtime.cpp
     src/framework/modules/speech_encoders/rope_transformer_encoder_runtime.cpp
     src/framework/modules/transformers/lfm_decoder_runtime.cpp
