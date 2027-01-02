@@ -172,6 +172,29 @@ public:
             };
             return response;
         }
+        if (request.path == "/test/failing-raw" || request.path == "/test/failing-raw-empty") {
+            minitts::server::HttpResponse response;
+            response.content_type = "application/octet-stream";
+            const bool write_first = request.path == "/test/failing-raw";
+            response.stream_body = [write_first](minitts::server::HttpStreamWriter & writer) {
+                if (write_first) {
+                    writer.write("first");
+                }
+                throw std::runtime_error("model failed");
+            };
+            return response;
+        }
+        if (request.body_stream && request.query == "raw-echo") {
+            minitts::server::HttpResponse response;
+            response.content_type = "application/octet-stream";
+            response.stream_body = [input = request.body_stream](minitts::server::HttpStreamWriter & writer) {
+                char buffer[4096];
+                while (input->read(buffer, sizeof(buffer)) || input->gcount() > 0) {
+                    writer.write(std::string_view(buffer, static_cast<size_t>(input->gcount())));
+                }
+            };
+            return response;
+        }
         if (request.path == "/test/disconnect") {
             // The default transport can report a departed client on a buffered body.
             if (!request.client_disconnected) {
@@ -1138,6 +1161,49 @@ int main(int argc, char ** argv) {
         g_stream_send_timeout_ms = 0;
         require(contains(reply, "HTTP/1.1 200") && !contains(reply, "HTTP/1.1 500"),
                 "a stream that started must not turn into an error response");
+
+        // A failing non-SSE stream (such as stream_format=audio) has no in-band error
+        // framing, so it must close without the terminating zero chunk instead of
+        // looking like a complete empty or truncated body.
+        for (const std::string path : {"/test/failing-raw", "/test/failing-raw-empty"}) {
+            const socket_t raw = connect_to_server();
+            send_raw(raw, headers_for(path.c_str(), false));
+            const std::string raw_reply = read_reply(raw);
+            close_socket(raw);
+            bool raw_complete = true;
+            const std::string raw_body = dechunk(raw_reply, raw_complete);
+            require(raw_reply.find("HTTP/1.1 200 OK") == 0 && !contains(raw_reply, "HTTP/1.1 500"),
+                    "failed raw stream should not append a second status line: " + path);
+            require(!contains(raw_reply, "model failed"),
+                    "failed raw stream must not inject error text into binary output: " + path);
+            require(!raw_complete,
+                    "failed raw stream must not send a terminating zero chunk: " + path);
+            const std::string expected_partial = path == "/test/failing-raw" ? "first" : "";
+            require_eq(raw_body, expected_partial,
+                       "failed raw stream should preserve only bytes written before failure: " + path);
+        }
+
+        // Same when a live chunked upload fails mid-body behind a non-SSE stream,
+        // while a properly terminated live upload completes normally.
+        {
+            const std::string live_chunk = payload(4096, 5);
+            const std::string ok_reply = round_trip(
+                {live_chunk, "tail"}, /*terminate=*/true, "/v1/audio/speech/live?raw-echo");
+            bool ok_complete = false;
+            const std::string ok_body = dechunk(ok_reply, ok_complete);
+            require(ok_reply.find("HTTP/1.1 200 OK") == 0 && ok_complete &&
+                        ok_body == live_chunk + "tail",
+                    "complete live upload behind a non-SSE stream should finish cleanly");
+
+            const std::string live_reply = round_trip(
+                {live_chunk, "abcd"}, /*terminate=*/false, "/v1/audio/speech/live?raw-echo");
+            bool live_complete = true;
+            const std::string live_body = dechunk(live_reply, live_complete);
+            require(live_reply.find("HTTP/1.1 200 OK") == 0 && !contains(live_reply, "HTTP/1.1 500"),
+                    "failed live raw stream should not append a second status line");
+            require(!live_complete && live_body == live_chunk,
+                    "truncated live upload behind a non-SSE stream must not look complete");
+        }
     }
 #endif
 

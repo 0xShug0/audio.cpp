@@ -857,6 +857,9 @@ void send_stream_response(SocketHandle socket, const HttpResponse & response) {
                 writer.write(data);
             } else {
                 std::cerr << "audiocpp_server streaming response failed: " << ex.what() << "\n";
+                // Without an in-band error frame (non-SSE) or on a broken socket, close
+                // without the terminating 0-chunk so HTTP/1.1 clients see an incomplete body.
+                return;
             }
         }
         writer.finish();
