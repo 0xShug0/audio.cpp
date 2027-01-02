@@ -1102,9 +1102,39 @@ selects grammatical case and gender for the pack; a typed `Number::inflection`
 can override individual dimensions for an explicitly recognized value.
 `NumberWords` shares default resolution and inflection dispatch and rejects
 unsupported requests rather than ignoring them. Unspecified Russian case and
-gender remain nominative and masculine.
-The current accusative forms describe inanimate quantities. Surrounding-text
-case inference, animacy and automatic ordinal-suffix interpretation are not implemented.
+gender follow the written context described below; without such context they
+remain nominative and masculine. The accusative forms describe inanimate
+quantities; animacy is not implemented.
+
+The Russian pack reads a numeral together with the words around it:
+
+| Written context | Example |
+| --- | --- |
+| A preposition with one case, or a preposition and a noun ending that agree on it | `С 10 до 12 часов` → `С десяти до двенадцати часов`; `в 5 городах` → `в пяти городах` |
+| The same for units, money and decimals | `от 2 до 5 км` → `от двух до пяти километров`; `до 1,5 кг` → `до одной целой пяти десятых килограмма` |
+| A calendar year before a singular form of `год`, a four-digit year before any form, or `г.` after a preposition or a month | `к 2030 году` → `к две тысячи тридцатому году`; `в 2026 г.` → `в две тысячи двадцать шестом году.` |
+| A date after a preposition, a range of days | `по 5 мая` → `по пятое мая`; `с 5 по 10 мая` → `с пятого по десятое мая` |
+| A written ending of an ordinal, a decade or a numeral | `в 5-й школе` → `в пятой школе`; `90-х` → `девяностых`; `5-ти` → `пяти`; `5%-й` → `пятипроцентный` |
+| A commonly counted noun after a numeral in 1 or 2 | `21 книга` → `двадцать одна книга`; `2 недели` → `две недели`; `1 окно` → `одно окно` |
+| Clock times, and `1:2` after a word such as `соотношение` | `к 9:05` → `к девяти ноль пяти`; `в соотношении 1:2` → `в соотношении один к двум` |
+
+A preposition with several readings changes nothing unless the rest of the text
+resolves it: `в 5 раз` and `по 5 рублей` keep the nominative, and so does `с` in
+`витамин С 5 таблеток`, where `С` is a label. An explicitly requested case takes
+precedence over the text. Noun endings are checked without a dictionary, so a
+rare noun can still select the wrong one of two forms.
+
+These rules read neighboring words and are nevertheless part of the default
+grammar: a Russian numeral without its case is wrong, not neutral.
+
+Feminine and neuter nouns that are often counted are listed by stem in
+`russian_counted_nouns.h`, with a few suffixes of one gender (`-ция`, `-ость`,
+`-ение`). Any other word keeps the default masculine numeral, and so does a
+number that names something: `пункт 2 статьи`, `ч. 2 статьи`, `№ 2`.
+
+Not implemented: ranges with a hyphen (`5-10`), compounds such as `5-летний`, an
+ordinal before a noun without a written ending (`на 5 этаже`), and a year without
+a noun (`к 2030`).
 
 Russian decimals use feminine fractional agreement: `1,1` becomes
 `одна целая одна десятая`, `3,14` becomes `три целых четырнадцать сотых`,
@@ -1122,8 +1152,8 @@ selected trailing-zero policy before calling it. Explicit digit reading bypasses
 fraction morphology. Packs without the callback retain decimal-separator and
 digit readings. Fractional ordinals are rejected in both number-rendering paths.
 
-The Russian decimal morphology currently supports nominative agreement and
-one through eighteen decimal places. Other requested cases/genders and precision
+The Russian decimal morphology supports all six cases with feminine agreement and
+one through eighteen decimal places. Other requested genders and precision
 outside the denominator vocabulary fail explicitly. Longer precision remains
 available through typed `NumberReading::Digits`; no runtime truncation or silent
 change of reading style is used. The installed num2words 0.5.14 Russian
@@ -1155,14 +1185,15 @@ rule that only the final ordinal component changes form.
 Numeric dates use the shared Gregorian recognizer with declared day-month-year
 order, while unambiguous four-digit year-first forms remain supported.
 `05.12.2026` reads `пятого декабря две тысячи двадцать шестого года`.
-Month and year case are part of the date reading; no surrounding-text case guess
-is made. Typed yearless dates do not invent a year, and typed dates cannot bypass
+Month and year case are part of the date reading; the case of the day follows a
+preposition before the date (`на 05.05.2026` → `на пятое мая …`). Typed yearless dates do not invent a year, and typed dates cannot bypass
 calendar validation. Fourteen actual GigaEdge comparisons completed: thirteen
 match after stress-marker removal and case-insensitive comparison. For the
 remaining year-first input `2024/10/01`, GigaEdge reads division/fraction text;
 the new declared date grammar reads `первого октября две тысячи двадцать
 четвёртого года`. Checked abbreviated month names, such as `дек.`, use the same date grammar.
-Context-dependent ordinal suffixes remain unfinished.
+A written ending after a hyphen (`5-й`, `90-х`) selects the matching form; when
+two forms share the ending, the preposition or the next word decides.
 
 Russian money reading uses the existing typed `Money` recognizer and shared
 `NumberWords` inflection for `RUB`/`руб`/`₽`, `USD`/`$`, and `EUR`/`€`.
@@ -1180,8 +1211,8 @@ An independent num2words 0.5.14 `Num2Word_RU.to_currency` comparison matched all
 zeros. All reference values used exact two-place `Decimal` inputs. Four actual
 GigaEdge frontend calls additionally checked rubles, kopecks and a fractional
 ruble; its stress annotations stay separate from these native written forms.
-Only nominative money amounts and unscaled cardinal values are implemented;
-other requested cases, explicit incompatible coefficient genders, unsupported
+Money amounts take every case, and both units of one amount agree. Only unscaled
+cardinal values are implemented; explicit incompatible coefficient genders, unsupported
 currencies and scaled amounts fail explicitly rather than borrowing another
 currency's grammar. Language-profile gender does not override the currency noun.
 
@@ -1190,14 +1221,18 @@ coefficient gender, one/few/many endings, teen exceptions, and the genitive
 singular unit after a decimal. The shared recognizer supplies typed quantities;
 the Russian renderer does not scan numbers again. Built-in measurement symbols
 cover `км/ч`, `м/с`, `км`, `м`, `см`, `мм`, `кг`, `л`, `мл`, `мин`, `сек`, `ч`,
-`°C` and `°F`. Examples: `100 км/ч` → `сто километров в час`, `21 мин` →
+`%`, `°C` and `°F`. Examples: `100 км/ч` → `сто километров в час`, `21 мин` →
 `двадцать одна минута`, and `1,5 кг` → `одна целая пять десятых килограмма`.
 
 Bare `с` can be a preposition; `г` can denote a year or a city. They are not
 automatically recognized as units. Consequently `5 с половиной` is not rewritten
-as seconds, and `2026 г.` does not become grams. No sentence-position or
-neighboring-word heuristic is added to the explicit grammar. Calendar-year
-interpretation of `г.` remains unfinished.
+as seconds, and `2026 г.` does not become grams. `г.` is read as the year only
+after a preposition or a month name (`в 2026 г.`, `в январе 2026 г.`); a bare
+`2026 г.` keeps its written label.
+
+Units decline through the regular pattern of their three supplied forms. An
+extra unit with an irregular stem (`день`, `дня`) keeps the nominative reading
+after a preposition and rejects an explicitly requested oblique case.
 
 Forty-five actual GigaEdge comparisons cover each of thirteen units' one/few/teen
 forms plus compound feminine agreement, fractional values and ambiguity controls.
@@ -1886,7 +1921,7 @@ Current coverage:
 | Czech | Nominative whole cardinals, separated words, scale/gender agreement and explicit noun gender | Decimals, other cases, ordinals, dates, units/currency and automatic grammatical context |
 | Spanish, Italian, Turkish, Dutch | Native cardinal/decimal grammar and direct controls | Dates, ordinals and broader local reading profiles |
 | Korean | Sino-Korean cardinal/decimal controls | Counter-dependent readings and broader semantic classes |
-| Russian | Explicit cardinal case/gender morphology (492 comparisons); nominative decimal morphology (976 comparisons), currency agreement (468 comparisons), measurements, singular ordinal morphology (911 comparisons), numeric/named dates, precision and sign controls | Automatic ordinal suffixes, inflected decimals/currency beyond nominative, denominator widths above eighteen, scaled money, context inference and animacy |
+| Russian | Explicit cardinal case/gender morphology (492 comparisons); decimal morphology (976 nominative comparisons), currency agreement (468 comparisons), measurements, singular ordinal morphology (911 comparisons), numeric/named dates, precision and sign controls; case after a preposition, years, decades, written ordinal endings, percent and clock times | Ranges with a hyphen, compounds such as `5-летний`, ordinals without a written ending, denominator widths above eighteen, scaled money and animacy |
 | Unicode normalization | Original decomposition corpus through the new frontend; independent symbol-preservation controls | Model-specific cleanup contracts remain separate and need further audit |
 | Native lexical rules | Checked English/French/Spanish titles, Dutch/Turkish forms and German/Italian/Czech/Russian written abbreviations use the shared lexicon engine | Broader native lexical coverage remains unfinished; no copied model pronunciation registry |
 | Arabic | Native cardinals, explicit gender/case, scale agreement, Unicode digits and exact decimals | Dates, money/units, ordinals and counted-noun morphology |

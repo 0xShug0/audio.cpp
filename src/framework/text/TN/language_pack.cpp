@@ -283,6 +283,8 @@ std::string LanguagePack::read_money(const Money & value, const Context & contex
             throw std::invalid_argument("currency minor-unit precision exceeded");
         Number number{value.amount.fraction, ""};
         number.integer.append(vocabulary.minor_digits - number.integer.size(), '0');
+        // Both parts of one amount stand in the same case.
+        number.inflection.grammatical_case = value.amount.inflection.grammatical_case;
         return number;
     };
     return pattern->second.render([&](std::string_view field) -> std::string {
