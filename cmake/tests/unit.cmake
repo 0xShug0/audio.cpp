@@ -10,6 +10,11 @@ add_engine_test(asr_chunk_progress_log_test tests/unittests/test_asr_chunk_progr
 # asr_graph_capacity
 add_engine_test(asr_graph_capacity_test tests/unittests/test_asr_graph_capacity.cpp)
 
+# MT-Sidon activity masks
+if (mt_sidon IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(mt_sidon_activity_test tests/mt_sidon/activity.cpp)
+endif()
+
 # attention_fallback
 add_engine_test(attention_fallback_test tests/unittests/test_attention_fallback.cpp)
 

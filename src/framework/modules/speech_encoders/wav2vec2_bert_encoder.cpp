@@ -93,6 +93,10 @@ struct GgmlContextDeleter {
 };
 
 void validate_config(const Wav2Vec2BertEncoderConfig & config) {
+    if (config.shifted_attention &&
+        (config.mask_padded_frames || config.relative_bias_layout != Wav2Vec2BertRelativeBiasLayout::Shifted)) {
+        throw std::invalid_argument("Custom shifted attention requires unpadded shifted Wav2Vec2-BERT inputs");
+    }
     if (config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted && !config.project_relative_keys_first) {
         throw std::runtime_error("Shifted relative bias requires project_relative_keys_first");
     }
@@ -215,6 +219,11 @@ core::TensorValue wav2vec2bert_attention(
         auto relative = modules::LinearModule({head_dim, config.relative_positions, false, config.projection_precision})
             .build(ctx, q, {weights.distance_embedding, std::nullopt});
         relative = modules::LayerScaleModule().build(ctx, relative, {relative_scale});
+        if (config.shifted_attention) {
+            auto out = config.shifted_attention(ctx, {q, k, v, relative, distance_ids, flash});
+            return modules::LinearModule({config.hidden_size, config.hidden_size, true, config.projection_precision})
+                .build(ctx, out, weights.out);
+        }
         core::TensorValue bias;
         if (config.relative_bias_layout == Wav2Vec2BertRelativeBiasLayout::Shifted) {
             const int64_t heads = config.num_attention_heads, extended = 2 * frames - 1;
@@ -617,6 +626,16 @@ public:
 
         x = modules::LayerNormModule({x.shape.last_dim(), config.layer_norm_eps, true, true}).build(ctx, x, weights_->feature_norm);
         x = modules::LinearModule({config.feature_dim, config.hidden_size, true, config.projection_precision}).build(ctx, x, weights_->feature_projection);
+        for (const auto & kernel : weights_->activity_kernels) {
+            const auto shape = core::TensorShape::from_dims({1, frames_, 1});
+            const auto activity = core::make_tensor(input_ctx, GGML_TYPE_F32, shape);
+            ggml_set_input(activity.tensor);
+            activity_.push_back(activity.tensor);
+            const LinearModule linear({config.hidden_size, config.hidden_size, true, config.projection_precision});
+            auto masked = core::wrap_tensor(ggml_mul(ctx.ggml, x.tensor, activity.tensor), x.shape, x.type);
+            auto y = ReluModule().build(ctx, linear.build(ctx, masked, kernel.in));
+            x = AddModule().build(ctx, x, linear.build(ctx, y, kernel.out));
+        }
         if (config.mask_padded_frames) {
             x = apply_keep_mask(ctx, x, keep);
         }
@@ -637,7 +656,8 @@ public:
         output_ = core::ensure_backend_addressable_layout(ctx, x).tensor;
         ggml_set_output(output_);
 
-        const int64_t graph_nodes = config.project_relative_keys_first ? 8192 : std::max<int64_t>(
+        const int64_t graph_nodes = config.shifted_attention ? 24576 :
+            config.project_relative_keys_first ? 8192 : std::max<int64_t>(
             65536,
             config.output_hidden_layer * (frames_ * config.num_attention_heads * 8 + frames_ * 16 + 1024) + 8192);
         graph_ = ggml_new_graph_custom(ctx_.get(), static_cast<size_t>(graph_nodes), false);
@@ -698,6 +718,16 @@ public:
             "framework.wav2vec2bert.host_input_prepare_ms",
             engine::debug::elapsed_ms(timing_start, Clock::now()));
         timing_start = Clock::now();
+        if (features.activity.size() != activity_.size()) {
+            throw std::invalid_argument("Wav2Vec2-BERT activity channel count mismatch");
+        }
+        for (size_t i = 0; i < activity_.size(); ++i) {
+            const auto & values = features.activity[i];
+            if (static_cast<int64_t>(values.size()) != frames_) {
+                throw std::invalid_argument("Wav2Vec2-BERT activity frame count mismatch");
+            }
+            ggml_backend_tensor_set(activity_[i], values.data(), 0, values.size() * sizeof(float));
+        }
         ggml_backend_tensor_set(features_, padded_features.data(), 0, padded_features.size() * sizeof(float));
         if (config.mask_padded_frames) {
             ggml_backend_tensor_set(keep_mask_, keep.data(), 0, keep.size() * sizeof(float));
@@ -750,6 +780,7 @@ private:
     int64_t frames_ = 0;
     std::unique_ptr<ggml_context, GgmlContextDeleter> input_ctx_;
     std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    std::vector<ggml_tensor *> activity_;
     ggml_tensor * features_ = nullptr;
     ggml_tensor * keep_mask_ = nullptr;
     ggml_tensor * attention_mask_ = nullptr;
@@ -791,6 +822,13 @@ std::shared_ptr<const Wav2Vec2BertEncoderWeights> load_wav2vec2bert_weights(
         config_ref.hidden_size,
         config_ref.feature_dim,
         true);
+    for (const auto & prefix : weight_binding.activity_kernels) {
+        const auto linear = [&](const std::string & part) {
+            return binding::linear_from_source(*weights->store, source, prefix + part,
+                weight_binding.matmul_storage_type, config_ref.hidden_size, config_ref.hidden_size, true);
+        };
+        weights->activity_kernels.push_back({linear(".0"), linear(".3")});
+    }
     weights->layers.reserve(static_cast<size_t>(config_ref.num_hidden_layers));
     for (int64_t layer_index = 0; layer_index < config_ref.num_hidden_layers; ++layer_index) {
         weights->layers.push_back(load_layer(

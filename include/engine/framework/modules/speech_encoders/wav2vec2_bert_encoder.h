@@ -19,6 +19,15 @@ namespace engine::modules {
 
 enum class Wav2Vec2BertRelativeBiasLayout { Indexed, Shifted };
 
+// Optional graph builder for unpadded shifted attention. Inputs are in
+// [batch, head, time, dim] order. Return [batch, time, hidden] before projection.
+struct Wav2Vec2BertShiftedAttention {
+    core::TensorValue query, key, value, relative, distance_ids;
+    bool flash;
+};
+using Wav2Vec2BertAttentionBuilder = core::TensorValue (*)(
+    core::ModuleBuildContext &, const Wav2Vec2BertShiftedAttention &);
+
 struct Wav2Vec2BertEncoderConfig {
     int64_t feature_dim = 160;
     int64_t hidden_size = 1024;
@@ -40,6 +49,7 @@ struct Wav2Vec2BertEncoderConfig {
     // Shifted trades a larger temporary bias table for fewer narrow row gathers.
     // Requires project_relative_keys_first; Indexed preserves existing graphs.
     Wav2Vec2BertRelativeBiasLayout relative_bias_layout = Wav2Vec2BertRelativeBiasLayout::Indexed;
+    Wav2Vec2BertAttentionBuilder shifted_attention = nullptr;
 };
 
 struct Wav2Vec2BertAttentionWeightNames {
@@ -83,6 +93,8 @@ struct Wav2Vec2BertEncoderWeightBinding {
     assets::TensorStorageType matmul_storage_type = assets::TensorStorageType::F32;
     assets::TensorStorageType conv_storage_type = assets::TensorStorageType::F32;
     assets::TensorStorageType stats_storage_type = assets::TensorStorageType::F32;
+    // Optional ordered residual MLPs conditioned on a scalar activity per frame.
+    std::vector<std::string> activity_kernels;
 };
 
 struct Wav2Vec2BertAttentionWeights {
@@ -119,6 +131,8 @@ struct Wav2Vec2BertEncoderWeights {
     std::shared_ptr<core::BackendWeightStore> store;
     NormWeights feature_norm;
     LinearWeights feature_projection;
+    struct ActivityKernel { LinearWeights in, out; };
+    std::vector<ActivityKernel> activity_kernels;
     std::vector<Wav2Vec2BertLayerWeights> layers;
     core::TensorValue semantic_mean;
     core::TensorValue semantic_std;
@@ -132,6 +146,7 @@ struct Wav2Vec2BertEncoderInput {
     std::vector<int32_t> attention_mask;
     int64_t frames = 0;
     int64_t dims = 0;
+    std::vector<std::vector<float>> activity;
 };
 
 // The caller supplies mono 16 kHz audio with the checkpoint's waveform padding.
