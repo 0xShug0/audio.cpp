@@ -73,6 +73,7 @@ modules::DecoderStackConfig make_higgs_qwen3_stack_config(
     }
     out.runtime.static_cache.update_mode = modules::DecoderStaticCacheUpdateMode::DirectSetRows;
     out.runtime.static_cache.set_rows_mode = modules::DecoderStaticCacheSetRowsMode::BackendViewOptimized;
+    out.runtime.static_cache.batched_rope_single_op = true;
     out.runtime.mlp.mode = modules::DecoderMLPMode::PackedGateUp;
     return out;
 }
@@ -121,6 +122,20 @@ public:
             cache_value,
             cache_slot,
             attention_mask);
+    }
+
+    modules::DecoderLayerOutputs build_batched_decode_layer(
+        core::ModuleBuildContext & ctx,
+        ggml_cgraph * graph,
+        const core::TensorValue & input,
+        const core::TensorValue & positions,
+        const modules::DecoderLayerWeights & weights,
+        const core::TensorValue & cache_key,
+        const core::TensorValue & cache_value,
+        const core::TensorValue & cache_slots,
+        const core::TensorValue & attention_mask) const {
+        return layer_module_.build_with_static_cache_tail_batched(
+            ctx, graph, input, positions, weights, cache_key, cache_value, cache_slots, attention_mask);
     }
 
 private:
@@ -1457,5 +1472,214 @@ void HiggsQwen3DecodeGraph::run_step_into(
     bool log_timing) {
     impl_->run_step_into(input, output, log_timing);
 }
+
+struct HiggsQwen3BatchDecodeGraph::Impl {
+    Impl(std::shared_ptr<HiggsQwen3ARRuntime> input_runtime, int64_t input_lanes, int64_t input_cache_steps, size_t arena_bytes)
+        : runtime(std::move(input_runtime)), lanes(input_lanes), cache_steps(input_cache_steps) {
+        if (runtime == nullptr || lanes <= 0 || cache_steps <= 0) {
+            throw std::runtime_error("Higgs TTS batch decode graph requires runtime, lanes and cache capacity");
+        }
+        const auto & config = runtime->assets().config;
+        const auto & weights = runtime->weights();
+        const int64_t books = config.audio.num_codebooks;
+        ggml_init_params params{arena_bytes, nullptr, true};
+        ctx.reset(ggml_init(params));
+        if (ctx == nullptr) {
+            throw std::runtime_error("failed to initialize Higgs TTS batch decode context");
+        }
+        core::ModuleBuildContext build_ctx{ctx.get(), "higgs_audio_tts.ar.batch_decode", runtime->backend_type()};
+        const auto cache_shape = core::TensorShape::from_dims(
+            {lanes, cache_steps, config.text.num_key_value_heads, config.text.head_dim});
+        for (size_t layer = 0; layer < weights.decoder.layers.size(); ++layer) {
+            keys.push_back(core::make_tensor(build_ctx, GGML_TYPE_F16, cache_shape));
+            values.push_back(core::make_tensor(build_ctx, GGML_TYPE_F16, cache_shape));
+        }
+        code_ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, lanes * books);
+        positions = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, lanes);
+        cache_rows = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I64, lanes);
+        mask = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F16, cache_steps, 1, 1, lanes);
+
+        auto x = modules::EmbeddingModule({books * config.audio.vocab_size, config.text.hidden_size})
+                     .build(build_ctx,
+                            core::wrap_tensor(code_ids, core::TensorShape::from_dims({lanes * books}), GGML_TYPE_I32),
+                            weights.modality_embedding);
+        x = core::reshape_tensor(build_ctx, x, core::TensorShape::from_dims({lanes, books, config.text.hidden_size}));
+        x = modules::ReduceSumModule({1}).build(build_ctx, x);
+        x = core::reshape_tensor(build_ctx, x, core::TensorShape::from_dims({lanes, 1, config.text.hidden_size}));
+        const auto positions_value = core::wrap_tensor(positions, core::TensorShape::from_dims({lanes}), GGML_TYPE_I32);
+        const auto rows_value = core::wrap_tensor(cache_rows, core::TensorShape::from_dims({lanes}), GGML_TYPE_I64);
+        const auto mask_value = core::wrap_tensor(mask, core::TensorShape::from_dims({lanes, 1, 1, cache_steps}), GGML_TYPE_F16);
+
+        graph = ggml_new_graph_custom(ctx.get(), 65536, false);
+        const HiggsQwen3DecoderComponent decoder(config.text, weights.packed_qkv, runtime->allow_flash_attention());
+        for (size_t layer = 0; layer < weights.decoder.layers.size(); ++layer) {
+            x = decoder.build_batched_decode_layer(build_ctx, graph, x, positions_value, weights.decoder.layers[layer],
+                                                   keys[layer], values[layer], rows_value, mask_value).output;
+        }
+        x = modules::RMSNormModule({config.text.hidden_size, config.text.rms_norm_eps, true, false})
+                .build(build_ctx, x, {weights.norm, std::nullopt});
+        logits = modules::LinearModule({config.text.hidden_size, books * config.audio.vocab_size, false})
+                     .build(build_ctx, x, {weights.modality_embedding, std::nullopt}).tensor;
+        ggml_set_output(logits);
+        ggml_build_forward_expand(graph, logits);
+        buffer = ggml_backend_alloc_ctx_tensors(ctx.get(), runtime->backend());
+        if (buffer == nullptr) {
+            throw std::runtime_error("failed to allocate Higgs TTS batch decode graph");
+        }
+        ggml_backend_buffer_clear(buffer, 0);
+        core::set_backend_threads(runtime->backend(), runtime->threads());
+        lengths.assign(static_cast<size_t>(lanes), 0);
+        code_values.assign(static_cast<size_t>(lanes * books), 0);
+        position_values.assign(static_cast<size_t>(lanes), 0);
+        row_values.assign(static_cast<size_t>(lanes), 0);
+        mask_row.assign(static_cast<size_t>(cache_steps), 0);
+        output.assign(static_cast<size_t>(lanes * books * config.audio.vocab_size), 0.0F);
+        for (int64_t lane = 0; lane < lanes; ++lane) {
+            set_length(lane, 0);
+        }
+    }
+
+    ~Impl() {
+        engine::core::release_backend_graph_resources(runtime->backend(), graph);
+        if (buffer != nullptr) {
+            ggml_backend_buffer_free(buffer);
+        }
+    }
+
+    // An idle lane keeps rewriting its row 0, which stays visible so that its
+    // attention has something finite to look at.
+    void set_length(int64_t lane, int64_t steps) {
+        lengths[static_cast<size_t>(lane)] = steps;
+        const auto hidden = ggml_fp32_to_fp16(-INFINITY);
+        const auto seen = ggml_fp32_to_fp16(0.0F);
+        for (int64_t i = 0; i < cache_steps; ++i) {
+            mask_row[static_cast<size_t>(i)] = i < std::max<int64_t>(steps, 1) ? seen : hidden;
+        }
+        ggml_backend_tensor_set(mask, mask_row.data(), static_cast<size_t>(lane) * mask->nb[3],
+                                mask_row.size() * sizeof(ggml_fp16_t));
+    }
+
+    void load_lane(int64_t lane, const HiggsQwen3KVCache & source) {
+        if (source.current_end() != source.valid_steps()) {
+            throw std::runtime_error("Higgs TTS batch lane needs a contiguous prompt state");
+        }
+        copy_rows(lane, source.valid_steps(), 0, [&](size_t layer) {
+            return std::pair{source.key_tensor(layer), source.value_tensor(layer)};
+        });
+    }
+
+    void load_lanes(const Impl & source) {
+        if (source.lanes != lanes) {
+            throw std::runtime_error("Higgs TTS batch lane count mismatch");
+        }
+        for (int64_t lane = 0; lane < lanes; ++lane) {
+            if (source.lengths[static_cast<size_t>(lane)] > 0) {
+                copy_rows(lane, source.lengths[static_cast<size_t>(lane)], lane, [&](size_t layer) {
+                    return std::pair{source.keys[layer], source.values[layer]};
+                });
+            }
+        }
+    }
+
+    template <typename Tensors>
+    void copy_rows(int64_t lane, int64_t steps, int64_t source_lane, const Tensors & source) {
+        if (lane < 0 || lane >= lanes || steps <= 0 || steps > cache_steps) {
+            throw std::runtime_error("Higgs TTS batch lane cannot take this state");
+        }
+        ggml_init_params params{4 * keys.size() * ggml_tensor_overhead(), nullptr, true};
+        std::unique_ptr<ggml_context, GgmlContextDeleter> views(ggml_init(params));
+        const auto copy = [&](const core::TensorValue & from, const core::TensorValue & to) {
+            const int64_t elements = steps * from.tensor->ne[0] * from.tensor->ne[1];
+            auto * src = ggml_view_1d(views.get(), from.tensor, elements,
+                                      static_cast<size_t>(source_lane) * from.tensor->nb[3]);
+            auto * dst = ggml_view_1d(views.get(), to.tensor, elements,
+                                      static_cast<size_t>(lane) * to.tensor->nb[3]);
+            if (ggml_backend_view_init(src) != GGML_STATUS_SUCCESS || ggml_backend_view_init(dst) != GGML_STATUS_SUCCESS) {
+                throw std::runtime_error("failed to initialize Higgs TTS batch lane views");
+            }
+            ggml_backend_tensor_copy(src, dst);
+        };
+        for (size_t layer = 0; layer < keys.size(); ++layer) {
+            const auto [key, value] = source(layer);
+            copy(key, keys[layer]);
+            copy(value, values[layer]);
+        }
+        set_length(lane, steps);
+    }
+
+    const std::vector<float> & step(const std::vector<int32_t> & codes) {
+        const auto & config = runtime->assets().config;
+        const int64_t books = config.audio.num_codebooks;
+        if (codes.size() != code_values.size()) {
+            throw std::runtime_error("Higgs TTS batch step code count mismatch");
+        }
+        const auto seen = ggml_fp32_to_fp16(0.0F);
+        for (int64_t lane = 0; lane < lanes; ++lane) {
+            const int64_t at = lengths[static_cast<size_t>(lane)];
+            const bool busy = at > 0;
+            if (at >= cache_steps) {
+                throw std::runtime_error("Higgs TTS batch lane cache exhausted");
+            }
+            for (int64_t book = 0; book < books; ++book) {
+                const size_t i = static_cast<size_t>(lane * books + book);
+                const int32_t code = busy ? codes[i] : 0;
+                if (code < 0 || code >= config.audio.vocab_size) {
+                    throw std::runtime_error("Higgs TTS batch codebook token is outside vocabulary");
+                }
+                code_values[i] = static_cast<int32_t>(code + book * config.audio.vocab_size);
+            }
+            position_values[static_cast<size_t>(lane)] = static_cast<int32_t>(at);
+            row_values[static_cast<size_t>(lane)] = lane * cache_steps + at;
+            if (busy) {
+                ggml_backend_tensor_set(mask, &seen,
+                                        static_cast<size_t>(lane) * mask->nb[3] + static_cast<size_t>(at) * sizeof(seen),
+                                        sizeof(seen));
+                ++lengths[static_cast<size_t>(lane)];
+            }
+        }
+        ggml_backend_tensor_set(code_ids, code_values.data(), 0, code_values.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(positions, position_values.data(), 0, position_values.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(cache_rows, row_values.data(), 0, row_values.size() * sizeof(int64_t));
+        if (engine::core::compute_backend_graph(runtime->backend(), graph) != GGML_STATUS_SUCCESS) {
+            throw std::runtime_error("Higgs TTS batch decode graph compute failed");
+        }
+        ggml_backend_tensor_get(logits, output.data(), 0, output.size() * sizeof(float));
+        return output;
+    }
+
+    std::shared_ptr<HiggsQwen3ARRuntime> runtime;
+    int64_t lanes = 0;
+    int64_t cache_steps = 0;
+    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
+    std::vector<core::TensorValue> keys;
+    std::vector<core::TensorValue> values;
+    ggml_tensor * code_ids = nullptr;
+    ggml_tensor * positions = nullptr;
+    ggml_tensor * cache_rows = nullptr;
+    ggml_tensor * mask = nullptr;
+    ggml_tensor * logits = nullptr;
+    ggml_cgraph * graph = nullptr;
+    ggml_backend_buffer_t buffer = nullptr;
+    std::vector<int64_t> lengths;  // 0 for an idle lane
+    std::vector<int32_t> code_values;
+    std::vector<int32_t> position_values;
+    std::vector<int64_t> row_values;
+    std::vector<ggml_fp16_t> mask_row;
+    std::vector<float> output;
+};
+
+HiggsQwen3BatchDecodeGraph::HiggsQwen3BatchDecodeGraph(
+    std::shared_ptr<HiggsQwen3ARRuntime> runtime, int64_t lanes, int64_t cache_steps, size_t graph_arena_bytes)
+    : impl_(std::make_unique<Impl>(std::move(runtime), lanes, cache_steps, graph_arena_bytes)) {}
+HiggsQwen3BatchDecodeGraph::~HiggsQwen3BatchDecodeGraph() = default;
+int64_t HiggsQwen3BatchDecodeGraph::lanes() const { return impl_->lanes; }
+int64_t HiggsQwen3BatchDecodeGraph::cache_steps() const { return impl_->cache_steps; }
+void HiggsQwen3BatchDecodeGraph::load_lane(int64_t lane, const HiggsQwen3KVCache & source) { impl_->load_lane(lane, source); }
+void HiggsQwen3BatchDecodeGraph::load_lanes(const HiggsQwen3BatchDecodeGraph & source) { impl_->load_lanes(*source.impl_); }
+void HiggsQwen3BatchDecodeGraph::clear_lane(int64_t lane) { impl_->set_length(lane, 0); }
+int64_t HiggsQwen3BatchDecodeGraph::used_steps() const {
+    return *std::max_element(impl_->lengths.begin(), impl_->lengths.end());
+}
+const std::vector<float> & HiggsQwen3BatchDecodeGraph::step(const std::vector<int32_t> & codes) { return impl_->step(codes); }
 
 }  // namespace engine::models::higgs_audio_tts

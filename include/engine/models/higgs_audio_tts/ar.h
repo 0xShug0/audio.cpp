@@ -173,4 +173,36 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Decodes several independent sequences per graph pass: the weights are read once
+// for all of them. Every lane has its own KV rows, position and mask.
+class HiggsQwen3BatchDecodeGraph {
+public:
+    HiggsQwen3BatchDecodeGraph(
+        std::shared_ptr<HiggsQwen3ARRuntime> runtime,
+        int64_t lanes,
+        int64_t cache_steps,
+        size_t graph_arena_bytes);
+    ~HiggsQwen3BatchDecodeGraph();
+
+    HiggsQwen3BatchDecodeGraph(const HiggsQwen3BatchDecodeGraph &) = delete;
+    HiggsQwen3BatchDecodeGraph & operator=(const HiggsQwen3BatchDecodeGraph &) = delete;
+
+    int64_t lanes() const;
+    int64_t cache_steps() const;
+    // Fills a lane from a prefilled prompt.
+    void load_lane(int64_t lane, const HiggsQwen3KVCache & source);
+    // Takes over every busy lane of a graph with a smaller cache.
+    void load_lanes(const HiggsQwen3BatchDecodeGraph & source);
+    void clear_lane(int64_t lane);
+    // KV rows used by the longest busy lane.
+    int64_t used_steps() const;
+    // `codes` holds one row of last codes per lane; idle lanes are ignored.
+    // Returns logits as [lanes, codebooks * vocab].
+    const std::vector<float> & step(const std::vector<int32_t> & codes);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 }  // namespace engine::models::higgs_audio_tts

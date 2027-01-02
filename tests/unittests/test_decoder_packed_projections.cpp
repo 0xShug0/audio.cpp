@@ -60,7 +60,8 @@ struct LayerResult {
 LayerResult run_layer(bool packed,
     engine::core::BackendType backend_type = engine::core::BackendType::Cpu,
     bool batched_decode = false,
-    bool fused_mlp = false) {
+    bool fused_mlp = false,
+    bool single_rope = false) {
     const int64_t batch = batched_decode ? 2 : 1;
     const int64_t steps = batched_decode ? 1 : 3;
     constexpr int64_t cache_steps = 8;
@@ -151,6 +152,7 @@ LayerResult run_layer(bool packed,
                 engine::core::TensorShape::from_dims({batch}));
             mask = make_f32({batch, 1, 1, cache_steps});
             config.runtime.static_cache.update_mode = engine::modules::DecoderStaticCacheUpdateMode::DirectSetRows;
+            config.runtime.static_cache.batched_rope_single_op = single_rope;
             config.runtime.attention.static_mode = engine::modules::DecoderAttentionMode::ManualRepeat;
             outputs = engine::modules::DecoderLayerModule(config).build_with_static_cache_tail_batched(
                 ctx, graph, input, positions, weights, cache_key, cache_value, cache_slot, mask);
@@ -174,8 +176,8 @@ LayerResult run_layer(bool packed,
                     throw std::runtime_error("Vulkan batched RoPE retains an offset position view");
                 }
             }
-            const int expected_copies = backend_type == engine::core::BackendType::Vulkan ? 2 : 0;
-            if (rope_nodes != 4 || copied_positions != expected_copies) {
+            const int expected_copies = backend_type == engine::core::BackendType::Vulkan && !single_rope ? 2 : 0;
+            if (rope_nodes != (single_rope ? 2 : 4) || copied_positions != expected_copies) {
                 throw std::runtime_error("Unexpected batched RoPE position layout");
             }
         }
@@ -899,6 +901,18 @@ int main(int argc, char ** argv) {
                 require_allclose(actual.key, reference.key, 2.0e-5f, "Vulkan batched decoder key");
                 require_allclose(actual.value, reference.value, 2.0e-5f, "Vulkan batched decoder value");
             }
+        }
+        for (const auto backend : {engine::core::BackendType::Cpu, engine::core::BackendType::Cuda,
+                                   engine::core::BackendType::Vulkan}) {
+            if ((backend == engine::core::BackendType::Cuda && !cuda) ||
+                (backend == engine::core::BackendType::Vulkan && !vulkan)) {
+                continue;
+            }
+            const auto per_row = run_layer(true, backend, true);
+            const auto single = run_layer(true, backend, true, false, true);
+            require_allclose(single.output, per_row.output, 2.0e-5f, "single-op batched RoPE output");
+            require_allclose(single.key, per_row.key, 2.0e-5f, "single-op batched RoPE key");
+            require_allclose(single.value, per_row.value, 2.0e-5f, "single-op batched RoPE value");
         }
         test_suffix_causal_mask();
         for (const auto mode : {engine::modules::FastKVSetRowsMode::Exact,

@@ -214,6 +214,15 @@
         "default": 1
       },
       {
+        "name": "batch_lanes",
+        "type": "int",
+        "description": "Requests of one native batch decoded together; default 4.",
+        "required": false,
+        "min": 1,
+        "max": 64,
+        "default": 4
+      },
+      {
         "name": "attention",
         "type": "enum",
         "description": "Attention lowering preference.",

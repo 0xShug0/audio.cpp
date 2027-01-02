@@ -104,6 +104,44 @@ For the server, configure `"mode": "streaming"` on the model entry and request
 `"stream_format": "sse"` from `/v1/audio/speech`. Streaming controls belong in
 the request's `options` object. They are not applied to offline generation.
 
+## Native Batching
+
+Offline Higgs Audio sessions implement native batching
+(`IBatchedOfflineVoiceTaskSession::run_batch`), so the server's
+[`/v1/tasks/batch`](../../app/server/api.md#post-v1tasksbatch) decodes up to
+`higgs_audio_tts.batch_lanes` requests per AR step. A step reads the weights
+once for all of them instead of once per request. The model must be configured
+with `mode=offline`.
+
+- Batching is continuous: each request has its own KV rows, position, seed and
+  sampling options, and when one ends, its lane takes the next waiting request
+  at the following step. Audio is decoded and reported at once, by request
+  index.
+- The voice prefix of the prompt is prefilled once for consecutive requests
+  with the same reference.
+- Requests above `text_chunk_size` are split as in `run()`. With reference
+  audio, their chunks are batched like separate requests. Without it, later
+  chunks follow the voice of the first one, so such a request runs on its own
+  after the batch. A lone request takes the single-request path.
+- `retry_on_token_limit` and `allow_incomplete_generation` apply per request. A
+  request that fails ends the batch with an error; results already reported
+  stay valid.
+- The same batch with the same seeds and `batch_lanes` gives the same audio. It
+  is not identical to `run()`, because batched kernels round differently.
+- Each lane adds its own F16 KV cache, 144 KiB per step. The cache starts
+  small and grows with the longest lane. The weights are shared.
+
+RTX 5060 Ti 16 GB, Q8_0 package, voice clone, 48 requests of 3 to 18 words
+([`batch_test.py --measure`](../../tests/higgs_audio_tts/batch_test.py)), audio
+seconds per wall second:
+
+| Requests | CUDA | Vulkan |
+|---|---:|---:|
+| one by one | 2.77x | 2.69x |
+| `batch_lanes=4` | 8.48x | 7.44x |
+| `batch_lanes=8` | 12.75x | 9.64x |
+| `batch_lanes=16` | 17.39x | 10.38x |
+
 ## Session Options (use with `--session-option`)
 
 Try `--session-option higgs_audio_tts.reference_prefill_mode=exact` for excessive
@@ -127,4 +165,5 @@ The mode is fixed for the session and applies to offline and streaming generatio
 | `higgs_audio_tts.codec_decode_graph_arena_mb` | integer MiB >= 1 | `32` | Codec decode graph arena size. |
 | `higgs_audio_tts.codec_encode_graph_arena_mb` | integer MiB >= 1 | `32` | Reference-audio codec encode graph arena size. |
 | `higgs_audio_tts.reference_cache_slots` | integer >= 0 | `1` | Encoded reference-audio cache slots; `0` disables reuse. |
+| `higgs_audio_tts.batch_lanes` | integer 1 to 64 | `4` | Requests of one native batch decoded together. More lanes give more throughput and use more memory; the first result takes longer. |
 | `higgs_audio_tts.attention` | `auto`, `flash`, `eager` | `auto` | Attention kernel. `auto` uses flash except on Volta/Turing GPUs (e.g. V100), where it falls back to eager to avoid missing MMA kernels. |
