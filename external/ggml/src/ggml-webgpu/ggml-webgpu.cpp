@@ -1539,7 +1539,10 @@ static webgpu_encoded_op ggml_webgpu_gated_delta_net(webgpu_context & ctx,
     const uint32_t h        = (uint32_t) src2->ne[1];
     const uint32_t n_tokens = (uint32_t) src2->ne[2];
     const uint32_t n_seqs   = (uint32_t) src2->ne[3];
-    const uint32_t K        = (uint32_t) ggml_get_op_params_i32(dst, 0);
+    // K is the snapshot slot count: ggml_gated_delta_net keeps it in the state shape
+    // [S_v*S_v*H, K, n_seqs]; op_params[0] is unused (stays zero), so reading it there
+    // silently disabled every state write.
+    const uint32_t K        = (uint32_t) src5->ne[1];
     const float    scale    = 1.0f / sqrtf((float) s_v);
     uint32_t       scale_u32;
     memcpy(&scale_u32, &scale, sizeof(scale_u32));
@@ -3434,7 +3437,7 @@ static bool ggml_webgpu_can_fuse_gdn_cache(const struct ggml_cgraph * cgraph, in
     const int64_t       n_tokens  = src_v->ne[2];
     const int64_t       n_seqs    = src_v->ne[3];
     const int64_t       D         = S_v * S_v * H;
-    const int64_t       K         = ggml_get_op_params_i32(gdn, 0);  // snapshot slot count
+    const int64_t       K         = gdn->src[5]->ne[1];  // snapshot slot count
     const int64_t       n_written = std::min<int64_t>(n_tokens, K);  // newest n_written slots are written
 
     // snapshot tail starts right after the attention scores
