@@ -1512,6 +1512,25 @@ if (MSVC)
     target_compile_options(engine_model_tiny_voca PRIVATE /utf-8)
 endif()
 
+audiocpp_add_model(kartoffel_tinyvoca
+    SOURCES
+        src/community_models/kartoffel_tinyvoca/assets.cpp
+        src/community_models/kartoffel_tinyvoca/frontend.cpp
+        src/community_models/kartoffel_tinyvoca/acoustic.cpp
+        src/community_models/kartoffel_tinyvoca/vocoder.cpp
+        src/community_models/kartoffel_tinyvoca/session.cpp
+    INCLUDES
+        engine/community_models/kartoffel_tinyvoca/session.h
+    LOADERS
+        engine::community_models::kartoffel_tinyvoca::make_kartoffel_tinyvoca_loader
+)
+
+if (BUILD_TESTING)
+    add_executable(test_kartoffel_tinyvoca tests/kartoffel_tinyvoca/test_kartoffel_tinyvoca.cpp)
+    target_link_libraries(test_kartoffel_tinyvoca PRIVATE engine_runtime)
+    add_test(NAME kartoffel_tinyvoca COMMAND test_kartoffel_tinyvoca)
+endif()
+
 audiocpp_add_model(kale_tts
     SOURCES
         src/community_models/kale_tts/assets.cpp

@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "family": "kartoffel_tinyvoca",
+  "display_name": "Kartoffel-TinyVoca-Small v0.6",
+  "description": "Lightweight 13M-parameter expressive German TTS with 73 voices, 8 emotions, 1-step MeanFlow, and PrunedNSFiSTFTNet vocoder.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "de"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "capabilities": {
+    "tts": [
+      "built_in_voices"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "description": "Built-in German speaker ID (e.g. m10, f01, s01).",
+        "values": [
+          "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f11", "f12", "f13", "f14", "f15", "f16", "f18", "f19", "f20",
+          "f21", "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31", "f32",
+          "m02", "m03", "m04", "m06", "m07", "m08", "m09", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m20",
+          "m21", "m22", "m24", "m25", "m26", "m27", "m29", "m30", "m32",
+          "s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13", "s14", "s15", "s16",
+          "s17", "s18", "s19", "s20", "s21", "s22", "s23"
+        ],
+        "required": false,
+        "default": "m10"
+      },
+      {
+        "name": "emotion",
+        "type": "enum",
+        "description": "Emotion style.",
+        "values": [
+          "neutral",
+          "happy",
+          "excited",
+          "sad",
+          "angry",
+          "fearful",
+          "surprised",
+          "disgusted"
+        ],
+        "required": false,
+        "default": "neutral"
+      },
+      {
+        "name": "emotion_scale",
+        "type": "float",
+        "description": "Emotion intensity scale (0.0 = neutral, 1.0 = default, 1.5 = strong).",
+        "required": false,
+        "min": 0.0,
+        "max": 2.0,
+        "default": 1.0
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Deterministic PRNG seed for 1-step MeanFlow and vocoder noise.",
+        "required": false,
+        "min": 0,
+        "default": 1234
+      },
+      {
+        "name": "flow_steps",
+        "type": "int",
+        "description": "Number of MeanFlow Euler steps.",
+        "required": false,
+        "min": 1,
+        "max": 16,
+        "default": 1
+      },
+      {
+        "name": "normalize",
+        "type": "bool",
+        "description": "Peak-normalize output waveform to 0.92.",
+        "required": false,
+        "default": true
+      }
+    ],
+    "session": [],
+    "load": []
+  },
+  "packages": [],
+  "dependencies": [],
+  "sources": [
+    {
+      "id": "weights",
+      "format": "gguf",
+      "required": true,
+      "roots": {}
+    }
+  ],
+  "ui": {
+    "docs": [],
+    "tags": [
+      "TTS",
+      "GGUF"
+    ]
+  }
+}
