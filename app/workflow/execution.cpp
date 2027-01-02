@@ -51,7 +51,8 @@ AppBatchResult run_offline_batch(
     engine::runtime::IOfflineVoiceTaskSession & offline,
     AppBatchRequest & batch,
     AudioMergeMode audio_merge_mode,
-    const std::function<void(size_t, const AppRequestResult &)> & on_result) {
+    const std::function<void(size_t, const AppRequestResult &)> & on_result,
+    bool release_audio_after_callback) {
     if (batch.requests.empty()) {
         throw std::runtime_error("offline batch requires at least one request");
     }
@@ -84,6 +85,13 @@ AppBatchResult run_offline_batch(
         });
         if (on_result) {
             on_result(out.results.size() - 1, out.results.back());
+            auto & completed = out.results.back();
+            if (release_audio_after_callback && audio_merge_mode == AudioMergeMode::None &&
+                completed.result.audio_output.has_value()) {
+                auto & samples = completed.result.audio_output->samples;
+                completed.released_audio_samples = samples.size();
+                std::vector<float>().swap(samples);
+            }
         }
     }
     out.session_wall_ms = to_ms(Clock::now() - session_start);

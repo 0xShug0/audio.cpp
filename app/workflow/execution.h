@@ -20,6 +20,8 @@ struct AppRequestResult {
     std::string id;
     engine::runtime::TaskResult result;
     double wall_ms = 0.0;
+    // Set when the primary samples have been released after the callback.
+    std::optional<size_t> released_audio_samples;
 };
 
 struct AudioChapter {
@@ -47,11 +49,13 @@ enum class AudioMergeMode {
 
 AudioMergeMode parse_audio_merge_mode(const std::string & value);
 
+// Release primary samples only after on_result returns and only when not merging.
 AppBatchResult run_offline_batch(
     engine::runtime::IVoiceTaskSession & session,
     engine::runtime::IOfflineVoiceTaskSession & offline,
     AppBatchRequest & batch,
     AudioMergeMode audio_merge_mode,
-    const std::function<void(size_t, const AppRequestResult &)> & on_result = {});
+    const std::function<void(size_t, const AppRequestResult &)> & on_result = {},
+    bool release_audio_after_callback = false);
 
 }  // namespace minitts::app
