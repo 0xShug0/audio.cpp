@@ -201,6 +201,21 @@ bool has_backend_addressable_layout(const ggml_tensor * tensor) noexcept {
         tensor->view_offs == 0;
 }
 
+bool has_single_row_offset_view_layout(const TensorValue & value) noexcept {
+    const ggml_tensor * tensor = value.tensor;
+    return tensor != nullptr &&
+        tensor->type == GGML_TYPE_F32 &&
+        tensor->view_src != nullptr &&
+        tensor->view_offs != 0 &&
+        value.shape.rank >= 3 &&
+        value.shape.dims[0] == 1 &&
+        value.shape.dims[1] == 1 &&
+        ggml_is_contiguous(tensor) &&
+        ggml_is_contiguous_rows(tensor) &&
+        !ggml_is_transposed(tensor) &&
+        tensor->view_offs % 16 == 0;
+}
+
 TensorValue ensure_backend_addressable_layout(ModuleBuildContext & ctx, const TensorValue & value) {
     if (!value.valid()) {
         throw std::runtime_error("Cannot materialize an invalid tensor");
